@@ -5,8 +5,10 @@ import type { AttachmentKind } from '../../../../shared/certSurveyAttachments';
 import { getCurrentTenantContext, tenantStorage } from '../../../utils/asyncLocalStorage';
 import { uploadAttachment, attachmentContent, recordIdentity } from '../services/attachmentService';
 
+// Busboy signals parts/file-size limits when reached, not only when exceeded.
+// Allow one completed part and an inclusive 5 MiB file; files/fields stay strict.
 const multipart = multer({ storage: multer.memoryStorage(),
-  limits: { fileSize: ATTACHMENT_BYTES, files: 1, fields: 0, parts: 1 } }).single('file');
+  limits: { fileSize: ATTACHMENT_BYTES + 1, files: 1, fields: 0, parts: 2 } }).single('file');
 export const uploadBody: RequestHandler = (req, res, next) => {
   const tenant = getCurrentTenantContext();
   multipart(req, res, error => {
