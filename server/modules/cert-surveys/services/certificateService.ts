@@ -129,7 +129,10 @@ export async function updateCertificate(certId: string, body: any) {
   }
 
   let result;
-  if (existingData.length > 0) {
+  if (updateData.attachments !== undefined) {
+    const { saveAttachmentChanges, recordIdentity } = await import('./attachmentService');
+    result = [await saveAttachmentChanges(recordIdentity('certificate', `${vesselId}::${masterId}`), updateData)];
+  } else if (existingData.length > 0) {
     result = await certRepo.updateCertificateData(vesselId, masterId, updateData);
     // Sync field logging — vessel_certificate_data UPDATE
     if (result && result[0]) {

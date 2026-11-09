@@ -54,6 +54,8 @@ export class MaintenanceOrchestrator {
     { name: "health", intervalMs: 6 * 60 * 60_000, timeoutMs: TIMEOUT_HEALTH_MS, run: () => runHealthCheck() },
     { name: "pruning", intervalMs: 24 * 60 * 60_000, timeoutMs: TIMEOUT_PRUNING_MS, run: () => runPruning() },
     { name: "defect-staging-cleanup", intervalMs: 24 * 60 * 60_000, timeoutMs: 10 * 60_000, run: () => cleanupExpiredDefectStages() },
+    { name: "cert-survey-upload-cleanup", intervalMs: 24 * 60 * 60_000, timeoutMs: 10 * 60_000,
+      run: async () => (await import("../modules/cert-surveys/services/attachmentCleanup")).cleanupUnsavedAttachments() },
     // Drift = row value vs its OWN newest field log (local only; ship and shore both).
     // Read-only w.r.t. business data — reports into sync_field_log_failures kind='drift'.
     { name: "drift", intervalMs: 24 * 60 * 60_000, timeoutMs: TIMEOUT_DRIFT_MS, run: () => runDriftScan() },

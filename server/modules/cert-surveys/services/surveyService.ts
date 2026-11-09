@@ -136,7 +136,12 @@ export async function updateSurvey(compoundId: string, body: any) {
 
   let result;
 
-  if (existingData.length > 0) {
+  if (attachments !== undefined) {
+    const { saveAttachmentChanges, recordIdentity } = await import('./attachmentService');
+    result = [await saveAttachmentChanges(recordIdentity('survey', compoundId), {
+      surveyDate, dueDate, firstRangeDate, secondRangeDate, postponed, lastEditUpload, attachments,
+    })];
+  } else if (existingData.length > 0) {
     // Update existing record
     const updateData: any = { updatedAt: new Date(), lastEditUpload };
     if (surveyDate !== undefined) updateData.surveyDate = surveyDate;

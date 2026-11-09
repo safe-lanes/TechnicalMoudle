@@ -14,7 +14,8 @@ import { useUIRole } from "@/contexts/UIRoleContext";
 import { usePermissions } from '@/contexts/PermissionsContext';
 import { apiRequest, queryClient } from '@/lib/queryClient';
 import { useToast } from '@/hooks/use-toast';
-import { FileAttachmentDialog, FileAttachment } from '@/components/FileAttachmentDialog';
+import { FileAttachmentDialog, FileAttachment, createImmediateAttachmentQueue, createPrivateAttachmentContext } from '@/components/FileAttachmentDialog';
+import { getAccessToken } from '@/lib/authToken';
 import { pdfReportGenerator } from '@/lib/pdfReportGenerator';
 import type { TableColumn } from '@/lib/pdfReportGenerator';
 
@@ -118,6 +119,7 @@ export default function SurveysPage() {
   const pageSize = 100;
   const { toast } = useToast();
   const surveyInvalidateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const attachmentQueue = useRef(createImmediateAttachmentQueue());
 
   useEffect(() => {
     return () => {
@@ -367,6 +369,30 @@ export default function SurveysPage() {
     onOpenAttachments: handleOpenAttachments,
     onDateChange: handleDateChange,
   }), [handleOpenAttachments, handleDateChange]);
+
+  const privateFiles = selectedSurvey ? createPrivateAttachmentContext({
+    url: `/technical/api/surveys/${encodeURIComponent(`${selectedSurvey.vesselId}::${selectedSurvey.masterId}`)}`,
+    attachments: selectedSurvey.attachments || [],
+    canEdit: canEditSurvey,
+    headers: (): Record<string, string> => {
+      const token = getAccessToken();
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    },
+    save: async attachments => {
+      const row = await updateSurveyMutation.mutateAsync({
+        id: `${selectedSurvey.vesselId}::${selectedSurvey.masterId}`, updates: { attachments },
+      });
+      if (!Array.isArray(row?.attachments)) throw new Error('File save response unavailable');
+      return row.attachments;
+    },
+    committed: attachments => {
+      const id = `${selectedSurvey.vesselId}::${selectedSurvey.masterId}`;
+      setSelectedSurvey(current => current && `${current.vesselId}::${current.masterId}` === id ? { ...current, attachments } : current);
+      queryClient.setQueriesData<SurveysApiResponse>({ queryKey: ['/technical/api/surveys'] }, old =>
+        old ? { ...old, surveys: old.surveys.map(row =>
+          `${row.vesselId}::${row.masterId}` === id ? { ...row, attachments } : row) } : old);
+    },
+  }) : undefined;
 
   const columnDefs: ColDef[] = useMemo(() => [
     {
@@ -812,6 +838,8 @@ export default function SurveysPage() {
         itemName={selectedSurvey?.surveyName || ''}
         attachments={selectedSurvey?.attachments || []}
         onAttachmentsChange={handleAttachmentsChange}
+        privateFiles={privateFiles}
+        privateQueue={attachmentQueue.current}
       />
     </div>
   );
