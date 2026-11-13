@@ -1,6 +1,7 @@
 - [Vessel Superintendent lock](superintendent-lock.md) — active approval enforcement is per-vessel, defaults OFF, and never falls back to the legacy global setting.
 - [Radix ScrollArea intrinsic width](radix-scrollarea-intrinsic-width.md) — long unbroken content can expand narrow modal lists despite truncation; constrain the viewport and row explicitly.
 - [Running Hours monotonicity](running-hours-monotonicity.md) — normal RH updates never decrease live counters; only explicit approved reset/replacement workflows may do so.
+- [Running Hours retry boundaries](running-hours-retry-scope.md) — approved logger scope, replay-before-RH-check ordering and locked Unknown-row handling.
 - [Component UAT writing standard](component-uat-writing-standard.md) — short, direct numbered actions for domain users, with examples separate from steps.
 - [Component date presentation](component-date-presentation.md) — DD-MM-YYYY for Component UI dates only; preserve backend data and API representations.
 - [Job Form date presentation](job-form-date-presentation.md) — DD-MM-YYYY for Job Form date displays and range filters only; preserve saved data and calculations.
