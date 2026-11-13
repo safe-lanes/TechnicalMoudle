@@ -109,6 +109,10 @@ class ShoreWoDailyScheduler {
       }
       console.log(`[ShoreWoSweep] sweep complete: ${vessels.length} vessel(s), skippedDisabled=${skippedDisabled}, generated=${generated} (reconcile runs post-sync, not here)`);
       syncDiag(`SHORE-WO-SWEEP END vessels=${vessels.length} skippedDisabled=${skippedDisabled} generated=${generated}`);
+    } catch (err: unknown) {
+      // Timer callbacks deliberately do not await this promise. Contain failures
+      // before the per-vessel loop too (role, imports, provisioned-vessel lookup).
+      console.error('[ShoreWoSweep] sweep failed; will retry next interval:', err instanceof Error ? err.message : err);
     } finally {
       this.sweepInFlight = false;
     }

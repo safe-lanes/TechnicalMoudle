@@ -54,6 +54,18 @@ export interface TableSyncConfig {
 // ════════════════════════════════════════════════════════════════════════════════
 
 export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
+  rh_cascade_requests: {
+    tableName: 'rh_cascade_requests',
+    category: 'NO_SYNC',
+    direction: 'none',
+    identityColumn: null,
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: false,
+    businessRules: null,
+    notes: 'Tenant-database-local Running Hours retry receipts. Never sync or provision.',
+  },
 
   // ══════════════════════════════════════════════════════════════════════════════
   // ONE_WAY_SHORE_TO_SHIP — Office is master, ship receives read-only copies

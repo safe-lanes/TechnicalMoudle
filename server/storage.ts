@@ -304,6 +304,8 @@ export interface IStorage {
     meterReplaced?: boolean;
     oldMeterFinal?: string;
     newMeterStart?: string;
+    requestIdentity?: import('./modules/running-hours/utils/rhCascadeOperation').RhCascadeIdentity;
+    validateFreshParent?: import('./modules/running-hours/utils/rhCascadeOperation').RhCascadeExecution['validateFreshParent'];
   }): Promise<{ 
     updatedComponents: number; 
     auditsCreated: number; 

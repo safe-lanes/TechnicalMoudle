@@ -151,9 +151,10 @@ describe('real cascade audit literals: SQL parity and source-level logger contra
       });
     }
 
-    it(`${name}: unchanged complete logger call passes the returned database row`, () => {
-      expect(after.logger).toBe(before.logger);
-      expect(after.loggerArguments).toEqual(before.loggerArguments);
+    it(`${name}: preserves the returned audit and attribution while joining the transaction`, () => {
+      expect(after.loggerArguments.slice(0, 6)).toEqual(before.loggerArguments);
+      expect(after.loggerArguments).toHaveLength(7);
+      expect(after.loggerArguments[6]).toBe('tx');
       expect(after.loggerArguments[0]).toBe("'running_hours_audit'");
       expect(after.loggerArguments[1]).toBe(`${name}[0].rhauuid`);
       expect(after.loggerArguments[3]).toBe('null');

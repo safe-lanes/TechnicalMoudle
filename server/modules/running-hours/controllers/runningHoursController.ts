@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import * as rhService from '../services/runningHoursService';
 import * as rhTimelineValidation from '../services/rhTimelineValidationService';
-import { ValidationError } from '../../shared/errors';
+import { ValidationError, ConflictError } from '../../shared/errors';
 import { ForbiddenError } from '../../shared/errors';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import { normalizeRhCounterType } from '@shared/workOrderPayload';
@@ -63,11 +63,12 @@ export async function cascadeUpdate(req: Request, res: Response) {
     const result = await rhService.cascadeUpdate(req.body, authenticatedRole);
     res.json(result);
   } catch (error: any) {
-    if (error instanceof ValidationError || error instanceof ForbiddenError) {
-      return res.status(error.statusCode).json({ error: error.message, ...error.details });
+    if (error instanceof ValidationError || error instanceof ForbiddenError || error instanceof ConflictError) {
+      return res.status(error.statusCode).json({ error: error.message, ...error.details, outcome: 'rejected' });
     }
     console.error('Error cascading running hours update:', error);
-    res.status(500).json({ error: error.message || "Failed to cascade running hours update" });
+    // A connection loss during COMMIT can be ambiguous even when handled here.
+    res.status(500).json({ error: error.message || "Failed to cascade running hours update", outcome: 'unknown' });
   }
 }
 
