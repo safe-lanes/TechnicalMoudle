@@ -12,6 +12,7 @@ import { useAdminUrlState } from "@/hooks/useAdminUrlState";
 export default function PMSAdmin() {
   const { uiRole, isSailAdmin, isClientAdmin, isExternal } = useUIRole();
   const showBulkDataImp = isSailAdmin || isClientAdmin || isExternal;
+  const showFormsTab = false;
   const showMasterData = isSailAdmin;
   const [requestedTab, setActiveTab] = useAdminUrlState<string>(
     "tab", "", ["", "bulk-data-imp", "alerts", "forms", "admin-4"], true,
@@ -83,7 +84,7 @@ export default function PMSAdmin() {
                   Alerts
                 </TabsTrigger>
               )}
-              {!isExternal && (
+              {showFormsTab && !isExternal && (
                 <TabsTrigger 
                   value="forms" 
                   className={cn(
