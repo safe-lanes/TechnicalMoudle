@@ -333,6 +333,16 @@ export class ApprovalEngine {
       const emptySlot = stuckEmptySlot(request!.snapshot.nodes, slots);
       if (emptySlot) { mine = emptySlot; adminOverride = true; }
     }
+    // 19-Nov-2026: a card may allow an admin to decide the active step in place of its assigned
+    // approvers (card.adminMayDecide). Approve then completes the whole step, whatever its rule.
+    let adminDirect = false;
+    if (!mine && isAdminActor && !alreadyApprovedHere && active.length > 0 && card.adminMayDecide) {
+      const allowed = await card.adminMayDecide({ tenantId: ctx.tenantId }, {
+        scope: request!.scope, classification: request!.classification, subjectRef: request!.subjectRef,
+        actor: { userId: ctx.actor.userId, role: ctx.actor.role },
+      });
+      if (allowed) { mine = active[0]; adminOverride = true; adminDirect = true; }
+    }
     if (!mine && alreadyApprovedHere) {
       err(403, 'ALREADY_APPROVED_THIS_STEP', 'you have already approved this step; the remaining approval must come from a different person');
     }
@@ -340,10 +350,10 @@ export class ApprovalEngine {
       err(403, 'NOT_YOUR_TURN', 'you are not an approver for the currently active step of this request');
     }
     const effRemarks: string | null = adminOverride
-      ? `[ADMIN OVERRIDE — ${ctx.actor.role ?? 'admin'}; step had no resolved approver]${input.remarks ? ' ' + input.remarks : ''}`
+      ? `[ADMIN OVERRIDE — ${ctx.actor.role ?? 'admin'}; ${adminDirect ? 'decided in place of the assigned approvers' : 'step had no resolved approver'}]${input.remarks ? ' ' + input.remarks : ''}`
       : (input.remarks ?? null);
     if (adminOverride) {
-      console.warn(`[approval-engine] ADMIN OVERRIDE decide — request ${requuid} node ${mine!.nodeKey} by ${ctx.actor.userId} (${ctx.actor.role}); the step had zero resolved approvers.`);
+      console.warn(`[approval-engine] ADMIN OVERRIDE decide — request ${requuid} node ${mine!.nodeKey} by ${ctx.actor.userId} (${ctx.actor.role}); ${adminDirect ? 'decided in place of the assigned approvers (card.adminMayDecide)' : 'the step had zero resolved approvers'}.`);
     }
     const now = this.nowIso();
     const nodeKey = mine!.nodeKey;
@@ -370,7 +380,7 @@ export class ApprovalEngine {
     ];
     const approvedCount = nodeSlots.filter((s) => s.status === 'approved').length + 1;
     const needed = quorumNeeded(node.quorum!, nodeSlots.length);
-    const satisfied = approvedCount >= needed;
+    const satisfied = adminDirect || approvedCount >= needed;
     if (satisfied) {
       for (const s of nodeSlots) {
         if (s.slotOrdinal === mine!.slotOrdinal) continue;

@@ -211,6 +211,28 @@ Use this when the approvers are set on each record rather than in the chain, e.g
 A card without `expandSlot` takes exactly the old code path. Tests:
 `server/approval-demo/__tests__/slotExpansion.test.ts`; live: `scripts/test-office-review-job-reviewers.ts`.
 
+### Optional: an admin decides in place of the approvers (`adminMayDecide`, added 19-Nov-2026)
+
+By default a host admin (`ctx.actor.isAdmin`) may decide only a STUCK step: one whose remaining
+slots have nobody who can act. A card may widen this for chosen scopes:
+
+```ts
+async adminMayDecide(_ctx, info) {   // info: { scope, classification, subjectRef, actor: { userId, role } }
+  return info.scope.screenId === 'my-screen' && info.actor.role === 'My Admin Role';
+}
+```
+
+- Asked only when the actor is an admin, is not an approver of the active step, and the step is
+  not stuck. Non-admins are never asked. Cards without the hook behave exactly as before.
+- Approve completes the WHOLE active step whatever its rule (All / Any one): the admin's slot is
+  approved, the other open slots are closed. Approvals already given in the step are kept. Later
+  steps still need their own approvers (or another admin decision).
+- Reject returns the request as any reject does.
+- The slot remarks start with `[ADMIN OVERRIDE — <role>; decided in place of the assigned
+  approvers]` and the `slot-decided` event carries `adminOverride: true`, so history shows it.
+- Keep it narrow: name the scope(s) and the role(s). Technical uses it for Work Order Office
+  Review and Sail Admin only (product decision, Jeevan 19-Nov-2026).
+
 ## Verification checklist (run before calling an integration done)
 
 1. Boot with your card registered — process starts; break a function name — process refuses.

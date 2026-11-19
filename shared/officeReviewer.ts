@@ -15,6 +15,29 @@ export function normalizeOfficeReviewerRule(value: unknown): OfficeReviewerRule 
   return value === "all" ? "all" : "any";
 }
 
+/**
+ * 19-Nov-2026 (Jeevan): the work order's OWN copy of the Job's Office Reviewer roles and rule,
+ * taken when the work order is generated (work_orders.office_review_config, migration 186).
+ * null = no configuration on this work order → one-click office review.
+ */
+export type WorkOrderOfficeReviewConfig = { roles: string[]; rule: OfficeReviewerRule };
+
+/** What a new work order copies from its Job; null when the Job has no Office Reviewer roles. */
+export function officeReviewConfigFromJob(
+  job: { officeReviewerRoleRuids?: unknown; officeReviewerRule?: unknown } | null | undefined,
+): WorkOrderOfficeReviewConfig | null {
+  const roles = normalizeOfficeReviewerRoles(job?.officeReviewerRoleRuids);
+  return roles.length === 0 ? null : { roles, rule: normalizeOfficeReviewerRule(job?.officeReviewerRule) };
+}
+
+/** Reads the stored copy; anything without at least one role reads as null (no configuration). */
+export function normalizeWorkOrderOfficeReviewConfig(value: unknown): WorkOrderOfficeReviewConfig | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as { roles?: unknown; rule?: unknown };
+  const roles = normalizeOfficeReviewerRoles(v.roles);
+  return roles.length === 0 ? null : { roles, rule: normalizeOfficeReviewerRule(v.rule) };
+}
+
 /** Job configuration only: this selection does not grant reviewer permissions. */
 export const officeReviewerRoleRuidsSchema = z.array(
   z.string().min(1).refine(id => id.trim() === id, "Role IDs must not contain surrounding whitespace"),

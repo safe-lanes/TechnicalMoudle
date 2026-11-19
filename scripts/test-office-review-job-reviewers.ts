@@ -74,8 +74,9 @@ async function cleanup() {
   const USER_A = { id: 'jor-a', name: 'JOR Role-1 User', role: R1.assigned_role, type: 'Office', rank: 'Technical Superintendent' };
   const USER_A2 = { id: 'jor-a2', name: 'JOR Role-1 User 2', role: R1.assigned_role, type: 'Office', rank: 'Technical Superintendent' };
   const USER_B = { id: 'jor-b', name: 'JOR Role-2 User', role: R2.assigned_role, type: 'Office', rank: 'Technical Superintendent' };
+  const PMS_ADMIN = { id: 'jor-pmsadmin', name: 'JOR PMS Admin', role: 'PMS Admin', type: 'Office', rank: 'Technical Superintendent' };
   const STRANGER = { id: 'jor-x', name: 'JOR Stranger', role: 'Vessel User', type: 'Ship', rank: 'Third Engineer' };
-  for (const u of [ADMIN, USER_A, USER_A2, USER_B, STRANGER]) {
+  for (const u of [ADMIN, PMS_ADMIN, USER_A, USER_A2, USER_B, STRANGER]) {
     await sql(`INSERT INTO master_users (id, full_name, role, user_type, is_deleted) VALUES ($1,$2,$3,$4,false)
       ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role, full_name=EXCLUDED.full_name, is_deleted=false`, [u.id, u.name, u.role, u.type]);
   }
@@ -90,12 +91,16 @@ async function cleanup() {
   jobBackup = { juuid: job.juuid, roles: job.roles, rule: job.rule };
   const setJob = (roleIds: string[], rule: 'any' | 'all') =>
     sql(`UPDATE jobs SET office_reviewer_role_ruids=$2, office_reviewer_rule=$3 WHERE juuid=$1`, [job.juuid, JSON.stringify(roleIds), rule]);
-  const newWo = async () => {
+  // A fixture WO "generated now": it takes its own copy of the Job's roles + rule as they are at
+  // this moment (what storage.createWorkOrder does). copy=false = a WO generated before migration 186.
+  const newWo = async (copy = true) => {
     const wouuid = randomUUID();
     const id = `${TAG}-${wouuid.slice(0, 8)}`;
+    const j = (await sql(`SELECT office_reviewer_role_ruids roles, office_reviewer_rule rule FROM jobs WHERE juuid=$1`, [job.juuid]))[0];
+    const cfg = copy && Array.isArray(j.roles) && j.roles.length ? { roles: [...j.roles].sort(), rule: j.rule === 'all' ? 'all' : 'any' } : null;
     await sql(`INSERT INTO work_orders SELECT (jsonb_populate_record(NULL::work_orders,
         to_jsonb(w) || jsonb_build_object('id', $2::text, 'wouuid', $3::text, 'work_order_no', $2::text, 'status', 'Pending Office Review', 'date_completed', to_char(now(), 'YYYY-MM-DD'),
-          'superintendent_acknowledged', true, 'approval_tier', null))).* FROM work_orders w WHERE w.wouuid = $1`, [src.wouuid, id, wouuid]);
+          'superintendent_acknowledged', true, 'approval_tier', null, 'office_review_config', $4::jsonb))).* FROM work_orders w WHERE w.wouuid = $1`, [src.wouuid, id, wouuid, JSON.stringify(cfg)]);
     created.woUuids.push(wouuid);
     return wouuid;
   };
@@ -152,15 +157,62 @@ async function cleanup() {
   check('reject → returned', r3.json?.requestStatus === 'returned');
   check('WO Reopened', (await woStatus(wo3)) === 'Reopened');
 
-  hr('5. the request keeps the roles it started with');
+  hr('5. the WO keeps the roles it got when it was generated');
   await setJob([R1.ruid, R2.ruid], 'all');
   const wo4 = await newWo();
+  await setJob([R1.ruid], 'any'); // Job edited AFTER the WO was generated, BEFORE the review starts
   const s4 = await submit(wo4);
-  await setJob([R1.ruid], 'any'); // Job edited while the review runs
   const sl4 = await slots(s4.json.requuid);
-  check('still two boxes after the Job changed', sl4.length === 2);
+  check("two boxes (the WO's copy), not the Job's one role", sl4.length === 2);
   const b4 = await decide(s4.json.requuid, USER_A, 'approve');
-  check('still AND: one approval leaves it pending', b4.json?.requestStatus === 'pending');
+  check("still AND (the WO's copy): one approval leaves it pending", b4.json?.requestStatus === 'pending');
+  await setJob([R2.ruid], 'any'); // Job edited again while the review runs
+  check('still two boxes while the review runs', (await slots(s4.json.requuid)).length === 2);
+  const wo4b = await newWo(); // the NEXT WO takes the Job's current configuration
+  const s4b = await submit(wo4b);
+  const sl4b = await slots(s4b.json.requuid);
+  check("the next WO gets the Job's current roles (one box, role 2)", sl4b.length === 1 && sl4b[0].role_id === R2.ruid);
+
+  hr('5b. a WO generated before this change (no copy) has no office review configuration');
+  await setJob([R1.ruid, R2.ruid], 'all'); // the Job HAS roles now
+  const wo4c = await newWo(false);
+  const s4c = await submit(wo4c);
+  check('submit → 400 EMPTY_SLOT_EXPANSION although the Job has roles', s4c.status === 400 && s4c.json?.code === 'EMPTY_SLOT_EXPANSION');
+
+  hr('5c. a WO created through the system takes its copy from the Job; the caller cannot choose it');
+  await setJob([R1.ruid, R2.ruid], 'all');
+  const tmpl = (await sql(`SELECT component, component_code, job_title, assigned_to, vessel_id, job_id FROM work_orders WHERE wouuid=$1`, [src.wouuid]))[0];
+  const forged = { roles: ['forged-role'], rule: 'any' };
+  const cr = await call('POST', '/work-orders', { component: tmpl.component, componentCode: tmpl.component_code, jobTitle: tmpl.job_title, assignedTo: tmpl.assigned_to,
+    vesselId: tmpl.vessel_id, jobId: tmpl.job_id, workOrderType: 'Unplanned', status: 'Active', officeReviewConfig: forged }, ADMIN);
+  const crUuid = cr.json?.wouuid ?? cr.json?.workOrder?.wouuid ?? cr.json?.data?.wouuid;
+  check('work order created (2xx)', cr.status >= 200 && cr.status < 300 && !!crUuid);
+  if (crUuid) {
+    created.woUuids.push(crUuid);
+    const cfgOf = async () => (await sql(`SELECT office_review_config c FROM work_orders WHERE wouuid=$1`, [crUuid]))[0]?.c;
+    const c1 = await cfgOf();
+    check("copy = the Job's roles + rule (All), not the value sent", !!c1 && c1.rule === 'all' && [...c1.roles].sort().join() === [R1.ruid, R2.ruid].sort().join());
+    await call('PATCH', `/work-orders/${crUuid}`, { officeReviewConfig: forged, vesselId: tmpl.vessel_id }, ADMIN);
+    const c2 = await cfgOf();
+    check('an update cannot change the copy', JSON.stringify(c2) === JSON.stringify(c1));
+  }
+
+  hr('5d. Sail Admin completes the review in place of the assigned roles (Jeevan C1)');
+  await setJob([R1.ruid, R2.ruid], 'all');
+  const wo4d = await newWo();
+  const s4d = await submit(wo4d);
+  await decide(s4d.json.requuid, USER_A, 'approve');
+  check('PMS Admin (not Sail Admin) is refused (403)', (await decide(s4d.json.requuid, PMS_ADMIN, 'approve')).status === 403);
+  const d4d = await decide(s4d.json.requuid, ADMIN, 'approve', `${TAG} role 2 not available`);
+  check('Sail Admin approves → request approved although role 2 never acted', d4d.json?.requestStatus === 'approved');
+  check('WO completed', (await woStatus(wo4d)) === 'Completed');
+  const sl4d = await sql(`SELECT role_id, status, decided_by, remarks FROM apprv_request_slots WHERE requuid=$1 ORDER BY slot_ordinal`, [s4d.json.requuid]);
+  check('recorded as an admin override by the Sail Admin', sl4d.some((r: any) => r.decided_by === ADMIN.id && /^\[ADMIN OVERRIDE/.test(r.remarks ?? '')));
+  check("role 1's own approval is kept", sl4d.some((r: any) => r.decided_by === USER_A.id && r.status === 'approved'));
+  const wo4e = await newWo();
+  const s4e = await submit(wo4e);
+  const d4e = await decide(s4e.json.requuid, ADMIN, 'reject', `${TAG} admin sends back`);
+  check('Sail Admin can also send it back → WO Reopened', d4e.json?.requestStatus === 'returned' && (await woStatus(wo4e)) === 'Reopened');
 
   hr('6. a Job with no Office Reviewer roles → refused');
   await setJob([], 'any');

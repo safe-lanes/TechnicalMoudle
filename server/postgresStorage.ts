@@ -10,6 +10,7 @@ import {
   sameOfficeReviewerRoles,
 } from '../shared/officeReviewer';
 import { eq, and, desc, sql, inArray, or, ilike, asc, gte, lte, lt, gt, isNull, not, getTableColumns } from 'drizzle-orm';
+import { officeReviewConfigFromJob } from '@shared/officeReviewer';
 import { masterUsers } from '@shared/schema'; // 28-Oct-2026: Work Instructions "who" names (getMasterUserNamesByIds)
 import { levelsMatch } from '@shared/approvals/level';
 import { getDb } from './db';
@@ -3267,6 +3268,24 @@ export class PostgresStorage {
       .orderBy(desc(workOrders.createdAt));
   }
 
+  /**
+   * 19-Nov-2026 (migration 186): a new work order takes its OWN copy of the Job's Office Reviewer
+   * roles + rule. ALWAYS read from the Job here: a value sent on the payload is ignored, so the
+   * reviewers can never be chosen by whoever creates the work order. Fleet work orders and work
+   * orders without a Job get none. Never blocks WO creation: a failed lookup leaves it empty.
+   */
+  private async officeReviewConfigForNewWorkOrder(db: any, wo: InsertWorkOrder) {
+    if (!wo.jobId || wo.dataScope === 'fleet') return null;
+    try {
+      const job = (await db.select({ officeReviewerRoleRuids: jobs.officeReviewerRoleRuids, officeReviewerRule: jobs.officeReviewerRule })
+        .from(jobs).where(or(eq(jobs.juuid, wo.jobId), eq(jobs.id, wo.jobId))).limit(1))[0];
+      return officeReviewConfigFromJob(job);
+    } catch (e) {
+      console.error(`[work-orders] could not copy the Job's Office Reviewer roles to the new work order (job ${wo.jobId}):`, e);
+      return null;
+    }
+  }
+
   async createWorkOrder(wo: InsertWorkOrder): Promise<WorkOrder> {
     const db = await getDb();
     const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -3275,6 +3294,7 @@ export class PostgresStorage {
       id,
       wouuid: randomUUID(),
       dataScope: wo.dataScope || 'vessel',
+      officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
     }).returning();
     return result[0];
   }
@@ -3297,6 +3317,9 @@ export class PostgresStorage {
     // preserve precision, so a `dataType === 'number'` test would have missed woCompletionRh —
     // the very field that broke. Computed once, then cached.
     const sanitizedData = { ...data };
+    // Migration 186: the WO's copy of the Office Reviewer roles is set once, when the WO is
+    // generated. It is never changed by an update (not from the form, not from a service).
+    delete (sanitizedData as { officeReviewConfig?: unknown }).officeReviewConfig;
     for (const field of getWorkOrderNumericFields()) {
       if (field in sanitizedData && (sanitizedData as any)[field] === '') {
         (sanitizedData as any)[field] = null;
@@ -3330,6 +3353,7 @@ export class PostgresStorage {
         id,
         wouuid: randomUUID(),
         dataScope: wo.dataScope || 'vessel',
+        officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
       }).returning();
       results.push(result[0]);
     }

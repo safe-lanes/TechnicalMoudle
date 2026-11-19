@@ -27,7 +27,7 @@ import { classifyChangeRequestScope } from '../change-requests/services/changeRe
 import { classifyWoForPostponement, classifyWoForRePostponement } from '../work-orders/services/workOrderService';
 import { AppError } from '../shared/errors';
 import {
-  JOB_OFFICE_REVIEWERS_LABEL, JOB_OFFICE_REVIEWERS_ROLE, OFFICE_REVIEW_CLASSIFICATION, OFFICE_REVIEW_SCREEN,
+  JOB_OFFICE_REVIEWERS_LABEL, JOB_OFFICE_REVIEWERS_ROLE, OFFICE_REVIEW_CLASSIFICATION, OFFICE_REVIEW_DIRECT_APPROVER_ROLE, OFFICE_REVIEW_SCREEN,
   jobOfficeReviewersExpansion,
 } from './jobOfficeReviewers';
 
@@ -132,6 +132,13 @@ export const technicalApprovalCard: ApprovalCard = {
     }
     if (slot.roleId !== JOB_OFFICE_REVIEWERS_ROLE) return null;
     return jobOfficeReviewersExpansion(subjectRef);
+  },
+
+  // 19-Nov-2026 (Jeevan, C1): Sail Admin keeps the power to complete a work order's office review
+  // in place of the assigned roles (e.g. when they have not acted). Office review ONLY: change
+  // requests, postponements and defects keep the narrow rule (admin decides a stuck step only).
+  async adminMayDecide(_ctx, info) {
+    return info.scope.screenId === OFFICE_REVIEW_SCREEN && info.actor.role === OFFICE_REVIEW_DIRECT_APPROVER_ROLE;
   },
 
   async classify(_ctx, scope: Scope, subject: unknown) {

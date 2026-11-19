@@ -1388,6 +1388,9 @@ export const workOrders = pgTable("work_orders", {
   // (woCompletionRh ?? completion reading). Section B3 Current Reading remains only
   // the equipment-RH-record update source.
   woCompletionRh: decimal("wo_completion_rh", { precision: 10, scale: 2 }),
+  // Migration 186: the WO's own copy of its Job's Office Reviewer roles + rule, taken when the WO
+  // is generated. NULL = none (generated before this change, or the Job had no roles then).
+  officeReviewConfig: jsonb("office_review_config").$type<{ roles: string[]; rule: "any" | "all" } | null>(),
   // RH accuracy (migration 139): date the Current Reading was taken (ISO string);
   // threads into the RH module's dateUpdated → last_updated/audit reflect the
   // actual reading date, not the WO completion date.
@@ -1479,6 +1482,8 @@ export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
   wouuid: true,
   createdAt: true,
   updatedAt: true,
+  // Migration 186: set by the server from the Job when the WO is generated; never from a payload.
+  officeReviewConfig: true,
 }).extend({
   // Make workOrderNo optional since backend auto-generates it for unplanned WOs
   workOrderNo: z.string().optional(),

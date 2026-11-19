@@ -187,6 +187,14 @@ export interface ApprovalCard {
    * as before.
    */
   expandSlot?(ctx: CardCtx, scope: Scope, slot: RoleSlotDef, subject: unknown, subjectRef: string): Promise<SlotExpansion | null>;
+  /**
+   * OPTIONAL (19-Nov-2026). Lets a host admin (ctx.actor.isAdmin) decide the ACTIVE step in place
+   * of its assigned approvers, even when those approvers exist. Asked only when the admin is not
+   * an approver of the step and the step is not stuck (the stuck-step rule needs no hook). On
+   * approve, the whole step is completed whatever its rule; the decision is recorded as an admin
+   * override. Cards without this hook keep the narrow rule: admins decide stuck steps only.
+   */
+  adminMayDecide?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; actor: { userId: string; role: string | null } }): Promise<boolean>;
   /** Roles offered to the builder + resolved for slots. Stable ids, display labels. */
   listRoles(ctx: CardCtx, scope: Scope): Promise<RoleOption[]>;
   /** Maps a subject to one of the scope's classification ids. */
