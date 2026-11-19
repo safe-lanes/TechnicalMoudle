@@ -1,6 +1,7 @@
 import { officeReviewerRoleRuidsSchema, officeReviewerRuleSchema, validateOfficeReviewerRoles, VESSEL_ROLE_TYPE } from '@shared/officeReviewer';
 import * as jobRepo from '../repositories/jobRepository';
 import { ValidationError } from '../../shared/errors';
+import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage';
 
 // ── Jobs bulk import (19-Nov-2026, Ghazi): "Office Reviewer" and "Office Reviewer Rule" columns ──────────────
 // "Office Reviewer" holds shore ROLE NAMES, ';' separated (role IDs differ per company, names are what users know).
@@ -9,11 +10,17 @@ import { ValidationError } from '../../shared/errors';
 export type ResolvedOfficeReviewerCells = { error: string | null; roles?: string[]; rule?: 'any' | 'all' };
 
 const RULE_WORDS: Record<string, 'any' | 'all'> = { 'any one': 'any', 'anyone': 'any', 'any': 'any', 'or': 'any', 'all': 'all', 'and': 'all' };
-let roleListCache: { at: number; roles: Awaited<ReturnType<typeof jobRepo.getActiveRoles>> } | null = null;
+// Keyed by company (tenant): roles and their IDs differ per company, so one company's list must never serve another.
+const roleListCache = new Map<string, { at: number; roles: Awaited<ReturnType<typeof jobRepo.getActiveRoles>> }>();
 async function activeRolesForImport() {
   // One import validates and writes many rows: read the role list once per 30 seconds, not once per row.
-  if (!roleListCache || Date.now() - roleListCache.at > 30_000) roleListCache = { at: Date.now(), roles: await jobRepo.getActiveRoles() };
-  return roleListCache.roles;
+  const key = getCurrentTenantContext()?.tuid ?? 'single-tenant';
+  let hit = roleListCache.get(key);
+  if (!hit || Date.now() - hit.at > 30_000) {
+    hit = { at: Date.now(), roles: await jobRepo.getActiveRoles() };
+    roleListCache.set(key, hit);
+  }
+  return hit.roles;
 }
 const blankCell = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
 
