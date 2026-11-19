@@ -6,6 +6,7 @@ import { insertComponentDocumentSchema } from '@shared/schema';
 import { NotFoundError, ValidationError, ForbiddenError } from '../../shared/errors';
 import { FileSyncProcessor } from '../../sync/fileSyncProcessor';
 import { assertShipVesselAccess } from './shipVesselAccess';
+import { assertCleanUserUpload } from '../../../services/fileScanService';
 
 interface UserInfo {
   username: string;
@@ -71,6 +72,10 @@ export async function createDocument(body: any, file: Express.Multer.File, user:
     throw new ValidationError('vesselCode mismatch - does not match component\'s vessel');
   }
 
+  await assertCleanUserUpload({
+    buffer: file.buffer, fileName: file.originalname, mimeType: file.mimetype,
+    context: { module: 'components', route: 'component-documents' },
+  });
   const timestamp = Date.now();
   const safeFileName = file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
   const fileKey = `${component.componentCode}/${timestamp}_${safeFileName}`;

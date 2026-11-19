@@ -6,6 +6,7 @@ import {
 import type { CertSurveyAttachment, ExternalCertSurveyAttachment, AttachmentKind } from '../../../../shared/certSurveyAttachments';
 import { attachmentStore } from './attachmentStorage';
 import type { AttachmentStore, RecordIdentity, UploadOrigin, UploadReceipt } from './attachmentStorage';
+import { assertCleanUserUpload } from '../../../services/fileScanService';
 
 export const attachmentError = (message: string, statusCode = 400, code = 'ATTACHMENT_ERROR') =>
   Object.assign(new Error(message), { statusCode, code });
@@ -20,6 +21,7 @@ export interface AttachmentTransaction {
 }
 export interface AttachmentDependencies {
   store: AttachmentStore;
+  scan: typeof assertCleanUserUpload;
   now(): number;
   uuid(): string;
   origin(): Promise<UploadOrigin>;
@@ -60,6 +62,10 @@ export async function uploadAttachment(identity: RecordIdentity,
   file: { buffer: Buffer; originalname: string; mimetype: string }, deps: AttachmentDependencies = productionDependencies) {
   const checked = validateUpload(file);
   const [{ row }, origin] = await Promise.all([deps.record(identity), deps.origin()]);
+  await deps.scan({
+    buffer: file.buffer, fileName: checked.name, mimeType: checked.type,
+    context: { module: 'cert-surveys', route: `${identity.kind}-file-upload` },
+  });
   const uuid = rowUuid(identity.kind, row) ?? deps.uuid();
   const id = deps.uuid(), token = deps.uuid();
   const descriptor: ExternalCertSurveyAttachment = {
@@ -184,7 +190,7 @@ export async function attachmentContent(identity: RecordIdentity, id: string,
 
 /** Lazy adapters: importing date/list services must not initialize attachment infrastructure. */
 export const productionDependencies: AttachmentDependencies = {
-  store: attachmentStore, now: Date.now, uuid: randomUUID,
+  store: attachmentStore, scan: assertCleanUserUpload, now: Date.now, uuid: randomUUID,
   async origin() {
     const [{ getEffectiveInstanceId }, { getCurrentTenantContext }] = await Promise.all([
       import('../../sync/syncRole'), import('../../../utils/asyncLocalStorage'),

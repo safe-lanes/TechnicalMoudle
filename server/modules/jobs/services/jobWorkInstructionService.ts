@@ -21,6 +21,7 @@ import { insertJobWorkInstructionFileSchema, insertJobWorkInstructionLinkSchema 
 import { NotFoundError, ValidationError, ForbiddenError, ConflictError } from '../../shared/errors';
 import { FileSyncProcessor } from '../../sync/fileSyncProcessor';
 import { isShipInstance } from '../../sync/syncRole';
+import { assertCleanUserUpload } from '../../../services/fileScanService';
 
 export const MAX_PDF_BYTES = 25 * 1024 * 1024; // D1
 const TABLE = 'job_work_instruction_files';
@@ -135,12 +136,18 @@ export async function download(jwfuuid: string, actor: Actor): Promise<{ buffer:
 
 /** Upload a new PDF to the Job's vessel and link it to the Job (§5, §6). */
 /** Store one PDF for a vessel (no Job link): validation, one-active-name rule, bytes, row, file-sync queue. */
-async function storeVesselFile(vesselId: string, file: Express.Multer.File, actor: Actor, revisionRemarks?: string | null) {
+async function storeVesselFile(vesselId: string, file: Express.Multer.File, actor: Actor,
+  revisionRemarks?: string | null, scanSingleUpload = false) {
   const fileName = validatePdf(file);
   const existing = await repo.findFileByName(vesselId, fileName);
   if (existing) {
     throw new ConflictError(`"${fileName}" already exists for this vessel. Use "Attach existing" to link it, or upload it under a new name (e.g. a revision).`, { code: 'WORK_INSTRUCTION_NAME_EXISTS', fileUuid: existing.jwfuuid });
   }
+  // Phase 2A covers only the single Job-form upload, not the bulk writer.
+  if (scanSingleUpload) await assertCleanUserUpload({
+    buffer: file.buffer, fileName, mimeType: file.mimetype,
+    context: { module: 'jobs', route: 'job-work-instruction-upload' },
+  });
   const fileKey = `${vesselId}/${Date.now()}_${fileName.replace(/[^A-Za-z0-9.\-]/g, '_')}`;
   const storageBackend: 'object' | 'local' = useObjectStorage() ? 'object' : 'local';
   if (storageBackend === 'object') {
@@ -171,7 +178,7 @@ async function storeVesselFile(vesselId: string, file: Express.Multer.File, acto
 export async function upload(jobId: string, file: Express.Multer.File, actor: Actor, revisionRemarks?: string | null) {
   await assertOffice();
   const job = await loadVesselJob(jobId);
-  const created = await storeVesselFile(job.vesselId, file, actor, revisionRemarks);
+  const created = await storeVesselFile(job.vesselId, file, actor, revisionRemarks, true);
   const link = await attachFileToJob(job, created.jwfuuid, actor);
   return { file: created, link };
 }

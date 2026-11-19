@@ -8,6 +8,9 @@ import * as path from 'path';
 // is exercised for real. Ship/office is mocked through syncRole.
 const role = vi.hoisted(() => ({ ship: false }));
 vi.mock('../../sync/syncRole', () => ({ isShipInstance: async () => role.ship }));
+vi.mock('../../../services/fileScanService', () => ({
+  assertCleanUserUpload: vi.fn(async () => ({ result: 'clean', scanRef: 'scn_fixture', durationMs: 0 })),
+}));
 vi.mock('../../sync/fileSyncProcessor', () => ({ FileSyncProcessor: { queueFileForSync: vi.fn(async () => undefined) } }));
 const repo = vi.hoisted(() => ({
   findJob: vi.fn(), listVesselFiles: vi.fn(), findFile: vi.fn(), findFileByName: vi.fn(), createFile: vi.fn(),

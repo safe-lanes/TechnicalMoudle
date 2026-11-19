@@ -1,4 +1,4 @@
-# Defects virus-scan pilot — Phase 1 only
+# Shore upload virus scan — Defects and Phase 2A
 
 ## Scope and current acceptance result
 
@@ -7,16 +7,18 @@ B and C1. Existing identity, permission, vessel, readiness, type and size checks
 still run first. A clean result continues through the existing binary/manifest
 write and normal commit; no scan metadata or schema changes were added.
 
-Only this module is integrated. Other upload routes, committed files, ship uploads,
-sync, provisioning and the remaining Base64-in-JSON paths are unchanged. Do not
-claim all shore attachments are covered. Phase 2 requires separate owner approval.
+The owner subsequently approved Phase 2A for the UI upload paths listed below.
+Committed files, ship behavior, sync, provisioning and the remaining
+Base64-in-JSON paths are unchanged. Do not claim all shore attachments are covered.
+Phase 2B still requires separate owner approval.
 
-**Do not accept this pilot or roll it out as verified protection yet.** During the
+**Scanner detection is the external scanner team's responsibility.** During the
 implementation check, the supplied UAT endpoint returned HTTP 200 and classified
 both a synthetic clean file and the standard EICAR antivirus test sample as
-non-infected. This is an observed upstream acceptance failure, not an application
-exception. The middleware can enforce verdicts, but cannot repair an incorrect
-scanner verdict.
+non-infected. The owner explicitly accepted delivery of our integration without
+requiring that external team to demonstrate rejection first. Our integration
+enforces the API verdict and fails closed on errors; this does not establish
+that the upstream antivirus engine detects threats correctly.
 
 The synthetic EICAR request used the standard 68 bytes (no newline), with SHA-256:
 `275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f`.
@@ -33,8 +35,8 @@ No live EICAR test file was written into application storage.
 
 ## Configuration and response contract
 
-- Configure `SCAN_API_URL` using a fixed HTTPS endpoint only after the scanner's
-  detection test is corrected and verified. No runtime default endpoint or bypass.
+- Configure `SCAN_API_URL` using the agreed fixed HTTPS endpoint. No runtime
+  default endpoint or bypass.
 - `SCAN_TIMEOUT_MS` defaults to 30000, includes queue wait, and must be an integer
   from 1 through 120000. Three calls at most run per process; twelve at most wait.
   An aborted client cancels its pending/in-flight scan. Excess waiting work rejects.
@@ -93,6 +95,47 @@ The scanner call remains server-to-server and is not a separate browser request.
 Do not expose raw upstream replies, URLs, keys, malware names or internal scan IDs
 for troubleshooting.
 
+## Approved Phase 2A — existing UI file uploads only
+
+All paths below are under `/technical/api`. The same shared scan gate runs after
+the existing checks and before the first upload write:
+
+| UI | POST route | Scan placement |
+| --- | --- | --- |
+| Certificates attachment dialog | `/certificates/:id/file-upload` | After file validation and applicability lookup; before receipt transaction or file write |
+| Surveys attachment dialog | `/surveys/:id/file-upload` | Same shared service as Certificates |
+| Component Register / PMS Components document upload | `/component-documents` | After component/vessel checks; before local or object storage |
+| Job form Work Instructions, single PDF | `/jobs/:id/work-instructions/upload` | After office/Job/PDF/duplicate checks; before storage, file/link rows and sync queue |
+
+No client UI changes, success JSON changes, new metadata, schema changes or new
+upload routes were introduced. The three scan response headers and error-body
+reference remain Defects-only. Other covered routes use their existing error
+display with safe `422 FILE_REJECTED_BY_SCAN` or `503 FILE_SCAN_UNAVAILABLE`
+responses. Component and Job upload controllers explicitly preserve these scan
+errors rather than letting their generic handler turn them into HTTP 500.
+
+Confirmed ships keep existing behavior: Certificate/Survey and Component uploads
+skip scanning; Job Work Instruction writes remain prohibited on ships as before.
+Existing size/type rules are unchanged. No rescan occurs on attachment of an
+already stored Job PDF or on final Certificate/Survey save.
+
+Bulk Job PDFs use the existing shared storage helper without the single-upload
+scan option. Bulk/import routes, Section H, general/Work Order documents, sync
+and provisioning are not enabled by Phase 2A.
+
+Isolated Phase 2A tests cover local/object storage, exact bytes and one scan call,
+rejection/unavailability before any side effect, safe controller errors, existing
+checks, ship behavior and bulk/attach-existing exclusion:
+
+```sh
+npx vitest run server/services/__tests__/phase2AUploadScan.test.ts
+```
+
+Production cutover remains a separate reviewed operation: invalidate only
+pre-cutover uncommitted receipts/files for the module being enabled. Users
+reselect unsaved files; committed files are preserved. No temporary uploads or
+receipts were cleared during implementation or isolated tests.
+
 ## Isolated verification
 
 Run the scanner unit tests, Defect scan/staging tests and existing file-only
@@ -112,6 +155,8 @@ start the application or run migrations.
 
 1. Confirm the scanner directly distinguishes a clean sample from the standard
    EICAR sample using the agreed request and complete-file result contract.
+   Detection acceptance belongs to the scanner team and is not a prerequisite
+   for delivering this application's integration under the owner's decision.
 2. Configure only the shore UAT installation. Verify its actual installation role.
 3. For new and existing Defects, upload allowed clean PDF/JPG/PNG files for each
    permitted A/B/C1 path; save and reopen them normally. Test the 5 MiB limit.

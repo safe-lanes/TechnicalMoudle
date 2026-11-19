@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import * as svc from '../services/jobWorkInstructionService';
 import * as woRepo from '../../work-orders/repositories/workOrderRepository';
+import { FileScanError } from '../../../services/fileScanService';
 
 function actor(req: Request): svc.Actor {
   const r = req as AuthenticatedRequest;
@@ -30,8 +31,13 @@ export async function listVesselFiles(req: Request, res: Response) {
 export async function upload(req: Request, res: Response) {
   const file = (req as Request & { file?: Express.Multer.File }).file;
   if (!file) return res.status(400).json({ error: 'No file received. Choose a PDF to upload.' });
-  const result = await svc.upload(req.params.id, file, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null);
-  res.status(201).json(result);
+  try {
+    const result = await svc.upload(req.params.id, file, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null);
+    res.status(201).json(result);
+  } catch (error) {
+    if (!(error instanceof FileScanError)) throw error;
+    res.status(error.statusCode).json({ error: error.message, code: error.code });
+  }
 }
 
 // POST /vessels/:vesselId/work-instruction-files/upload  multipart "files" (many PDFs; no Job link)

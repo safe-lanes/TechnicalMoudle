@@ -44,6 +44,7 @@ export function attachmentFakes(kind: AttachmentKind = 'certificate', existing =
   };
   const deps: AttachmentDependencies = {
     store, origin: vi.fn(async () => ({ ...origin })),
+    scan: vi.fn(async () => ({ result: 'clean' as const, scanRef: 'scn_fixture', durationMs: 0 })),
     now: () => Date.UTC(2026, 10, 9),
     uuid: () => `33333333-3333-4333-8333-${String(counter++).padStart(12, '0')}`,
     record: vi.fn(async () => ({ row: structuredClone(state.row), vesselName: 'Fixture' })),
