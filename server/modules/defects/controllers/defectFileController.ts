@@ -57,6 +57,7 @@ export const stage = fileHandler(async (req, res) => {
     res.status(201).json(await stageDefectFile(actor, {
       vesselUuid: req.body.vesselUuid, sessionId: req.body.sessionId, section: req.params.section as DefectFileSection,
       signal: controller.signal,
+      onScanResult: result => { res.setHeader('X-File-Scan', result); },
     }, req.file!, current));
   } finally { res.removeListener('close', cancel); }
 });

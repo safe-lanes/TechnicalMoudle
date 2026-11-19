@@ -19,14 +19,18 @@ const external = {
   fileKey: 'vessel/defect/part-c1/file.pdf', backend: 'local' as const,
   sha256: 'fixture-hash', uploadedByUuid: 'test-user',
 };
-function renderDialog(overrides: Record<string, any> = {}, state = { busy: false, error: '' }) {
+function renderDialog(overrides: Record<string, any> = {}, state: { busy: boolean; error: string; success?: string } = { busy: false, error: '' }) {
   let stateIndex = 0;
-  const states = [state.busy, state.error];
+  const states = [state.busy, state.error, state.success ?? ''];
+  const setters = states.map(() => vi.fn());
   const refs: any[] = [];
   const primitive = (tag: string) => ({ children, ...props }: any) => React.createElement(tag, props, children);
   const module = { exports: {} as any };
   const require = (name: string): any => {
-    if (name === 'react') return { ...React, useState: () => [states[stateIndex++], vi.fn()], useRef: (value: any) => {
+    if (name === 'react') return { ...React, useState: () => {
+      const index = stateIndex++;
+      return [states[index], setters[index]];
+    }, useRef: (value: any) => {
       const ref = { current: value }; refs.push(ref); return ref;
     } };
     if (name === '@/components/ui/dialog') return {
@@ -46,13 +50,58 @@ function renderDialog(overrides: Record<string, any> = {}, state = { busy: false
     vesselUuid: 'test-vessel', sessionId: 'test-session', defectId: 'test-defect', user: { userUuid: 'test-user' },
     ...overrides };
   const tree = module.exports.DefectAttachmentDialog(props);
-  return { tree, props, refs, html: renderToStaticMarkup(tree) };
+  return { tree, props, refs, setters, html: renderToStaticMarkup(tree) };
 }
 function elements(tree: any): any[] {
   if (!tree || typeof tree !== 'object') return [];
   return [tree, ...React.Children.toArray(tree.props?.children).flatMap(elements)];
 }
 afterEach(() => vi.unstubAllGlobals());
+
+describe('scan success confirmation', () => {
+  it.each(['part-a', 'part-b', 'part-c1'])('%s confirms only a server-reported clean scan', async section => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'X-File-Scan': 'clean' }),
+      json: async () => ({ ...external, stagedRef: 'fixture-stage' }),
+    }));
+    const { tree, setters } = renderDialog({ section });
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(setters[2]).toHaveBeenCalledWith('Scan successful: proof.pdf'));
+  });
+  it.each(['skipped', null])('does not claim a scan when header is %s', async status => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers(status ? { 'X-File-Scan': status } : {}),
+      json: async () => ({ ...external, stagedRef: 'fixture-stage' }),
+    }));
+    const { tree, setters, props } = renderDialog();
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(props.onAttachmentsChange).toHaveBeenCalledOnce());
+    expect(setters[2].mock.calls).toEqual([['']]);
+  });
+  it('does not confirm rejected uploads even if a response has a clean header', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false, headers: new Headers({ 'X-File-Scan': 'clean' }),
+      json: async () => ({ error: 'File safety check is temporarily unavailable. Please try again later.' }),
+    }));
+    const { tree, setters, props } = renderDialog();
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(setters[1]).toHaveBeenCalledWith(expect.stringContaining('temporarily unavailable')));
+    expect(setters[2].mock.calls).toEqual([['']]);
+    expect(props.onAttachmentsChange).not.toHaveBeenCalled();
+  });
+  it('renders an accessible green confirmation after the upload', () => {
+    const { html } = renderDialog({}, { busy: false, error: '', success: 'Scan successful: proof.pdf' });
+    expect(html).toContain('Scan successful: proof.pdf');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('text-green-700');
+  });
+});
 
 describe.each([
   {

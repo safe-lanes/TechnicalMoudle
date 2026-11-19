@@ -160,11 +160,12 @@ export const scanFile = createFileScanner({
   log: event => console.info(JSON.stringify(event)),
 });
 
-export async function assertCleanUserUpload(input: ScanInput): Promise<void> {
+export async function assertCleanUserUpload(input: ScanInput): Promise<'clean' | 'skipped'> {
   let ship: boolean;
   try { ship = await (await import('../modules/sync/syncRole')).isShipInstance(); }
   catch { throw new FileScanError('SCANNER_UNAVAILABLE'); }
-  if (ship) return;
+  if (ship) return 'skipped';
   const verdict = await scanFile(input);
   if (verdict.result !== 'clean') throw new FileScanError(verdict.reason);
+  return 'clean';
 }
