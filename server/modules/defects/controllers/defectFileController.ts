@@ -50,9 +50,15 @@ export const stage = fileHandler(async (req, res) => {
   if (req.params.section === 'part-c1') await assertLocalC1UploadAvailable();
   const current = req.params.defectId ? await repo.getDefect(req.params.defectId) : undefined;
   if (req.params.defectId && !current) throw fileError('Defect not found.', 404);
-  res.status(201).json(await stageDefectFile(actor, {
-    vesselUuid: req.body.vesselUuid, sessionId: req.body.sessionId, section: req.params.section as DefectFileSection,
-  }, req.file!, current));
+  const controller = new AbortController();
+  const cancel = () => { if (!res.writableEnded) controller.abort(); };
+  res.once('close', cancel);
+  try {
+    res.status(201).json(await stageDefectFile(actor, {
+      vesselUuid: req.body.vesselUuid, sessionId: req.body.sessionId, section: req.params.section as DefectFileSection,
+      signal: controller.signal,
+    }, req.file!, current));
+  } finally { res.removeListener('close', cancel); }
 });
 export const readiness = fileHandler(async (req, res) => {
   const actor = await defectFileActor(req);
