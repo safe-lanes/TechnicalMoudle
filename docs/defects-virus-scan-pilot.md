@@ -66,6 +66,33 @@ Each scan attempt logs its route label, module, byte count, outcome, rejection
 reason and duration. No filenames, document contents, credentials or raw upstream
 replies are logged. No DB transaction is opened by the scan gate.
 
+## Network diagnostics for Defect staging
+
+Only the two Defect staging POST routes return these scan-gate response headers:
+
+- `X-File-Scan`: `clean`, `rejected`, `unavailable`, or `skipped`.
+- `X-File-Scan-Ref`: an application-generated `scn_...` reference matching the
+  structured `file-scan` log line; never an upstream scanner identifier.
+- `X-File-Scan-Ms`: nonnegative integer milliseconds, including installation-role
+  lookup and any queue/scan time, but excluding later staging writes.
+
+Both routes merge these names into `Access-Control-Expose-Headers`, without
+changing which origins may call the application. Successful 201 JSON remains
+exactly the attachment descriptor; there is no `scan` object or stored metadata.
+Only scan-related 422/503 JSON adds the top-level `scanRef` field, retaining its
+existing code and safe message. Validation or permission errors before the scan
+gate have no scan verdict. A later storage failure can coexist with a clean scan
+header: a scan result does not mean the attachment or defect form was saved.
+
+Confirmed ship skips and failed installation-role lookups also have safe
+correlated logs; only a confirmed ship can return `skipped`. Lookup failures are
+`unavailable`. No extra scanner request is made for these diagnostics.
+
+In browser Network, inspect the existing `file-staging` request's response headers.
+The scanner call remains server-to-server and is not a separate browser request.
+Do not expose raw upstream replies, URLs, keys, malware names or internal scan IDs
+for troubleshooting.
+
 ## Isolated verification
 
 Run the scanner unit tests, Defect scan/staging tests and existing file-only

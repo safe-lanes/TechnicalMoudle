@@ -6,7 +6,7 @@ import {
 import { defectFileStore, fileHash, type DefectFileStore } from './defectFileStorage';
 import { assertDefectFileAccess, fileError, type DefectFileActor } from './defectFileAccess';
 import { assertLocalC1UploadAvailable } from './defectFileReadiness';
-import { assertCleanUserUpload } from '../../../services/fileScanService';
+import { assertCleanUserUpload, type ScanSummary } from '../../../services/fileScanService';
 
 export type StagedDefectFile = {
   token: string; tenant: string; actorUuid: string; sessionId: string; vesselUuid: string;
@@ -34,7 +34,7 @@ export function validateDefectUpload(file: { originalname: string; buffer: Buffe
 }
 export async function stageDefectFile(actor: DefectFileActor, input: {
   vesselUuid: string; sessionId: string; section: DefectFileSection; signal?: AbortSignal;
-  onScanResult?: (result: 'clean' | 'skipped') => void;
+  onScanResult?: (result: ScanSummary) => void;
 }, file: { originalname: string; buffer: Buffer; mimetype: string }, current?: any, store: DefectFileStore = defectFileStore) {
   if (!UUID.test(input.sessionId) || !UUID.test(input.vesselUuid)) throw fileError('A valid vessel and upload session are required.');
   if (current && current.vesselId !== input.vesselUuid) throw fileError('The defect does not belong to this vessel.', 403);

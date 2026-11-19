@@ -11,6 +11,7 @@ import * as repo from '../repositories/defectsRepository';
 import { listDefectPeerReports } from '../services/defectPeerReports';
 import { hasExternalDefectFiles } from '../services/defectFileCommit';
 import { requirePermission } from '../../../middleware/permissions';
+import { FileScanError, type ScanSummary } from '../../../services/fileScanService';
 
 export const fileHandler = (fn: (req: Request, res: Response) => Promise<void>): RequestHandler => async (req, res) => {
   try { await fn(req, res); }
@@ -43,6 +44,18 @@ export const uploadBody: RequestHandler = (req, res, next) => {
     if (tenant) tenantStorage.run(tenant, resume); else resume();
   });
 };
+function scanHeaders(res: Response, summary: ScanSummary) {
+  res.setHeader('X-File-Scan', summary.result);
+  res.setHeader('X-File-Scan-Ref', summary.scanRef);
+  res.setHeader('X-File-Scan-Ms', String(summary.durationMs));
+  const existing = res.getHeader('Access-Control-Expose-Headers');
+  const names = (Array.isArray(existing) ? existing.join(',') : String(existing ?? ''))
+    .split(',').map(name => name.trim()).filter(Boolean);
+  for (const name of ['X-File-Scan', 'X-File-Scan-Ref', 'X-File-Scan-Ms']) {
+    if (!names.some(value => value.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  res.setHeader('Access-Control-Expose-Headers', names.join(', '));
+}
 export const stage = fileHandler(async (req, res) => {
   const actor = await defectFileActor(req);
   if (!DEFECT_SECTIONS.includes(req.params.section as DefectFileSection)) throw fileError('Invalid attachment section.');
@@ -57,8 +70,13 @@ export const stage = fileHandler(async (req, res) => {
     res.status(201).json(await stageDefectFile(actor, {
       vesselUuid: req.body.vesselUuid, sessionId: req.body.sessionId, section: req.params.section as DefectFileSection,
       signal: controller.signal,
-      onScanResult: result => { res.setHeader('X-File-Scan', result); },
+      onScanResult: result => { scanHeaders(res, result); },
     }, req.file!, current));
+  } catch (error) {
+    // Scan diagnostics belong only to these staging routes, not the shared handler.
+    if (!(error instanceof FileScanError) || !error.scan) throw error;
+    scanHeaders(res, error.scan);
+    res.status(error.statusCode).json({ error: error.message, code: error.code, scanRef: error.scan.scanRef });
   } finally { res.removeListener('close', cancel); }
 });
 export const readiness = fileHandler(async (req, res) => {

@@ -78,13 +78,17 @@ describe('Defects shore upload scan before staging (no DB or real storage)', () 
   it('reports scan status outside the attachment metadata and does not claim ship files were scanned', async () => {
     const report = vi.fn();
     const staged = await stageDefectFile(actor, { ...input, onScanResult: report }, pdf);
-    expect(report).toHaveBeenLastCalledWith('clean');
+    expect(report).toHaveBeenLastCalledWith({
+      result: 'clean', scanRef: expect.stringMatching(/^scn_/), durationMs: expect.any(Number),
+    });
     expect(staged).not.toHaveProperty('scanResult');
     const manifest = JSON.parse(fake.write.mock.calls[1][1].toString());
     expect(manifest).not.toHaveProperty('onScanResult');
     fake.ship.mockResolvedValue(true);
     await stageDefectFile(actor, { ...input, onScanResult: report }, pdf);
-    expect(report).toHaveBeenLastCalledWith('skipped');
+    expect(report).toHaveBeenLastCalledWith({
+      result: 'skipped', scanRef: expect.stringMatching(/^scn_/), durationMs: expect.any(Number),
+    });
   });
   it('keeps new staging empty on missing config, malformed responses and network failure', async () => {
     vi.stubEnv('SCAN_API_URL', '');

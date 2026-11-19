@@ -1,15 +1,26 @@
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+
 /** Upload gate only. Never call from storage readers, sync or provisioning. */
 export type ScanRejectReason =
   | 'INFECTED' | 'NOT_CLEAN' | 'SCANNER_ERROR' | 'SCANNER_TIMEOUT'
   | 'SCANNER_UNAVAILABLE' | 'SCANNER_NOT_CONFIGURED';
 export type ScanVerdict = { result: 'clean' } | { result: 'rejected'; reason: ScanRejectReason };
-export type ScanResult = ScanVerdict & { durationMs: number };
+export type ScanSummary = {
+  result: 'clean' | 'rejected' | 'unavailable' | 'skipped';
+  scanRef: string;
+  durationMs: number;
+};
+type ScanContext = { scanRef: string; startedAt: number };
+export type ScanResult = ScanVerdict & { scanRef: string; durationMs: number };
 export interface ScanInput {
   buffer: Buffer;
   fileName: string;
   mimeType: string;
   context: { route: string; module: string };
   signal?: AbortSignal;
+  /** Internal correlation only; never read from an upload request. */
+  scanContext?: ScanContext;
 }
 
 const unavailableMessage = 'File safety check is temporarily unavailable. Please try again later.';
@@ -19,13 +30,33 @@ const MAX_RESPONSE_BYTES = 16 * 1024;
 export class FileScanError extends Error {
   readonly statusCode: number;
   readonly code: string;
-  constructor(readonly reason: ScanRejectReason) {
+  constructor(readonly reason: ScanRejectReason, readonly scan?: ScanSummary) {
     const rejected = reason === 'INFECTED' || reason === 'NOT_CLEAN';
     super(rejected ? rejectedMessage : unavailableMessage);
     this.name = 'FileScanError';
     this.statusCode = rejected ? 422 : 503;
     this.code = rejected ? 'FILE_REJECTED_BY_SCAN' : 'FILE_SCAN_UNAVAILABLE';
   }
+}
+
+function newScanContext(): ScanContext {
+  return { scanRef: `scn_${randomUUID()}`, startedAt: performance.now() };
+}
+function scanSummary(context: ScanContext, result: ScanSummary['result']): ScanSummary {
+  return { result, scanRef: context.scanRef,
+    durationMs: Math.max(0, Math.round(performance.now() - context.startedAt)) };
+}
+function publicResult(verdict: ScanVerdict): ScanSummary['result'] {
+  return verdict.result === 'clean' ? 'clean' :
+    verdict.reason === 'INFECTED' || verdict.reason === 'NOT_CLEAN' ? 'rejected' : 'unavailable';
+}
+const logScanEvent = (event: Record<string, unknown>) => console.info(JSON.stringify(event));
+function logScanOutcome(log: (event: Record<string, unknown>) => void, input: ScanInput,
+  summary: ScanSummary, reason?: ScanRejectReason) {
+  // Only application-owned fields; no upstream bodies, names, IDs or credentials.
+  try { log({ event: 'file-scan', route: input.context.route, module: input.context.module,
+    size: input.buffer.length, ...summary, ...(reason ? { reason } : {}) }); }
+  catch { /* Operational logging must not alter the upload decision. */ }
 }
 
 /**
@@ -82,7 +113,7 @@ interface Dependencies {
 export function createFileScanner(deps: Dependencies) {
   const acquire = scanSlots();
   return async (input: ScanInput): Promise<ScanResult> => {
-    const started = Date.now();
+    const context = input.scanContext ?? newScanContext();
     let verdict: ScanVerdict = { result: 'rejected', reason: 'SCANNER_NOT_CONFIGURED' };
     let release: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -146,26 +177,37 @@ export function createFileScanner(deps: Dependencies) {
       release?.();
       input.signal?.removeEventListener('abort', cancel);
     }
-    const result = { ...verdict, durationMs: Date.now() - started };
-    // Do not let operational logging alter the upload decision.
-    try { deps.log({ event: 'file-scan', route: input.context.route, module: input.context.module,
-      size: input.buffer.length, ...result }); } catch { /* no file data in logs */ }
-    return result;
+    const summary = scanSummary(context, publicResult(verdict));
+    logScanOutcome(deps.log, input, summary, verdict.result === 'rejected' ? verdict.reason : undefined);
+    return { ...verdict, scanRef: summary.scanRef, durationMs: summary.durationMs };
   };
 }
 
 export const scanFile = createFileScanner({
   env: () => process.env,
   fetch: (...args) => globalThis.fetch(...args),
-  log: event => console.info(JSON.stringify(event)),
+  log: logScanEvent,
 });
 
-export async function assertCleanUserUpload(input: ScanInput): Promise<'clean' | 'skipped'> {
+export async function assertCleanUserUpload(input: ScanInput): Promise<ScanSummary> {
+  const context = newScanContext();
   let ship: boolean;
-  try { ship = await (await import('../modules/sync/syncRole')).isShipInstance(); }
-  catch { throw new FileScanError('SCANNER_UNAVAILABLE'); }
-  if (ship) return 'skipped';
-  const verdict = await scanFile(input);
-  if (verdict.result !== 'clean') throw new FileScanError(verdict.reason);
-  return 'clean';
+  try {
+    ship = await (await import('../modules/sync/syncRole')).isShipInstance();
+    if (typeof ship !== 'boolean') throw new Error('Installation role unavailable');
+  } catch {
+    const summary = scanSummary(context, 'unavailable');
+    logScanOutcome(logScanEvent, input, summary, 'SCANNER_UNAVAILABLE');
+    throw new FileScanError('SCANNER_UNAVAILABLE', summary);
+  }
+  if (ship === true) {
+    const summary = scanSummary(context, 'skipped');
+    logScanOutcome(logScanEvent, input, summary);
+    return summary;
+  }
+  const verdict = await scanFile({ ...input, scanContext: context });
+  const summary: ScanSummary = { result: publicResult(verdict),
+    scanRef: verdict.scanRef, durationMs: verdict.durationMs };
+  if (verdict.result !== 'clean') throw new FileScanError(verdict.reason, summary);
+  return summary;
 }
