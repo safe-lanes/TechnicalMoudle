@@ -21,7 +21,7 @@ import { insertJobWorkInstructionFileSchema, insertJobWorkInstructionLinkSchema 
 import { NotFoundError, ValidationError, ForbiddenError, ConflictError } from '../../shared/errors';
 import { FileSyncProcessor } from '../../sync/fileSyncProcessor';
 import { isShipInstance } from '../../sync/syncRole';
-import { assertCleanUserUpload, type ScanSummary } from '../../../services/fileScanService';
+import { assertCleanUserUpload, FileScanError, type ScanSummary } from '../../../services/fileScanService';
 
 export const MAX_PDF_BYTES = 25 * 1024 * 1024; // D1
 const TABLE = 'job_work_instruction_files';
@@ -137,20 +137,21 @@ export async function download(jwfuuid: string, actor: Actor): Promise<{ buffer:
 /** Upload a new PDF to the Job's vessel and link it to the Job (§5, §6). */
 /** Store one PDF for a vessel (no Job link): validation, one-active-name rule, bytes, row, file-sync queue. */
 async function storeVesselFile(vesselId: string, file: Express.Multer.File, actor: Actor,
-  revisionRemarks?: string | null, scanSingleUpload = false, onScanResult?: (summary: ScanSummary) => void) {
+  revisionRemarks?: string | null, scanUpload = false, onScanResult?: (summary: ScanSummary) => void,
+  signal?: AbortSignal, route = 'job-work-instruction-upload') {
   const fileName = validatePdf(file);
   const existing = await repo.findFileByName(vesselId, fileName);
   if (existing) {
     throw new ConflictError(`"${fileName}" already exists for this vessel. Use "Attach existing" to link it, or upload it under a new name (e.g. a revision).`, { code: 'WORK_INSTRUCTION_NAME_EXISTS', fileUuid: existing.jwfuuid });
   }
-  // Phase 2A covers only the single Job-form upload, not the bulk writer.
-  if (scanSingleUpload) {
+  if (scanUpload) {
     const scan = await assertCleanUserUpload({
       buffer: file.buffer, fileName, mimeType: file.mimetype,
-      context: { module: 'jobs', route: 'job-work-instruction-upload' },
+      context: { module: 'jobs', route }, signal,
     });
     onScanResult?.(scan);
   }
+  if (signal?.aborted) throw new Error('Upload cancelled');
   const fileKey = `${vesselId}/${Date.now()}_${fileName.replace(/[^A-Za-z0-9.\-]/g, '_')}`;
   const storageBackend: 'object' | 'local' = useObjectStorage() ? 'object' : 'local';
   if (storageBackend === 'object') {
@@ -193,23 +194,44 @@ export async function upload(jobId: string, file: Express.Multer.File, actor: Ac
  * one-by-one pain). Each file is judged on its own: uploaded / skipped (name already exists) / refused (not a PDF,
  * too big). Never a server folder, never a path.
  */
-export async function uploadVesselFiles(vesselId: string, files: Express.Multer.File[], actor: Actor, revisionRemarks?: string | null) {
+export async function uploadVesselFiles(vesselId: string, files: Express.Multer.File[], actor: Actor, revisionRemarks?: string | null,
+  signal?: AbortSignal) {
   await assertOffice();
   assertVesselAccess(actor, vesselId);
   const out = {
     uploaded: [] as Array<{ fileName: string; jwfuuid: string; fileSize: number | null }>,
     skipped: [] as Array<{ fileName: string; reason: string }>,
     refused: [] as Array<{ fileName: string; reason: string }>,
+    fileScanResults: [] as Array<{ index: number; fileName: string; result: ScanSummary['result'] | 'not_scanned'; scanRef?: string; durationMs?: number }>,
   };
-  for (const file of files) {
+  let interrupted = false;
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index];
+    const scanResult: (typeof out.fileScanResults)[number] = {
+      index, fileName: file.originalname, result: 'not_scanned',
+    };
+    out.fileScanResults.push(scanResult);
+    if (interrupted || signal?.aborted) {
+      out.refused.push({ fileName: file.originalname, reason: 'Not processed because the batch was interrupted. Retry this file.' });
+      continue;
+    }
     try {
-      const created = await storeVesselFile(vesselId, file, actor, revisionRemarks);
+      const created = await storeVesselFile(vesselId, file, actor, revisionRemarks, true,
+        scan => Object.assign(scanResult, scan), signal, 'bulk-job-work-instruction-upload');
       out.uploaded.push({ fileName: created.fileName, jwfuuid: created.jwfuuid, fileSize: created.fileSize ?? null });
     } catch (e: any) {
       const name = String(file.originalname || '').split(/[\/]/).pop() || '(unnamed)';
       if (e instanceof ConflictError) out.skipped.push({ fileName: name, reason: 'A Work Instruction with this name already exists for the vessel.' });
       else if (e instanceof ValidationError) out.refused.push({ fileName: name, reason: e.message });
-      else throw e;
+      else if (e instanceof FileScanError) {
+        if (e.scan) Object.assign(scanResult, e.scan);
+        out.refused.push({ fileName: name, reason: e.message });
+      } else {
+        // Preserve earlier successes, expose no internal exception, and stop on unknown save failures.
+        console.error('[JobWorkInstructions] bulk upload interrupted', { index, errorName: e?.name || 'Error' });
+        out.refused.push({ fileName: name, reason: 'Upload interrupted. Check the saved files before retrying this file.' });
+        interrupted = true;
+      }
     }
   }
   return out;

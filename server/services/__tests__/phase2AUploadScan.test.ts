@@ -249,17 +249,74 @@ describe('existing checks, ship behavior and excluded writers', () => {
     expect((await routes[3].run()).status).toBe(403);
     expect(fake.fetch).not.toHaveBeenCalled(); expectNoWrites();
   });
-  it('does not scan bulk Job PDFs while retaining their existing result shape', async () => {
-    vi.stubEnv('SCAN_API_URL', '');
+  it('now scans the separately approved bulk Job PDFs without changing existing result arrays', async () => {
     const out = await jobService.uploadVesselFiles(vessel, [multerFile()], actor);
-    expect(out).toEqual({ uploaded: [{ fileName: pdf.originalname, jwfuuid: fileId, fileSize: pdf.buffer.length }],
+    expect(out).toMatchObject({ uploaded: [{ fileName: pdf.originalname, jwfuuid: fileId, fileSize: pdf.buffer.length }],
       skipped: [], refused: [] });
-    expect(fake.fetch).not.toHaveBeenCalled();
+    expect(out.fileScanResults).toEqual([{ index: 0, fileName: pdf.originalname,
+      result: 'clean', scanRef: expect.stringMatching(/^scn_/), durationMs: expect.any(Number) }]);
+    expect(fake.fetch).toHaveBeenCalledOnce();
     expect(fake.createFile).toHaveBeenCalledOnce(); expect(fake.createLink).not.toHaveBeenCalled();
   });
   it('does not rescan when attaching an already stored Job file', async () => {
     await jobService.attach(jobId, fileId, actor);
     expect(fake.fetch).not.toHaveBeenCalled(); expect(fake.write).not.toHaveBeenCalled();
     expect(fake.createFile).not.toHaveBeenCalled(); expect(fake.createLink).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Phase 2B bulk Job scan results (isolated storage/repository/queue)', () => {
+  it('preserves clean success across rejected, unavailable, duplicate and invalid files', async () => {
+    const files = ['clean.pdf', 'rejected.pdf', 'outage.pdf', 'duplicate.pdf', 'invalid.txt']
+      .map(originalname => ({ ...multerFile(), originalname }));
+    fake.findFileByName.mockImplementation(async (_v, name) => name === 'duplicate.pdf' ? { jwfuuid: fileId } : undefined);
+    fake.fetch.mockImplementation(async (_url, options) => {
+      const name = (options.body as FormData).get('files') as File;
+      if (name.name === 'outage.pdf') throw new Error('private scanner failure');
+      return new Response(JSON.stringify({ status: true, message: 'Virus Scan Completed!',
+        data: { infectedFile: name.name === 'rejected.pdf' ? ['private-malware'] : [],
+          nonInfectedFiles: name.name === 'clean.pdf' ? ['clean.pdf'] : [] } }),
+      { headers: { 'content-type': 'application/json' } });
+    });
+    const out = await jobService.uploadVesselFiles(vessel, files, actor);
+    expect(out.uploaded).toHaveLength(1); expect(out.skipped).toHaveLength(1); expect(out.refused).toHaveLength(3);
+    expect(out.fileScanResults.map(s => s.result)).toEqual(['clean', 'rejected', 'unavailable', 'not_scanned', 'not_scanned']);
+    expect(fake.fetch).toHaveBeenCalledTimes(3);
+    expect(fake.createFile).toHaveBeenCalledOnce(); expect(fake.queue).toHaveBeenCalledOnce();
+    expect(JSON.stringify(out)).not.toMatch(/private-|scanner\.example/);
+    for (const scan of out.fileScanResults.filter(s => s.scanRef)) {
+      const log = vi.mocked(console.info).mock.calls.map(([line]) => JSON.parse(String(line)))
+        .find(value => value.scanRef === scan.scanRef);
+      expect(log).toMatchObject({ result: scan.result, durationMs: scan.durationMs });
+    }
+  });
+  it('returns no writes and per-file unavailable results when scanner configuration is missing', async () => {
+    vi.stubEnv('SCAN_API_URL', '');
+    const out = await jobService.uploadVesselFiles(vessel, [multerFile(), multerFile()], actor);
+    expect(out.refused).toHaveLength(2); expect(out.uploaded).toHaveLength(0);
+    expect(out.fileScanResults.every(s => s.result === 'unavailable')).toBe(true);
+    expectNoWrites(); expect(fake.fetch).not.toHaveBeenCalled();
+  });
+  it('retains earlier success and reports unprocessed files after a non-scan save failure', async () => {
+    fake.fetch.mockImplementation(async (_url, options) => new Response(JSON.stringify({
+      status: true, message: 'Virus Scan Completed!',
+      data: { infectedFile: [], nonInfectedFiles: [((options.body as FormData).get('files') as File).name] },
+    }), { headers: { 'content-type': 'application/json' } }));
+    fake.createFile.mockImplementationOnce(async data => ({ ...data, jwfuuid: fileId }))
+      .mockRejectedValueOnce(new Error('private DB failure'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const out = await jobService.uploadVesselFiles(vessel,
+      ['first.pdf', 'second.pdf', 'third.pdf'].map(originalname => ({ ...multerFile(), originalname })), actor);
+    expect(out.uploaded.map(f => f.fileName)).toEqual(['first.pdf']);
+    expect(out.refused).toHaveLength(2);
+    expect(out.fileScanResults.map(s => s.result)).toEqual(['clean', 'clean', 'not_scanned']);
+    expect(fake.fetch).toHaveBeenCalledTimes(2); expect(log).toHaveBeenCalledOnce();
+    expect(JSON.stringify(out)).not.toContain('private DB');
+  });
+  it('does not scan or write after batch cancellation', async () => {
+    const controller = new AbortController(); controller.abort();
+    const out = await jobService.uploadVesselFiles(vessel, [multerFile()], actor, null, controller.signal);
+    expect(out.refused).toHaveLength(1); expect(out.fileScanResults[0].result).toBe('not_scanned');
+    expectNoWrites(); expect(fake.fetch).not.toHaveBeenCalled();
   });
 });

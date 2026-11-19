@@ -62,8 +62,8 @@ function logScanOutcome(log: (event: Record<string, unknown>) => void, input: Sc
 /**
  * Exact synchronous shape observed from the company UAT endpoint.
  * Unknown/partial/multiple-file replies never approve a single upload.
- * Live EICAR acceptance is still a rollout blocker; this validates the reply,
- * it cannot establish that the upstream scanner actually detected malware.
+ * This validates the reply, not the upstream engine's malware detection.
+ * Scanner-engine acceptance belongs to the scanner team.
  */
 export function interpretScanResponse(body: unknown, fileName: string): ScanVerdict {
   const value = body as any;

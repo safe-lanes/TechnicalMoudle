@@ -56,6 +56,8 @@ import {
   History
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback, uploadScanErrorMessage } from "@/lib/uploadScanFeedback";
 import { useQuery } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import { invalidateAfterBulkImport } from "@/lib/cacheInvalidation";
@@ -232,6 +234,7 @@ export default function UniformBulkUpload({
   const [sseComplete, setSseComplete] = useState<ImportCompleteData | null>(null);
   const [sseError, setSseError] = useState<string | null>(null);
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const { consumeStream } = useImportStream();
   const requestSequence = useRef(0);
   const modeRef = useRef(importMode);
@@ -334,32 +337,36 @@ export default function UniformBulkUpload({
       formData.append("type", "class-regulatory");
     }
 
+    const feedback = beginUploadScanFeedback(toast, isShip, file.name);
     try {
       const response = isClassRegulatory
         ? await sectionHRequest(sectionHUser, "POST", "/technical/api/bulk/class-regulatory/sheets", formData)
         : await fetch('/technical/api/bulk/sheets', { method: 'POST', body: formData });
 
       if (!response.ok) {
-        throw new Error('Failed to load sheets');
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || 'Failed to load sheets');
       }
 
       const result = await response.json();
       if (isClassRegulatory && sequence !== requestSequence.current) return;
+      feedback.complete(response);
       setAvailableSheets(result.sheets || []);
       
       if (result.sheets && result.sheets.length > 0) {
         setSelectedSheet(result.sheets[0]);
         await handleDryRun(file, result.sheets[0], sequence);
       }
-    } catch (error) {
+    } catch (error: any) {
       if (!isClassRegulatory || sequence === requestSequence.current) toast({
         title: 'Error',
         description: isClassRegulatory
-          ? classRegulatoryImportFeedback(error, 'The workbook could not be read. Upload a valid, unencrypted Excel file.')
-          : 'Failed to read file sheets.',
+          ? uploadScanErrorMessage(error) || classRegulatoryImportFeedback(error, 'The workbook could not be read. Upload a valid, unencrypted Excel file.')
+          : error.message || 'Failed to read file sheets.',
         variant: 'destructive'
       });
     } finally {
+      feedback.dismiss();
       if (!isClassRegulatory || sequence === requestSequence.current) setIsLoadingSheets(false);
     }
   };
@@ -486,6 +493,7 @@ export default function UniformBulkUpload({
       formData.append('historySubType', selectedHistorySubType);
     }
 
+    const feedback = beginUploadScanFeedback(toast, isShip, file.name);
     try {
       const response = isClassRegulatory
         ? await sectionHRequest(sectionHUser, "POST", "/technical/api/bulk/class-regulatory/dry-run", formData)
@@ -517,15 +525,18 @@ export default function UniformBulkUpload({
           description: 'File is valid and ready to import.'
         });
       }
+      // Show this AFTER the validation toast: the app displays only one toast at a time.
+      feedback.complete(response);
     } catch (error: any) {
       if (!isClassRegulatory || sequence === requestSequence.current) toast({
         title: 'Validation Failed',
         description: isClassRegulatory
-          ? classRegulatoryImportFeedback(error, 'Failed to validate file')
+          ? uploadScanErrorMessage(error) || classRegulatoryImportFeedback(error, 'Failed to validate file')
           : error.message || 'Failed to validate file',
         variant: 'destructive'
       });
     } finally {
+      feedback.dismiss();
       if (!isClassRegulatory || sequence === requestSequence.current) setIsUploading(false);
     }
   };

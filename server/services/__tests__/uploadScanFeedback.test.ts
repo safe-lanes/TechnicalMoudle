@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { beginUploadScanFeedback, hasCleanFileScan } from '@/lib/uploadScanFeedback';
+import { beginUploadScanFeedback, hasCleanFileScan, uploadScanErrorMessage } from '@/lib/uploadScanFeedback';
 import { dialogModule, elements, legacy } from '../../modules/cert-surveys/__tests__/fixtures/privateAttachmentFakes';
 
 function fixture() {
@@ -12,6 +12,16 @@ const response = (result?: string, status = 201) => new Response('{}', {
 });
 
 describe('per-file scan feedback', () => {
+  it.each([
+    [422, 'FILE_REJECTED_BY_SCAN', 'This file could not be verified as safe and was not saved.'],
+    [503, 'FILE_SCAN_UNAVAILABLE', 'File safety check is temporarily unavailable. Please try again later.'],
+  ])('shows the safe scan error from Section H HTTP %s without exposing JSON', (status, code, message) => {
+    expect(uploadScanErrorMessage(new Error(`${status}: ${JSON.stringify({ code, error: 'private response', scanRef: 'scn_fixture' })}`))).toBe(message);
+  });
+  it('leaves unrelated errors with their existing handlers', () => {
+    expect(uploadScanErrorMessage(new Error('503: {"error":"private DB failure"}'))).toBeUndefined();
+    expect(uploadScanErrorMessage(new Error('503: invalid JSON'))).toBeUndefined();
+  });
   it('shows progress, then a solid green success toast only after server confirmation', () => {
     const { toast, dismiss } = fixture();
     const feedback = beginUploadScanFeedback(toast, false, 'one.pdf');

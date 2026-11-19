@@ -6,6 +6,7 @@ import * as svc from '../services/jobWorkInstructionService';
 import * as woRepo from '../../work-orders/repositories/workOrderRepository';
 import { FileScanError } from '../../../services/fileScanService';
 import { setFileScanHeaders } from '../../../services/fileScanHeaders';
+import { withUploadCancellation } from '../../../services/uploadScanGate';
 
 function actor(req: Request): svc.Actor {
   const r = req as AuthenticatedRequest;
@@ -48,7 +49,8 @@ export async function upload(req: Request, res: Response) {
 export async function uploadVesselFiles(req: Request, res: Response) {
   const files = (req as Request & { files?: Express.Multer.File[] }).files || [];
   if (!Array.isArray(files) || files.length === 0) return res.status(400).json({ error: 'No files received. Choose one or more PDFs to upload.' });
-  const result = await svc.uploadVesselFiles(req.params.vesselId, files, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null);
+  const result = await withUploadCancellation(req, res, signal =>
+    svc.uploadVesselFiles(req.params.vesselId, files, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null, signal));
   res.status(201).json(result);
 }
 
