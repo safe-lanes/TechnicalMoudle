@@ -1,0 +1,129 @@
+/**
+ * 19-Nov-2026 — Work Order Office Review through the approval workflow.
+ *
+ * A work order that passed the vessel's completion approval and needs office review goes to
+ * "Pending Office Review" exactly as before. What changes is WHO completes that review:
+ *
+ *   - The WO has its own copy of the Job's Office Reviewer roles + rule (taken when the WO was
+ *     generated, migration 186) AND the company has set up "Work Order Office Review" in
+ *     Admin → Approval Workflow  →  the review runs through the approval workflow: one approval
+ *     per role, Any one / All, only users holding a waiting role on the WO's vessel.
+ *   - Anything else (WO generated before this change, Job had no roles then, workflow not set up
+ *     or switched off)  →  today's one-click Approve / Reopen. Nothing changes for that WO.
+ *
+ * The final decision is applied by the SAME functions as before (reviewerApprove /
+ * reviewerReopen in workOrderBulkService), called once by the approval card's onDecision.
+ * Ships have no approval workflow: the WO waits in Pending Office Review, syncs to the office,
+ * and the office starts the review when it arrives (sweepOfficeReviews).
+ */
+import * as repo from '../repositories/workOrderRepository';
+import { ValidationError } from '../../shared/errors';
+import { normalizeWorkOrderOfficeReviewConfig } from '@shared/officeReviewer';
+import { recordWoEvent } from './woApprovalHistory';
+
+export const OFFICE_REVIEW_SCREEN_ID = 'pms-wo-office-review';
+const PENDING = 'Pending Office Review';
+const gateway = () => import('../../approvals/engineGateway');
+
+type WoRef = { id: string; wouuid: string; vesselId?: string | null; status?: string | null; officeReviewConfig?: unknown };
+
+/** True when the WO carries its own Office Reviewer roles (its copy from generation). */
+export function woHasOfficeReviewRoles(wo: { officeReviewConfig?: unknown } | null | undefined): boolean {
+  return normalizeWorkOrderOfficeReviewConfig(wo?.officeReviewConfig) !== null;
+}
+
+/**
+ * Start the office review of a WO that has just reached Pending Office Review. Returns true when
+ * an approval request is now running for it. Never throws: on any fallback (ship, workflow not
+ * set up / switched off, WO without roles) the WO simply keeps today's one-click review.
+ */
+export async function startOfficeReview(wo: WoRef, actorUserId?: string | null): Promise<boolean> {
+  try {
+    if (!woHasOfficeReviewRoles(wo)) return false;
+    const gw = await gateway();
+    const outcome = await gw.engineSubmitOutcome(gw.techScope(OFFICE_REVIEW_SCREEN_ID), wo.wouuid,
+      { kind: 'wo', workOrderId: wo.wouuid }, wo.vesselId ?? null, actorUserId ?? null);
+    return outcome === 'STARTED' || outcome === 'ALREADY_PENDING';
+  } catch (e) {
+    console.error(`[office-review] could not start the review for WO ${wo.wouuid} (one-click review stays available):`, e);
+    return false;
+  }
+}
+
+/**
+ * Office Approve / Reject of a WO in Pending Office Review (the two reviewer routes).
+ * With a running approval request the decision goes to the workflow: it is one role's decision,
+ * and the WO completes / reopens only when the workflow finishes. Without one, today's
+ * one-click functions run unchanged.
+ */
+export async function decideOfficeReview(
+  workOrderId: string, decision: 'approve' | 'reject', comments: string | undefined, actorUuid: string,
+): Promise<{ message: string; workOrderId: string; viaWorkflow: boolean; reviewComplete: boolean }> {
+  const wo = await repo.findById(workOrderId);
+  if (!wo) throw new ValidationError('Work order not found');
+  if (wo.status !== PENDING) throw new ValidationError(`Work order is not pending office review (status: ${wo.status})`);
+
+  const gw = await gateway();
+  let pending = await gw.pendingEngineRequest(OFFICE_REVIEW_SCREEN_ID, wo.wouuid);
+  // Arrived by sync / start missed: start it now, so the first click is already a role decision.
+  if (!pending && await startOfficeReview(wo, null)) pending = await gw.pendingEngineRequest(OFFICE_REVIEW_SCREEN_ID, wo.wouuid);
+
+  if (pending) {
+    const r = await gw.maybeEngineDecide(OFFICE_REVIEW_SCREEN_ID, wo.wouuid, decision, actorUuid, comments ?? null);
+    if (r) {
+      const done = r.requestStatus !== 'pending';
+      return {
+        workOrderId, viaWorkflow: true, reviewComplete: done,
+        message: decision === 'reject' ? 'Work order sent back for rework by reviewer'
+          : done ? 'Work order approved by reviewer' : 'Your approval is recorded. The work order is waiting for the other reviewer roles.',
+      };
+    }
+  }
+  const bulk = await import('./workOrderBulkService');
+  const res = decision === 'approve'
+    ? await bulk.reviewerApprove(workOrderId, comments, actorUuid)
+    : await bulk.reviewerReopen(workOrderId, comments, actorUuid);
+  return { ...res, viaWorkflow: false, reviewComplete: true };
+}
+
+/**
+ * Office, after a sync (and as a retry): for one vessel
+ *   1. close review requests whose WO is no longer in Pending Office Review (completion withdrawn
+ *      or rejected on the vessel, WO deleted);
+ *   2. start the review of every WO waiting in Pending Office Review that has its own roles and no
+ *      running request (WOs approved on the vessel arrive this way).
+ * A request that finished less than 10 minutes ago is left alone, so a decision that is still
+ * being applied is never answered with a second round.
+ */
+export async function sweepOfficeReviews(vesselId: string): Promise<number> {
+  const gw = await gateway();
+  if (!gw.isApprovalEngineAvailable()) return 0;
+  const scope = gw.techScope(OFFICE_REVIEW_SCREEN_ID);
+  let started = 0;
+
+  const open = (await gw.listPendingEngineRequests())
+    .filter((r) => r.scope.moduleId === scope.moduleId && r.scope.screenId === scope.screenId && r.vesselId === vesselId);
+  for (const req of open) {
+    const wo = await repo.findById(req.subjectRef);
+    if (wo && wo.status === PENDING && !(wo as { isDeleted?: boolean | null }).isDeleted) continue;
+    try {
+      await gw.withdrawEngineRequest(req.requuid, null, wo ? `Work order is no longer pending office review (status: ${wo.status})` : 'Work order no longer exists');
+      if (wo) await recordWoEvent(wo, 'wo-completion', 'withdrawn', { stepLabel: 'Office review', remarks: 'Office review closed: the work order left Pending Office Review' });
+      console.log(`[office-review] closed request ${req.requuid}: WO ${req.subjectRef} is no longer pending office review`);
+    } catch (e) {
+      console.error(`[office-review] could not close request ${req.requuid} (non-fatal):`, e);
+    }
+  }
+
+  const waiting = await repo.findPendingOfficeReviewByVessel(vesselId);
+  for (const wo of waiting) {
+    if (!woHasOfficeReviewRoles(wo)) continue;
+    const rows = await gw.approvalRequestsInScopes([scope], wo.wouuid);
+    if (rows.some((r) => r.status === 'pending')) continue;
+    const lastDone = rows.map((r) => Date.parse(r.finalizedAt ?? '')).filter((t) => !Number.isNaN(t)).sort((a, b) => b - a)[0];
+    if (lastDone && Date.now() - lastDone < 10 * 60 * 1000) continue;
+    const outcome = await gw.engineSubmitOutcome(scope, wo.wouuid, { kind: 'wo', workOrderId: wo.wouuid }, wo.vesselId ?? null, null);
+    if (outcome === 'STARTED') started++;
+  }
+  return started;
+}

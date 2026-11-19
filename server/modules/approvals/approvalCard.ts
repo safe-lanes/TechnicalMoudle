@@ -141,6 +141,25 @@ export const technicalApprovalCard: ApprovalCard = {
     return info.scope.screenId === OFFICE_REVIEW_SCREEN && info.actor.role === OFFICE_REVIEW_DIRECT_APPROVER_ROLE;
   },
 
+  // 19-Nov-2026: office review preconditions, checked BEFORE the decision is recorded.
+  //   - Reject needs remarks (the vessel must know what to correct).
+  //   - The approve that would COMPLETE the review must pass the same checks reviewerApprove
+  //     applies (still Pending Office Review, Superintendent lock), so an approval is never
+  //     recorded and then left unfinished. A partial approval (All, other roles waiting) is not held.
+  async beforeDecide(_ctx, info) {
+    if (info.scope.screenId !== OFFICE_REVIEW_SCREEN) return;
+    if (info.decision === 'reject') {
+      if (!info.remarks?.trim()) throw new EngineError(400, 'Remarks are required to reject an office review.', 'REMARKS_REQUIRED');
+      return;
+    }
+    if (!info.completesRequest) return;
+    const wo = (await db().select().from(workOrders).where(eq(workOrders.wouuid, info.subjectRef)).limit(1))[0];
+    if (!wo) throw new EngineError(404, 'Work order not found.', 'NOT_FOUND');
+    const bulk = await import('../work-orders/services/workOrderBulkService');
+    try { await bulk.assertOfficeReviewCanComplete(wo); }
+    catch (e: any) { throw new EngineError(e?.statusCode ?? 400, e?.message ?? 'The office review cannot be completed.', e?.code ?? e?.details?.code ?? 'OFFICE_REVIEW_BLOCKED'); }
+  },
+
   async classify(_ctx, scope: Scope, subject: unknown) {
     const s = subject as TechnicalSubject;
     if (scope.screenId.endsWith('-cr')) {
@@ -199,8 +218,8 @@ export const technicalApprovalCard: ApprovalCard = {
           .where(eq(workOrders.wouuid, notice.subjectRef)).limit(1))[0];
         if (!wo) throw new AppError(404, `[approvals] WO ${notice.subjectRef} not found for onDecision`);
         const bulk = await import('../work-orders/services/workOrderBulkService');
-        if (approve) await bulk.reviewerApprove(wo.id, notice.remarks ?? undefined, notice.decidedBy);
-        else await bulk.reviewerReopen(wo.id, notice.remarks ?? undefined, notice.decidedBy);
+        if (approve) await bulk.reviewerApprove(wo.id, notice.remarks ?? undefined, notice.decidedBy, { viaWorkflow: true });
+        else await bulk.reviewerReopen(wo.id, notice.remarks ?? undefined, notice.decidedBy, { viaWorkflow: true });
       } else {
         const wo = (await db().select({ id: workOrders.id }).from(workOrders)
           .where(eq(workOrders.wouuid, notice.subjectRef)).limit(1))[0];

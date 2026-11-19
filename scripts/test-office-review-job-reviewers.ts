@@ -57,6 +57,7 @@ async function cleanup() {
       for (const c of has) await sql(`DELETE FROM ${t} WHERE ${c.column_name} = ANY($1)`, [u]).catch(() => {});
     }
     await sql(`DELETE FROM audit_logs WHERE entity_id = ANY($1)`, [u]).catch(() => {});
+    await sql(`DELETE FROM approval_history WHERE subject_ref = ANY($1)`, [u]).catch(() => {});
     await sql(`DELETE FROM work_orders WHERE wouuid = ANY($1)`, [u]);
   }
   await sql(`DELETE FROM apprv_workflows WHERE label = $1`, [`${TAG} chain`]);
@@ -227,6 +228,58 @@ async function cleanup() {
   const s6 = await call('POST', `${AE}/requests`, { scope, subjectRef: wo6, subject: { kind: 'wo', workOrderId: wo1 }, vesselId: V }, ADMIN);
   check('subject/subjectRef mismatch → 400 SUBJECT_MISMATCH', s6.status === 400 && s6.json?.code === 'SUBJECT_MISMATCH');
   check('no engine request created for it', (await sql(`SELECT count(*) c FROM apprv_requests WHERE subject_ref=$1`, [wo6]))[0].c === '0');
+
+  hr('8. the WO screen routes (Approve / Reject buttons) go through the workflow');
+  const review = (wouuid: string, who: any, action: 'approve' | 'reopen', reviewerComments?: string) =>
+    call('POST', `/work-orders/${wouuid}/reviewer-${action}`, { reviewerComments }, who);
+  const hist = async (wouuid: string) => sql(`SELECT event_type, step_label, remarks FROM approval_history WHERE subject_ref=$1 AND subject_type='wo-completion' ORDER BY occurred_at, id`, [wouuid]);
+  await setJob([R1.ruid, R2.ruid], 'all');
+  const wo8 = await newWo(); // no request yet: as if it arrived from the vessel
+  const v1 = await review(wo8, USER_A, 'approve', `${TAG} role 1 ok`);
+  check('first click starts the review and records role 1 only', v1.status === 200 && v1.json?.viaWorkflow === true && v1.json?.reviewComplete === false);
+  check('WO still Pending Office Review', (await woStatus(wo8)) === 'Pending Office Review');
+  check('same person again → 403', (await review(wo8, USER_A, 'approve')).status === 403);
+  const v2 = await review(wo8, USER_B, 'approve', `${TAG} role 2 ok`);
+  check('role 2 approves → review complete, WO Completed', v2.json?.reviewComplete === true && (await woStatus(wo8)) === 'Completed');
+  const h8 = await hist(wo8);
+  check('history: one line per role + Completed', h8.filter((e: any) => e.event_type === 'approved' && /^Office review — /.test(e.step_label ?? '')).length === 2
+    && h8.some((e: any) => e.event_type === 'completed' && e.step_label === 'Office review'));
+
+  const wo9 = await newWo();
+  check('reject without remarks → 400', (await review(wo9, USER_B, 'reopen')).status === 400);
+  check('WO still Pending Office Review after the refused reject', (await woStatus(wo9)) === 'Pending Office Review');
+  const v9 = await review(wo9, USER_B, 'reopen', `${TAG} redo the alignment`);
+  check('reject with remarks → WO Reopened', v9.status === 200 && (await woStatus(wo9)) === 'Reopened');
+  const h9 = await hist(wo9);
+  check('history: rejected by the role, once, with remarks', h9.filter((e: any) => e.event_type === 'rejected').length === 1 && /redo the alignment/.test(h9.find((e: any) => e.event_type === 'rejected')?.remarks ?? ''));
+  // round 2: the vessel reworks and the WO comes back to Pending Office Review
+  await sql(`UPDATE work_orders SET status='Pending Office Review' WHERE wouuid=$1`, [wo9]);
+  const v9b = await review(wo9, USER_A, 'approve', `${TAG} round 2`);
+  check('round 2: a new review starts, every role waiting again', v9b.json?.viaWorkflow === true && v9b.json?.reviewComplete === false);
+  check('round 2 is a second request; round 1 kept', (await sql(`SELECT count(*) c FROM apprv_requests WHERE subject_ref=$1`, [wo9]))[0].c === '2');
+
+  hr('8b. Superintendent lock: the completing approval is refused BEFORE it is recorded');
+  await setJob([R1.ruid, R2.ruid], 'any');
+  const wo10 = await newWo();
+  const lockBackup = (await sql(`SELECT superintendent_lock_enabled v FROM pms_vessel_settings WHERE vessel_id=$1`, [V]))[0];
+  if (!lockBackup) await sql(`INSERT INTO pms_vessel_settings (vessel_id, superintendent_lock_enabled, updated_by) VALUES ($1, true, 'jor-admin')`, [V]);
+  await sql(`UPDATE pms_vessel_settings SET superintendent_lock_enabled=true WHERE vessel_id=$1`, [V]);
+  await sql(`UPDATE work_orders SET approval_tier='superintendent_locked', superintendent_acknowledged=false WHERE wouuid=$1`, [wo10]);
+  const v10 = await review(wo10, USER_A, 'approve');
+  check('refused with the Superintendent lock message (400)', v10.status === 400 && /Superintendent/.test(v10.text));
+  const sl10 = await sql(`SELECT s.status FROM apprv_request_slots s JOIN apprv_requests r ON r.requuid=s.requuid WHERE r.subject_ref=$1`, [wo10]);
+  check('nothing recorded: every box still waiting', sl10.length === 2 && sl10.every((r: any) => r.status === 'active'));
+  await sql(`UPDATE work_orders SET superintendent_acknowledged=true WHERE wouuid=$1`, [wo10]);
+  check('after acknowledgement the same approval completes the WO', (await review(wo10, USER_A, 'approve')).json?.reviewComplete === true && (await woStatus(wo10)) === 'Completed');
+  if (lockBackup) await sql(`UPDATE pms_vessel_settings SET superintendent_lock_enabled=$2 WHERE vessel_id=$1`, [V, lockBackup.v]);
+  else await sql(`DELETE FROM pms_vessel_settings WHERE vessel_id=$1`, [V]);
+
+  hr('8c. a WO without its own roles keeps the one-click review');
+  await setJob([R1.ruid, R2.ruid], 'all');
+  const wo11 = await newWo(false);
+  const v11 = await review(wo11, USER_B, 'approve', `${TAG} one click`);
+  check('one click completes it, not through the workflow', v11.status === 200 && v11.json?.viaWorkflow === false && (await woStatus(wo11)) === 'Completed');
+  check('no approval request was created', (await sql(`SELECT count(*) c FROM apprv_requests WHERE subject_ref=$1`, [wo11]))[0].c === '0');
 
   hr('7. admin panel lookup for the special approver');
   const look = await call('GET', `/approvals/role-approvers?roleId=${encodeURIComponent(SPECIAL)}`, undefined, ADMIN);

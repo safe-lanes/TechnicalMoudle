@@ -359,6 +359,23 @@ export class ApprovalEngine {
     const nodeKey = mine!.nodeKey;
     const node = request!.snapshot.nodes.find((n) => n.key === nodeKey)!;
     const nodeSlots = slots.filter((s) => s.nodeKey === nodeKey);
+    const slotRole = { roleId: mine!.roleId ?? null, roleLabel: mine!.roleLabel ?? null };
+
+    // 19-Nov-2026: the module's own preconditions, before anything is recorded (card.beforeDecide).
+    if (card.beforeDecide) {
+      let completesRequest = false;
+      if (input.decision === 'approve') {
+        const wouldSatisfy = adminDirect
+          || nodeSlots.filter((s) => s.status === 'approved').length + 1 >= quorumNeeded(node.quorum!, nodeSlots.length);
+        const after = wouldSatisfy ? request!.snapshot.nodes.find((n) => n.key === nextNodeKey(request!.snapshot, nodeKey)!) : undefined;
+        completesRequest = wouldSatisfy && (!after || after.type === 'end');
+      }
+      await card.beforeDecide({ tenantId: ctx.tenantId }, {
+        scope: request!.scope, classification: request!.classification, subjectRef: request!.subjectRef,
+        decision: input.decision, remarks: input.remarks ?? null, completesRequest,
+        actor: { userId: ctx.actor.userId, role: ctx.actor.role },
+      });
+    }
 
     if (input.decision === 'reject') {
       const updates: SlotUpdate[] = [
@@ -370,7 +387,7 @@ export class ApprovalEngine {
           .map((s) => ({ nodeKey: s.nodeKey, slotOrdinal: s.slotOrdinal, status: 'superseded' as const })),
       ];
       await repo.applySlotUpdates(requuid, updates, null);
-      this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'reject', effRemarks, adminOverride);
+      this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'reject', effRemarks, adminOverride, slotRole);
       return this.finalize(ctx, card, request!, 'returned', ctx.actor.userId, effRemarks, nodeKey);
     }
 
@@ -388,7 +405,7 @@ export class ApprovalEngine {
       }
     }
     await repo.applySlotUpdates(requuid, updates, undefined);
-    this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'approve', effRemarks, adminOverride);
+    this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'approve', effRemarks, adminOverride, slotRole);
     if (!satisfied) {
       return { requuid, requestStatus: 'pending', nodeKey, nodeSatisfied: false, activatedNodeKey: null };
     }
@@ -402,9 +419,11 @@ export class ApprovalEngine {
   }
 
   private emitSlotDecided(ctx: EngineCtx, request: RequestRow, nodeKey: string, nodeLabel: string | null,
-    decision: 'approve' | 'reject', remarks: string | null, adminOverride: boolean) {
+    decision: 'approve' | 'reject', remarks: string | null, adminOverride: boolean,
+    slotRole: { roleId: string | null; roleLabel: string | null } = { roleId: null, roleLabel: null }) {
     this.emit({ type: 'slot-decided', tenantId: ctx.tenantId, requuid: request.requuid, scope: request.scope, subjectRef: request.subjectRef,
-      vesselId: request.vesselId ?? null, nodeKey, nodeLabel, decision, decidedBy: ctx.actor.userId, remarks, adminOverride });
+      vesselId: request.vesselId ?? null, nodeKey, nodeLabel, decision, decidedBy: ctx.actor.userId, remarks, adminOverride,
+      roleId: slotRole.roleId, roleLabel: slotRole.roleLabel });
   }
 
   /** Terminal transition + exactly-once onDecision (guarded by the repository transition). */

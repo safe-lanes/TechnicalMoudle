@@ -1,6 +1,7 @@
 import * as repo from '../repositories/workOrderRepository';
 import { recordWoEvent } from './woApprovalHistory';
 import { jobRequiresOfficeReview } from '@shared/officeReviewer';
+import { startOfficeReview, woHasOfficeReviewRoles } from './workOrderOfficeReviewService';
 import { ValidationError } from '../../shared/errors';
 import { calculateMissedCycles, calculateNextDueDate, calculateMissedCyclesRH } from '@shared/dateUtils';
 import { resolveHodForDepartment } from '../../ranks/hodResolutionService';
@@ -145,8 +146,9 @@ export async function bulkApprove(workOrderIds: string[], approver?: string, app
       }
 
       // Check if linked job requires Level 2 Office Review
-      let requiresLevel2Review = false;
-      if (existingWO.jobId) {
+      // 19-Nov-2026: the WO's own copy of the Office Reviewer roles decides first (migration 186).
+      let requiresLevel2Review = woHasOfficeReviewRoles(existingWO);
+      if (!requiresLevel2Review && existingWO.jobId) {
         try {
           const linkedJob = await repo.findJob(existingWO.jobId);
           if (linkedJob && jobRequiresOfficeReview(linkedJob)) {
@@ -187,6 +189,7 @@ export async function bulkApprove(workOrderIds: string[], approver?: string, app
       await repo.update(workOrderId, updateData);
       // 29-Sep-2026 (Jeevan): approval history.
       await recordWoEvent(existingWO, 'wo-completion', requiresLevel2Review ? 'forwarded' : 'approved', { remarks: approverRemarks ?? null });
+      if (requiresLevel2Review) await startOfficeReview(existingWO, null);
 
       // Sync field logging — bulk approve
       try {
@@ -230,11 +233,12 @@ export async function bulkApprove(workOrderIds: string[], approver?: string, app
 
 // ── Reviewer Approve (Level 2 Office Review → Completed) ──
 
-export async function reviewerApprove(workOrderId: string, reviewerComments?: string, reviewedByUuid?: string) {
-  const existingWO = await repo.findById(workOrderId);
-  if (!existingWO) {
-    throw new ValidationError('Work order not found');
-  }
+/**
+ * 19-Nov-2026: what must hold before an office review may complete a WO. Used by reviewerApprove
+ * and — BEFORE an approval is recorded — by the approval workflow (card.beforeDecide), so an
+ * approval is never recorded and then left unfinished.
+ */
+export async function assertOfficeReviewCanComplete(existingWO: { status?: string | null; approvalTier?: string | null; superintendentAcknowledged?: boolean | null; vesselId?: string | null }): Promise<void> {
   if (existingWO.status !== 'Pending Office Review') {
     throw new ValidationError(`Work order is not pending office review (status: ${existingWO.status})`);
   }
@@ -255,6 +259,15 @@ export async function reviewerApprove(workOrderId: string, reviewerComments?: st
       );
     }
   }
+}
+
+/** opts.viaWorkflow: the approval workflow finished the review (each role's decision is already in the history). */
+export async function reviewerApprove(workOrderId: string, reviewerComments?: string, reviewedByUuid?: string, opts: { viaWorkflow?: boolean } = {}) {
+  const existingWO = await repo.findById(workOrderId);
+  if (!existingWO) {
+    throw new ValidationError('Work order not found');
+  }
+  await assertOfficeReviewCanComplete(existingWO);
 
   const actualCompletionDate = resolveFinalCompletionDate(existingWO);
   const originalDueDate = existingWO.nextDueDate || existingWO.dueDate || null;
@@ -297,7 +310,9 @@ export async function reviewerApprove(workOrderId: string, reviewerComments?: st
 
   ensureCompletedWorkOrderDate(existingWO, updateData);
   await repo.update(workOrderId, updateData);
-  await recordWoEvent(existingWO, 'wo-completion', 'approved', { stepLabel: 'Office review', remarks: reviewerComments ?? null });
+  // Through the workflow each role's approval is already recorded; this line closes the review.
+  await recordWoEvent(existingWO, 'wo-completion', opts.viaWorkflow ? 'completed' : 'approved',
+    { stepLabel: 'Office review', remarks: opts.viaWorkflow ? null : reviewerComments ?? null });
 
   try {
     await logFieldChanges('work_orders', existingWO.wouuid, existingWO.vesselId || null, existingWO, { ...existingWO, ...updateData }, reviewedByUuid || 'system');
@@ -348,7 +363,7 @@ export async function reviewerApprove(workOrderId: string, reviewerComments?: st
 
 // ── Reviewer Reopen (Level 2 Office Review → send back for rework) ──
 
-export async function reviewerReopen(workOrderId: string, reviewerComments?: string, reviewedByUuid?: string) {
+export async function reviewerReopen(workOrderId: string, reviewerComments?: string, reviewedByUuid?: string, opts: { viaWorkflow?: boolean } = {}) {
   const existingWO = await repo.findById(workOrderId);
   if (!existingWO) {
     throw new ValidationError('Work order not found');
@@ -375,7 +390,8 @@ export async function reviewerReopen(workOrderId: string, reviewerComments?: str
   };
 
   await repo.update(workOrderId, updateData);
-  await recordWoEvent(existingWO, 'wo-completion', 'rejected', { stepLabel: 'Office review', remarks: reviewerComments ?? null });
+  // Through the workflow the rejecting role's decision is already recorded (with its remarks).
+  if (!opts.viaWorkflow) await recordWoEvent(existingWO, 'wo-completion', 'rejected', { stepLabel: 'Office review', remarks: reviewerComments ?? null });
 
   try {
     await logFieldChanges('work_orders', existingWO.wouuid, existingWO.vesselId || null, existingWO, { ...existingWO, ...updateData }, reviewedByUuid || 'system');

@@ -268,9 +268,15 @@ export function approvalActorCanDecide(
   const doneHere = active.length > 0 && stepApprovers(request.slots.filter((s) => s.nodeKey === active[0].nodeKey)).has(actorUserId);
   const mine = doneHere ? undefined : active.find((slot) => (slot.resolvedApproverIds ?? []).includes(actorUserId));
   if (mine) return { canDecide: true, slotId: `${mine.nodeKey}:${mine.slotOrdinal}` };
-  if (isApprovalAdminRole(actorRole ?? getRequestContext()?.rbacRole)) {
+  const role = actorRole ?? getRequestContext()?.rbacRole;
+  if (isApprovalAdminRole(role)) {
     const empty = stuckEmptySlot(request.snapshot.nodes, request.slots);
     if (empty) return { canDecide: true, slotId: `${empty.nodeKey}:${empty.slotOrdinal}` };
+    // 19-Nov-2026 (Jeevan C1): mirrors the card's adminMayDecide — Sail Admin on WO office review.
+    if (!doneHere && active.length > 0 && request.scope.moduleId === TECHNICAL_MODULE_ID
+      && request.scope.screenId === 'pms-wo-office-review' && role === 'Sail Admin') {
+      return { canDecide: true, slotId: `${active[0].nodeKey}:${active[0].slotOrdinal}` };
+    }
   }
   return { canDecide: false, slotId: null };
 }
@@ -310,6 +316,21 @@ export function recordDefectStepFromEvent(evt: EngineEvent): void {
   void recordApprovalEvent({
     vesselId: evt.vesselId, subjectType, subjectRef: evt.subjectRef,
     eventType: evt.decision === 'approve' ? 'approved' : 'rejected', stepLabel: evt.nodeLabel, remarks: evt.remarks,
+  });
+}
+
+/**
+ * 19-Nov-2026: WO office review — each role's decision goes into the WO's approval history
+ * ("Office review — <Role>"), whichever route the decision came through. A Sail Admin deciding in
+ * place of the roles is shown as that, never as the role having reviewed.
+ */
+export function recordOfficeReviewStepFromEvent(evt: EngineEvent): void {
+  if (evt.type !== 'slot-decided' || evt.scope.moduleId !== TECHNICAL_MODULE_ID || evt.scope.screenId !== 'pms-wo-office-review') return;
+  const who = evt.adminOverride ? 'Sail Admin (override)' : (evt.roleLabel ?? evt.nodeLabel ?? 'Reviewer');
+  const remarks = (evt.remarks ?? '').replace(/^\[ADMIN OVERRIDE[^\]]*\]\s*/, '') || null;
+  void recordApprovalEvent({
+    vesselId: evt.vesselId, subjectType: 'wo-completion', subjectRef: evt.subjectRef,
+    eventType: evt.decision === 'approve' ? 'approved' : 'rejected', stepLabel: `Office review — ${who}`, remarks,
   });
 }
 
@@ -390,6 +411,16 @@ export async function approvalArrivalSweep(vesselId: string): Promise<{ submitte
     const latest = awaitingRows.reduce((a, b) => ((b.postponementNumber ?? 0) > (a.postponementNumber ?? 0) ? b : a));
     const requuid = await maybeEngineSubmit(screenId, wo.wouuid, { kind: 'wo', workOrderId: wo.wouuid }, wo.vesselId, latest.createdByUuid ?? null);
     if (requuid) submitted++;
+  }
+
+  // ── WO office review leg (19-Nov-2026) ────────────────────────────────────────
+  // WOs approved on the vessel arrive already in Pending Office Review; start their review here.
+  // Also closes review requests whose WO has left Pending Office Review another way.
+  try {
+    const { sweepOfficeReviews } = await import('../work-orders/services/workOrderOfficeReviewService');
+    submitted += await sweepOfficeReviews(vesselId);
+  } catch (e) {
+    console.error(`[approvals] office review arrival sweep failed for vessel ${vesselId} (non-fatal):`, e);
   }
 
   // ── Defects leg (second integration, 03-Sep-2026) ─────────────────────────────

@@ -144,7 +144,9 @@ export type EngineEvent =
   /** 28-Sep-2026: the SENDER withdrew a pending request; approverUserIds = the active step's approvers. */
   | { type: 'request-withdrawn'; tenantId: string; requuid: string; scope: Scope; subjectRef: string; withdrawnBy: string; approverUserIds: string[]; reason: string | null }
   /** 22-Oct-2026 (Jeevan #9): one approver approved / rejected one step — hosts record per-step history from it. */
-  | { type: 'slot-decided'; tenantId: string; requuid: string; scope: Scope; subjectRef: string; vesselId: string | null; nodeKey: string; nodeLabel: string | null; decision: 'approve' | 'reject'; decidedBy: string; remarks: string | null; adminOverride: boolean };
+  | { type: 'slot-decided'; tenantId: string; requuid: string; scope: Scope; subjectRef: string; vesselId: string | null; nodeKey: string; nodeLabel: string | null; decision: 'approve' | 'reject'; decidedBy: string; remarks: string | null; adminOverride: boolean;
+      /** 19-Nov-2026: the role of the slot that was decided (label as snapshotted at submit). */
+      roleId?: string | null; roleLabel?: string | null };
 
 // ── Card contract (v3 §A4) — the module adapter ─────────────────────────────
 export interface CardScope {
@@ -195,6 +197,14 @@ export interface ApprovalCard {
    * override. Cards without this hook keep the narrow rule: admins decide stuck steps only.
    */
   adminMayDecide?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; actor: { userId: string; role: string | null } }): Promise<boolean>;
+  /**
+   * OPTIONAL (19-Nov-2026). Called after the engine has confirmed the actor may decide, BEFORE
+   * anything is recorded. Throw an EngineError to refuse the decision (nothing is written, the
+   * request stays as it was). Use it for the module's own preconditions, so an approval is never
+   * recorded and then left unapplied. `completesRequest` = this approve would finish the request.
+   */
+  beforeDecide?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; decision: 'approve' | 'reject';
+    remarks: string | null; completesRequest: boolean; actor: { userId: string; role: string | null } }): Promise<void>;
   /** Roles offered to the builder + resolved for slots. Stable ids, display labels. */
   listRoles(ctx: CardCtx, scope: Scope): Promise<RoleOption[]>;
   /** Maps a subject to one of the scope's classification ids. */

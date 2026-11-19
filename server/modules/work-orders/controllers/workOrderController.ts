@@ -3,6 +3,7 @@ import * as woService from '../services/workOrderService';
 import * as woContextService from '../services/workOrderContextService';
 import * as woCompletionService from '../services/workOrderCompletionService';
 import * as woBulkService from '../services/workOrderBulkService';
+import * as woOfficeReviewService from '../services/workOrderOfficeReviewService';
 import * as woApprovalHistory from '../services/woApprovalHistory';
 import * as woAutoService from '../services/workOrderAutoService';
 import * as executionService from '../services/executionService';
@@ -406,7 +407,7 @@ export async function reviewerApprove(req: Request, res: Response) {
   const workOrderId = req.params.id;
   const { reviewerComments } = req.body;
   const reviewedByUuid = (req as AuthenticatedRequest).user?.userUuid || (req as AuthenticatedRequest).user?.username || 'system';
-  const result = await woBulkService.reviewerApprove(workOrderId, reviewerComments, reviewedByUuid);
+  const result = await woOfficeReviewService.decideOfficeReview(workOrderId, 'approve', reviewerComments, reviewedByUuid);
   res.json(result);
 }
 
@@ -414,7 +415,7 @@ export async function reviewerReopen(req: Request, res: Response) {
   const workOrderId = req.params.id;
   const { reviewerComments } = req.body;
   const reviewedByUuid = (req as AuthenticatedRequest).user?.userUuid || (req as AuthenticatedRequest).user?.username || 'system';
-  const result = await woBulkService.reviewerReopen(workOrderId, reviewerComments, reviewedByUuid);
+  const result = await woOfficeReviewService.decideOfficeReview(workOrderId, 'reject', reviewerComments, reviewedByUuid);
   res.json(result);
 }
 
