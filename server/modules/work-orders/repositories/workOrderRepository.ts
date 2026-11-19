@@ -20,6 +20,11 @@ export async function findById(id: string) {
 }
 
 /** 19-Nov-2026: vessel work orders waiting in Pending Office Review (office review sweep). */
+/** Active roles (name per role ID) - used to show the WO's Office Reviewer roles by name. */
+export async function findActiveRoles() {
+  return storage.getActiveRoles();
+}
+
 export async function findPendingOfficeReviewByVessel(vesselId: string) {
   const db = await getDb();
   const rows = await db.select().from(workOrders)

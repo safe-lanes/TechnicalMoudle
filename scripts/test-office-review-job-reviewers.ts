@@ -308,6 +308,52 @@ async function cleanup() {
     console.log(`   (info) a save that does not touch Office Reviewer on a Job holding a vessel role → ${j7.status}`);
   }
 
+  hr('10. WO screen: progress per role + who can act (GET /work-orders/:id/office-review)');
+  const viewOf = async (wouuid: string, who: any) => (await call('GET', `/work-orders/${wouuid}/office-review`, undefined, who)).json;
+  const stateOf = (v: any, ruid: string) => (v?.roles ?? []).find((r: any) => r.roleId === ruid)?.state;
+  await setJob([R1.ruid, R2.ruid], 'all');
+  const wo12 = await newWo();
+  const p0 = await viewOf(wo12, USER_A);
+  check('before any decision: required, rule All, both roles waiting, shown by name', p0?.required === true && p0?.rule === 'all' && p0?.reviewStatus === 'waiting'
+    && stateOf(p0, R1.ruid) === 'waiting' && stateOf(p0, R2.ruid) === 'waiting' && p0.roles.some((r: any) => r.roleName === R1.assigned_role));
+  check('before any decision: goes through the workflow, the user can act', p0?.mode === 'workflow' && p0?.canAct === true);
+  await review(wo12, USER_A, 'approve', `${TAG} view role 1`);
+  const pA = await viewOf(wo12, USER_A);
+  check('role 1 approved (who + when + remarks), role 2 still waiting', stateOf(pA, R1.ruid) === 'approved' && stateOf(pA, R2.ruid) === 'waiting'
+    && pA.roles.find((r: any) => r.roleId === R1.ruid)?.byName === USER_A.name && !!pA.roles.find((r: any) => r.roleId === R1.ruid)?.at
+    && /view role 1/.test(pA.roles.find((r: any) => r.roleId === R1.ruid)?.remarks ?? ''));
+  check('the user who approved cannot act again, and is told why', pA?.canAct === false && /Your approval is recorded/.test(pA?.cannotActReason ?? ''));
+  const pB = await viewOf(wo12, USER_B);
+  check('a user of the waiting role can act (as that role)', pB?.canAct === true && pB?.actingAsAdmin === false);
+  const pP = await viewOf(wo12, PMS_ADMIN);
+  check('PMS Admin without a reviewer role cannot act, and is told why', pP?.canAct === false && /do not hold one of the waiting reviewer roles/.test(pP?.cannotActReason ?? ''));
+  const pS = await viewOf(wo12, ADMIN);
+  check('Sail Admin can act, marked as acting in place of the roles', pS?.canAct === true && pS?.actingAsAdmin === true);
+  check('the screen answer matches the server: PMS Admin approve → 403', (await review(wo12, PMS_ADMIN, 'approve')).status === 403);
+  await review(wo12, USER_B, 'approve', `${TAG} view role 2`);
+  const pDone = await viewOf(wo12, USER_B);
+  check('after the last role: review completed, both approved, nobody can act', pDone?.reviewStatus === 'approved' && stateOf(pDone, R1.ruid) === 'approved'
+    && stateOf(pDone, R2.ruid) === 'approved' && pDone?.canAct === false);
+
+  await setJob([R1.ruid, R2.ruid], 'any');
+  const wo13 = await newWo();
+  await review(wo13, USER_B, 'approve', `${TAG} any one`);
+  const pAny = await viewOf(wo13, USER_A);
+  check('Any one: the approving role Approved, the other Not required', pAny?.rule === 'any' && stateOf(pAny, R2.ruid) === 'approved' && stateOf(pAny, R1.ruid) === 'not-required');
+
+  const wo14 = await newWo();
+  await review(wo14, USER_A, 'reopen', `${TAG} view reject`);
+  const pRej = await viewOf(wo14, USER_A);
+  check('rejected: review shown as rejected by that role with the remarks', pRej?.reviewStatus === 'returned' && stateOf(pRej, R1.ruid) === 'rejected'
+    && /view reject/.test(pRej.roles.find((r: any) => r.roleId === R1.ruid)?.remarks ?? ''));
+  await sql(`UPDATE work_orders SET status='Pending Office Review' WHERE wouuid=$1`, [wo14]);
+  const pR2 = await viewOf(wo14, USER_A);
+  check('back in Pending Office Review (round 2): every role waiting again', pR2?.reviewStatus === 'waiting' && stateOf(pR2, R1.ruid) === 'waiting' && stateOf(pR2, R2.ruid) === 'waiting' && pR2?.canAct === true);
+
+  const wo15 = await newWo(false);
+  const pOld = await viewOf(wo15, USER_B);
+  check('a WO without its own roles: not required, one-click review, can act as today', pOld?.required === false && pOld?.mode === 'one-click' && pOld?.roles.length === 0 && pOld?.canAct === true);
+
   hr('7. admin panel lookup for the special approver');
   const look = await call('GET', `/approvals/role-approvers?roleId=${encodeURIComponent(SPECIAL)}`, undefined, ADMIN);
   check('panel says it is set on each Job', look.status === 200 && /Set on each Job/.test(JSON.stringify(look.json)));

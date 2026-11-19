@@ -127,3 +127,106 @@ export async function sweepOfficeReviews(vesselId: string): Promise<number> {
   }
   return started;
 }
+
+// ── WO screen (step 2c): the office review of one WO, as the logged-in user sees it ─────────────
+export type OfficeReviewRoleState = 'required' | 'waiting' | 'approved' | 'rejected' | 'not-required';
+export interface OfficeReviewRoleView {
+  roleId: string; roleName: string; state: OfficeReviewRoleState;
+  byName: string | null; byPosition: string | null; at: string | null; remarks: string | null;
+  /** Waiting, but no user holds this role for the WO's vessel. */
+  noApprover: boolean;
+}
+export interface OfficeReviewView {
+  /** The WO has its own Office Reviewer roles (copied from the Job when the WO was generated). */
+  required: boolean;
+  rule: 'any' | 'all' | null;
+  /** workflow = one approval per role · one-click = today's single Reviewed / Reopen · office = this is a vessel. */
+  mode: 'workflow' | 'one-click' | 'office';
+  /** not-due = the WO has not reached Pending Office Review yet. */
+  reviewStatus: 'not-due' | 'waiting' | 'approved' | 'returned' | 'closed';
+  roles: OfficeReviewRoleView[];
+  canAct: boolean;
+  /** The user may act only as Sail Admin, in place of the reviewer roles. */
+  actingAsAdmin: boolean;
+  /** Plain reason shown instead of the buttons when the user cannot act. */
+  cannotActReason: string | null;
+}
+
+export async function getOfficeReviewView(workOrderId: string, actorUuid: string | null): Promise<OfficeReviewView> {
+  const wo = await repo.findById(workOrderId);
+  if (!wo) throw new ValidationError('Work order not found');
+  const config = normalizeWorkOrderOfficeReviewConfig((wo as { officeReviewConfig?: unknown }).officeReviewConfig);
+  const isPending = wo.status === PENDING;
+  const { isShipInstance } = await import('../../sync/syncRole');
+  const onShip = await isShipInstance();
+
+  const view: OfficeReviewView = {
+    required: !!config, rule: config?.rule ?? null, mode: onShip ? 'office' : 'one-click',
+    reviewStatus: isPending ? 'waiting' : 'not-due', roles: [], canAct: false, actingAsAdmin: false, cannotActReason: null,
+  };
+
+  const roleNames = new Map<string, string>();
+  if (config) {
+    for (const role of await repo.findActiveRoles()) roleNames.set(role.ruid, String(role.assignedRole ?? '').trim());
+    view.roles = config.roles.map((roleId) => ({
+      roleId, roleName: roleNames.get(roleId) || 'Role no longer active', state: isPending ? 'waiting' : 'required',
+      byName: null, byPosition: null, at: null, remarks: null, noApprover: false,
+    }));
+  }
+
+  if (onShip) {
+    view.cannotActReason = 'Office review is done in the office. The result reaches this vessel by sync.';
+    return view;
+  }
+
+  const gw = await gateway();
+  const scope = gw.techScope(OFFICE_REVIEW_SCREEN_ID);
+  const requests = config && gw.isApprovalEngineAvailable() ? await gw.approvalRequestsInScopes([scope], wo.wouuid) : [];
+  const pending = requests.find((r) => r.status === 'pending') ?? null;
+  // Newest first. A finished request is shown only while the WO is NOT waiting again (a new round
+  // starts from "waiting"; earlier rounds are in the approval process list below).
+  const shown = pending ?? (isPending ? null : requests[0] ?? null);
+
+  if (shown) {
+    const { legacyUser } = await import('../../approvals/approvalHistoryService');
+    view.mode = 'workflow';
+    view.reviewStatus = shown.status === 'pending' ? 'waiting' : shown.status === 'approved' ? 'approved' : shown.status === 'returned' ? 'returned' : 'closed';
+    view.roles = [];
+    for (const slot of shown.slots) {
+      const who = slot.decidedBy ? await legacyUser(slot.decidedBy) : { byName: null, byPosition: null };
+      const state: OfficeReviewRoleState = slot.status === 'approved' ? 'approved' : slot.status === 'rejected' ? 'rejected'
+        : slot.status === 'superseded' ? 'not-required' : shown.status === 'pending' ? 'waiting' : 'not-required';
+      view.roles.push({
+        roleId: slot.roleId, roleName: slot.roleLabel || roleNames.get(slot.roleId) || 'Role', state,
+        byName: who.byName, byPosition: who.byPosition, at: slot.decidedAt, remarks: slot.remarks,
+        noApprover: slot.status === 'active' && (slot.resolvedApproverIds ?? []).length === 0,
+      });
+    }
+  }
+
+  if (!isPending) return view;
+
+  if (pending) {
+    const decision = gw.approvalActorCanDecide(pending, actorUuid);
+    view.canAct = decision.canDecide;
+    const active = pending.slots.filter((slot) => slot.status === 'active');
+    const holdsWaitingRole = !!actorUuid && active.some((slot) => (slot.resolvedApproverIds ?? []).includes(actorUuid));
+    const alreadyDecided = !!actorUuid && pending.slots.some((slot) => slot.status === 'approved' && slot.decidedBy === actorUuid);
+    view.actingAsAdmin = decision.canDecide && !holdsWaitingRole;
+    if (!decision.canDecide) {
+      view.cannotActReason = alreadyDecided
+        ? 'Your approval is recorded. The work order is waiting for the other reviewer roles.'
+        : 'You cannot approve or reject this review: you do not hold one of the waiting reviewer roles for this vessel.';
+    }
+    return view;
+  }
+
+  // No running request. With its own roles and the workflow set up, the review starts on the first
+  // decision (decideOfficeReview) or on the next sync sweep; otherwise it is today's one-click review.
+  if (config && gw.isApprovalEngineAvailable()) {
+    const matrix = await gw.engineWorkflowMatrix(scope.moduleId);
+    if (matrix.some((row) => row.screenId === OFFICE_REVIEW_SCREEN_ID && row.enabled && row.active)) view.mode = 'workflow';
+  }
+  view.canAct = true; // the two reviewer routes keep their own role check (Office / PMS Admin / Sail Admin)
+  return view;
+}

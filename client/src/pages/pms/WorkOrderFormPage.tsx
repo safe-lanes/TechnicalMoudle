@@ -80,7 +80,8 @@ import { StatusPill } from '@/components/StatusPill';
 import { Marker } from "@/components/Marker";
 import { DocumentPreviewModal } from "@/components/DocumentPreviewModal";
 import { RejectionHistorySection } from "@/components/wo/RejectionHistorySection";
-import { ApprovalProcessSection, useWorkOrderApprovalProcess } from "@/components/approvals/ApprovalProcessSection";
+import { ApprovalProcessSection, useWorkOrderApprovalProcess, workOrderApprovalProcessKey } from "@/components/approvals/ApprovalProcessSection";
+import { OfficeReviewProgress, useWorkOrderOfficeReview, workOrderOfficeReviewKey } from "@/components/approvals/OfficeReviewProgress";
 import { WorkOrderDateInput } from "@/components/pms/WorkOrderDateInput";
 import { getLowerRunningHoursWarning, RunningHoursUpdateError } from "./runningHoursErrorFeedback";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
@@ -240,10 +241,16 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const isContextLoading = resolvedMode === 'template' ? isJobContextLoading : isWoContextLoading;
 
   const reviewerStatus = (workOrderContext as any)?.workOrder?.status;
+  // 19-Nov-2026: office review of THIS work order (its own roles, each role's progress, can I act)
+  const { data: officeReview } = useWorkOrderOfficeReview(workOrderId, resolvedMode !== 'template');
   const hasReviewerTab = resolvedMode !== 'template' && (
     normalizeOfficeReviewerRoleRuids((workOrderContext as any)?.job?.officeReviewerRoleRuids).length > 0 ||
+    !!officeReview?.required ||
     reviewerStatus === 'Pending Office Review'
   );
+  // Buttons are hidden when the server says this user cannot act on a review that is waiting
+  // (vessel, already approved, not a waiting reviewer role). Unknown (no answer) = as before.
+  const officeReviewBlocked = !!officeReview && reviewerStatus === 'Pending Office Review' && !officeReview.canAct;
   const navStepsWithReviewer = hasReviewerTab
     ? [...navSteps, { id: 'part-c', label: 'C', title: 'Reviewer' }]
     : navSteps;
@@ -3993,8 +4000,16 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       });
       const result = await response.json();
       if (!response.ok) throw new WorkOrderResponseError(result);
-      setCurrentWorkOrderStatus('Completed');
       queryClient.invalidateQueries({ queryKey: ['/technical/api/work-orders'] });
+      if (result?.viaWorkflow && !result?.reviewComplete) {
+        // "All" rule: my approval is recorded, the other reviewer roles are still waiting
+        setReviewerComments('');
+        queryClient.invalidateQueries({ queryKey: workOrderOfficeReviewKey(workOrderId) });
+        queryClient.invalidateQueries({ queryKey: workOrderApprovalProcessKey(workOrderId) });
+        toast({ title: 'Approval recorded', description: result?.message || 'The work order is waiting for the other reviewer roles.' });
+        return;
+      }
+      setCurrentWorkOrderStatus('Completed');
       toast({ title: 'Reviewed', description: 'Work order has been marked as reviewed.' });
       navigate('/pms/work-orders');
     } catch (error: any) {
@@ -4006,6 +4021,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
   const handleReviewerReopen = async () => {
     if (!workOrderId) return;
+    if (officeReview?.mode === 'workflow' && !reviewerComments.trim()) {
+      toast({ title: 'Reviewer comments required', description: 'Enter the reason in Reviewer Comments before rejecting.', variant: 'destructive' });
+      return;
+    }
     setIsProcessingReview(true);
     try {
       const response = await apiRequest('POST', `/technical/api/work-orders/${workOrderId}/reviewer-reopen`, {
@@ -7462,11 +7481,23 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 variant="inline"
               >
                 <div className="space-y-4">
-                  {normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length > 0 && (
+                  <OfficeReviewProgress view={officeReview} />
+                  {!officeReview?.required && normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length > 0 && (
                     <div className="flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-200 rounded-md text-sm text-blue-800" data-testid="text-reviewer-rank-info">
                       <span className="font-medium">Office Reviewer roles are configured.</span>
                     </div>
                   )}
+                  {officeReviewBlocked && officeReview?.cannotActReason && (
+                    <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="text-office-review-cannot-act">
+                      {officeReview.cannotActReason}
+                    </p>
+                  )}
+                  {!officeReviewBlocked && officeReview?.actingAsAdmin && (
+                    <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="text-office-review-admin">
+                      You do not hold a waiting reviewer role for this vessel. As Sail Admin your decision completes the review in place of the reviewer roles, and is recorded as a Sail Admin decision.
+                    </p>
+                  )}
+                  {!officeReviewBlocked && (<>
                   <div className="space-y-2">
                     <Label className="text-sm text-[#8798ad]">Reviewer Comments</Label>
                     <Textarea
@@ -7488,7 +7519,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                       {isProcessingReview
                         ? <Loader2 className="h-4 w-4 animate-spin mr-2 inline" />
                         : <CheckCircle2 className="h-4 w-4 mr-2 inline" />}
-                      Reviewed
+                      {officeReview?.mode === 'workflow' ? 'Approve' : 'Reviewed'}
                     </Button>
                     <Button
                       variant="outline"
@@ -7500,10 +7531,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                       {isProcessingReview
                         ? <Loader2 className="h-4 w-4 animate-spin mr-2 inline" />
                         : <RefreshCw className="h-4 w-4 mr-2 inline" />}
-                      Reopen
+                      {officeReview?.mode === 'workflow' ? 'Reject' : 'Reopen'}
                     </Button>
                   </div>
-                  {currentWorkOrderStatus !== 'Pending Office Review' && (
+                  </>)}
+                  {!officeReviewBlocked && currentWorkOrderStatus !== 'Pending Office Review' && (
                     <p className="text-xs text-gray-500 mt-1">Actions are available only when the WO status is "Pending Office Review".</p>
                   )}
                 </div>

@@ -216,6 +216,12 @@ export async function getApprovalProcess(req: Request, res: Response) {
   res.json(await woApprovalHistory.getWorkOrderApprovalProcess(req.params.id));
 }
 
+// 19-Nov-2026: the WO form's Office Review box - required roles, each role's progress, can this user act.
+export async function getOfficeReview(req: Request, res: Response) {
+  const actorUuid = (req as AuthenticatedRequest).user?.userUuid || null;
+  res.json(await woOfficeReviewService.getOfficeReviewView(req.params.id, actorUuid));
+}
+
 export async function getRejectionHistory(req: Request, res: Response) {
   try {
     const result = await woService.getRejectionHistory(req.params.id);
