@@ -22,6 +22,7 @@ import {
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY } from '@shared/dateUtils';
 import { getAllRanks } from '../../ranks/service';
 import { resolveJobAttachmentNames } from '../../jobs/services/jobWorkInstructionService';
+import { resolveOfficeReviewerCells } from '../../jobs/services/officeReviewerValidation';
 
 /**
  * Validate a row's Maker Code / Maker Name reference against the Maker List master.
@@ -1912,6 +1913,13 @@ export async function validateData(type: string, data: any[], mode: string, vess
         } else {
           normalized['Job attachments'] = String(jobAttachmentsVal).trim();
         }
+      }
+
+      // Office Reviewer (shore role names, ';' separated) + Office Reviewer Rule (Any one / All) - optional.
+      // A bad value fails the row here, in the preview; the importer re-checks before writing.
+      {
+        const reviewers = await resolveOfficeReviewerCells(row['Office Reviewer'], row['Office Reviewer Rule']);
+        if (reviewers.error) errors.push(`Row ${rowNum}: ${reviewers.error}`);
       }
       
     } else if (type === 'makers') {

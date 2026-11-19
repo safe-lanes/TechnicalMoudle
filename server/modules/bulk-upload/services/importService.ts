@@ -22,6 +22,7 @@ import { saveImportHistory } from '../../../services/fileBasedImportHistory';
 import { applyAssignmentSync } from '../../work-orders/services/workOrderService';
 import * as woRepo from '../../work-orders/repositories/workOrderRepository';
 import { attachResolvedFiles, resolveJobAttachmentNames } from '../../jobs/services/jobWorkInstructionService';
+import { resolveOfficeReviewerCells } from '../../jobs/services/officeReviewerValidation';
 import { logFieldChangesBatch, logFieldChanges } from '../../sync';
 import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage'; // TEMP-TRACE
 import { ensureCompletedWorkOrderDate } from '../../work-orders/utils/completedWorkOrderDate';
@@ -2258,6 +2259,17 @@ export async function performImport(
         result.rowResults.push({ rowNumber: _jobRowNum, primaryIdentifier: jobData.jobNo, action: 'failed', error: jobAttachments.error });
         continue;
       }
+
+      // Office Reviewer + rule (19-Nov-2026): a bad value rejects the row BEFORE anything is written.
+      // A blank cell leaves that part of an existing Job unchanged (it is not put on jobData).
+      const officeReviewers = await resolveOfficeReviewerCells(row['Office Reviewer'], row['Office Reviewer Rule']);
+      if (officeReviewers.error) {
+        result.skipped++;
+        result.rowResults.push({ rowNumber: _jobRowNum, primaryIdentifier: jobData.jobNo, action: 'failed', error: officeReviewers.error });
+        continue;
+      }
+      if (officeReviewers.roles) jobData.officeReviewerRoleRuids = officeReviewers.roles;
+      if (officeReviewers.rule) jobData.officeReviewerRule = officeReviewers.rule;
 
       // D3: Block Dual Frequency if component RH Counter Type is not MASTER/INHERITED
       // Normalize to uppercase — DB column is unconstrained text with inconsistent casing

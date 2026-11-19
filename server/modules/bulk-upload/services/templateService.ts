@@ -792,7 +792,10 @@ export async function generateJobsTemplate(vesselId: string): Promise<Buffer> {
     { header: 'Permit Requirements', key: 'permitRequirements', width: 35 },
     { header: 'Other Safety Requirements', key: 'otherSafetyRequirements', width: 35 },
     // Work Instructions (mig 183): PDF file NAMES already uploaded for this vessel, ';' separated (no paths)
-    { header: 'Job attachments', key: 'jobAttachments', width: 30 }
+    { header: 'Job attachments', key: 'jobAttachments', width: 30 },
+    // Office Review (19-Nov-2026): shore role NAMES, ';' separated; rule = Any one / All (blank = Any one)
+    { header: 'Office Reviewer', key: 'officeReviewer', width: 35 },
+    { header: 'Office Reviewer Rule', key: 'officeReviewerRule', width: 22 }
   ];
   
   // Pre-populate ALL components (all levels) in the template - sorted by code for hierarchical display
@@ -948,8 +951,15 @@ export async function generateJobsTemplate(vesselId: string): Promise<Buffer> {
     }
   });
   
-  // Version info at col AB (28) — col AA (27) is now occupied by "Other Safety Requirements"
-  addVersionInfoToSheet(jobsSheet, 29); // col 28 is 'Job attachments' (Work Instructions)
+  // Column AD (30) Office Reviewer Rule - Any one / All
+  jobsSheet.getColumn(30).eachCell({ includeEmpty: true }, (cell, rowNumber) => {
+    if (rowNumber > 1) {
+      cell.dataValidation = { type: 'list', allowBlank: true, formulae: ['"Any one,All"'] };
+    }
+  });
+
+  // Version info after the last column: 28 'Job attachments', 29 'Office Reviewer', 30 'Office Reviewer Rule'
+  addVersionInfoToSheet(jobsSheet, 31);
   
   // Write to buffer and return
   const buffer = await workbook.xlsx.writeBuffer();
