@@ -222,6 +222,12 @@ export async function getOfficeReview(req: Request, res: Response) {
   res.json(await woOfficeReviewService.getOfficeReviewView(req.params.id, actorUuid));
 }
 
+// 19-Nov-2026: Operation Dashboard - running office reviews and whether this user can act on each.
+export async function listRunningOfficeReviews(req: Request, res: Response) {
+  const actorUuid = (req as AuthenticatedRequest).user?.userUuid || null;
+  res.json(await woOfficeReviewService.listRunningOfficeReviews(actorUuid));
+}
+
 export async function getRejectionHistory(req: Request, res: Response) {
   try {
     const result = await woService.getRejectionHistory(req.params.id);

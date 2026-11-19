@@ -78,6 +78,10 @@ router.put('/approval-policy', asyncHandler(woCtrl.updateApprovalPolicy));
 // GET  /work-orders — list all (optional ?vesselId= filter)
 router.get('/work-orders', asyncHandler(woCtrl.listWorkOrders));
 
+// GET  /office-reviews/running — office reviews running through the approval workflow + can this user act
+// (own path: never collides with /work-orders/:id)
+router.get('/office-reviews/running', asyncHandler(woCtrl.listRunningOfficeReviews));
+
 // GET  /work-orders/:id — get single work order
 router.get('/work-orders/:id', asyncHandler(woCtrl.getWorkOrder));
 

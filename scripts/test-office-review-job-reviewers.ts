@@ -354,6 +354,25 @@ async function cleanup() {
   const pOld = await viewOf(wo15, USER_B);
   check('a WO without its own roles: not required, one-click review, can act as today', pOld?.required === false && pOld?.mode === 'one-click' && pOld?.roles.length === 0 && pOld?.canAct === true);
 
+  hr('11. Operation Dashboard: running office reviews and who can act (GET /office-reviews/running)');
+  const runningFor = async (who: any) => ((await call('GET', `/office-reviews/running`, undefined, who)).json ?? []) as any[];
+  const rowFor = (rows: any[], wouuid: string) => rows.find((r) => r.workOrderId === wouuid);
+  await setJob([R1.ruid, R2.ruid], 'all');
+  const wo16 = await newWo();
+  check('a review that has not started is not in the list (listed as today)', !rowFor(await runningFor(USER_A), wo16));
+  await review(wo16, USER_A, 'approve', `${TAG} dash role 1`);
+  const dA = rowFor(await runningFor(USER_A), wo16);
+  check('the user who already approved: in the list but cannot act (dashboard hides it)', !!dA && dA.canAct === false);
+  const dB = rowFor(await runningFor(USER_B), wo16);
+  check('a user of the waiting role: can act, with the time the review started', dB?.canAct === true && dB?.actingAsAdmin === false && !Number.isNaN(Date.parse(dB?.waitingSince ?? '')));
+  check('PMS Admin without a reviewer role: cannot act', rowFor(await runningFor(PMS_ADMIN), wo16)?.canAct === false);
+  const dS = rowFor(await runningFor(ADMIN), wo16);
+  check('Sail Admin: can act, marked as acting in place of the roles', dS?.canAct === true && dS?.actingAsAdmin === true);
+  await review(wo16, USER_B, 'approve', `${TAG} dash role 2`);
+  check('after the review completes it leaves the list', !rowFor(await runningFor(USER_B), wo16));
+  const wo17 = await newWo(false);
+  check('a one-click WO (no own roles) is never in the list', !rowFor(await runningFor(USER_B), wo17));
+
   hr('7. admin panel lookup for the special approver');
   const look = await call('GET', `/approvals/role-approvers?roleId=${encodeURIComponent(SPECIAL)}`, undefined, ADMIN);
   check('panel says it is set on each Job', look.status === 200 && /Set on each Job/.test(JSON.stringify(look.json)));

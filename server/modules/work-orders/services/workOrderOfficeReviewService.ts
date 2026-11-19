@@ -230,3 +230,32 @@ export async function getOfficeReviewView(workOrderId: string, actorUuid: string
   view.canAct = true; // the two reviewer routes keep their own role check (Office / PMS Admin / Sail Admin)
   return view;
 }
+
+// ── Operation Dashboard (step 2d): running office reviews, as the logged-in user may act on them ──
+export interface RunningOfficeReview {
+  /** The work order (wouuid). */
+  workOrderId: string;
+  canAct: boolean;
+  /** The user may act only as Sail Admin, in place of the reviewer roles. */
+  actingAsAdmin: boolean;
+  /** When this review round started (waiting time is counted from here). */
+  waitingSince: string | null;
+}
+
+/**
+ * Every office review running through the approval workflow, with whether THIS user can act on it.
+ * A work order in Pending Office Review that is NOT in this list has no running request: it keeps
+ * today's one-click review and today's visibility. A vessel has no approval workflow: empty list.
+ */
+export async function listRunningOfficeReviews(actorUuid: string | null): Promise<RunningOfficeReview[]> {
+  const gw = await gateway();
+  if (!gw.isApprovalEngineAvailable()) return [];
+  const scope = gw.techScope(OFFICE_REVIEW_SCREEN_ID);
+  return (await gw.listPendingEngineRequests())
+    .filter((r) => r.scope.moduleId === scope.moduleId && r.scope.screenId === scope.screenId)
+    .map((r) => {
+      const decision = gw.approvalActorCanDecide(r, actorUuid);
+      const holdsWaitingRole = !!actorUuid && r.slots.some((slot) => slot.status === 'active' && (slot.resolvedApproverIds ?? []).includes(actorUuid));
+      return { workOrderId: r.subjectRef, canAct: decision.canDecide, actingAsAdmin: decision.canDecide && !holdsWaitingRole, waitingSince: r.submittedAt ?? null };
+    });
+}
