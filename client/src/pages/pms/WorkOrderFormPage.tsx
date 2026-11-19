@@ -85,6 +85,7 @@ import { OfficeReviewProgress, useWorkOrderOfficeReview, workOrderOfficeReviewKe
 import { WorkOrderDateInput } from "@/components/pms/WorkOrderDateInput";
 import { getLowerRunningHoursWarning, RunningHoursUpdateError } from "./runningHoursErrorFeedback";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
+import { normalizeWorkOrderOfficeReviewConfig, officeReviewerRuleLabel } from "@shared/officeReviewer";
 
 export interface HistoryWorkOrderPayload {
   template: WorkOrder;
@@ -634,6 +635,13 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   // 2. Creating a new work order from scratch (no workOrderId)
   const context = workOrderContext as any;
   const isPartAReadOnly = isNewJobCreation ? false : (resolvedMode === 'template' || !!workOrderId);
+
+  // 19-Nov-2026 (Ghazi): on a work order, Part A shows the WORK ORDER'S OWN Office Reviewer roles
+  // (its copy from the Job at generation), the same ones Part C reviews with - not the Job's
+  // current roles, which may have changed since. Display only: templateData keeps the Job's
+  // roles for Modify PMS and Job saves. Modify PMS and the Job form keep showing the Job's roles.
+  const showsWoOwnReviewers = !!workOrderId && resolvedMode !== 'template' && !isNewJobCreation && !isModifyMode;
+  const woOwnReviewConfig = showsWoOwnReviewers ? normalizeWorkOrderOfficeReviewConfig((workOrderContext as any)?.workOrder?.officeReviewConfig) : null;
 
   const isReadOnly = embedded || currentWorkOrderStatus === 'Completed';
 
@@ -4790,14 +4798,21 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
 
                 {!isUnplannedCreate && (
+                <div className="space-y-1">
                 <OfficeReviewerRoleSelect
                     label="Office Reviewer"
-                    value={templateData.officeReviewerRoleRuids}
-                    onChange={handleOfficeReviewerChange}
-                    disabled={isPartAReadOnly}
+                    value={showsWoOwnReviewers ? (woOwnReviewConfig?.roles ?? []) : templateData.officeReviewerRoleRuids}
+                    onChange={showsWoOwnReviewers ? () => {} : handleOfficeReviewerChange}
+                    disabled={showsWoOwnReviewers || isPartAReadOnly}
                     labelMarker="WOF.A1.L2R"
                     testId="work-order-office-reviewer-select"
                 />
+                {showsWoOwnReviewers && woOwnReviewConfig && woOwnReviewConfig.roles.length > 1 && (
+                  <p className="text-xs text-gray-500" data-testid="work-order-office-reviewer-rule">
+                    Approval rule: {officeReviewerRuleLabel(woOwnReviewConfig.rule)}
+                  </p>
+                )}
+                </div>
                 )}
 
                 {!isUnplannedCreate && (
@@ -7482,7 +7497,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               >
                 <div className="space-y-4">
                   <OfficeReviewProgress view={officeReview} />
-                  {!officeReview?.required && normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length > 0 && (
+                  {!officeReview && normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length > 0 && (
                     <div className="flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-200 rounded-md text-sm text-blue-800" data-testid="text-reviewer-rank-info">
                       <span className="font-medium">Office Reviewer roles are configured.</span>
                     </div>
