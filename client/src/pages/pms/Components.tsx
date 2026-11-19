@@ -29,6 +29,8 @@ import { useChangeMode } from "@/contexts/ChangeModeContext";
 import { useLocation } from "wouter";
 import { useMasterListOptions } from "@/hooks/useDepartments";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback, hasCleanFileScan } from "@/lib/uploadScanFeedback";
 import { useModifyMode } from "@/hooks/useModifyMode";
 import { FEATURES } from '@/config/features';
 import { useQuery, useMutation } from '@tanstack/react-query';
@@ -2208,6 +2210,7 @@ const SparesSection: React.FC<{ selectedComponent: ComponentNode | null }> = ({ 
 const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | null }> = ({ selectedComponent }) => {
   const { canViewDocument, canDownloadDocument } = useAuth();
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const { canEdit } = usePermissions();
   const canUpload = canEdit("pms-components");
 
@@ -2335,8 +2338,10 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
     setUploadingDocType(docType);
     let successCount = 0;
     let failCount = 0;
+    let cleanCount = 0;
     try {
       for (const file of filesToUpload) {
+        const feedback = beginUploadScanFeedback(toast, isShip, file.name);
         try {
           const formData = new FormData();
           formData.append('file', file);
@@ -2359,6 +2364,8 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
           if (!response.ok) {
             throw await componentResponseError(response);
           }
+          feedback.complete(response);
+          if (hasCleanFileScan(response)) cleanCount++;
           successCount++;
         } catch (err: any) {
           failCount++;
@@ -2367,11 +2374,11 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
             description: `"${file.name}": ${componentErrorDescription(err, "The document could not be uploaded. Try again.")}`,
             variant: "destructive",
           });
-        }
+        } finally { feedback.dismiss(); }
       }
 
       if (successCount > 0) {
-        toast({
+        if (cleanCount !== successCount) toast({
           title: "Documents Uploaded",
           description: `${successCount} file(s) uploaded successfully for ${docType}.`,
         });

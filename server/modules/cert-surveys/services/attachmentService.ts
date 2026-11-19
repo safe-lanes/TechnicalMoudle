@@ -6,7 +6,7 @@ import {
 import type { CertSurveyAttachment, ExternalCertSurveyAttachment, AttachmentKind } from '../../../../shared/certSurveyAttachments';
 import { attachmentStore } from './attachmentStorage';
 import type { AttachmentStore, RecordIdentity, UploadOrigin, UploadReceipt } from './attachmentStorage';
-import { assertCleanUserUpload } from '../../../services/fileScanService';
+import { assertCleanUserUpload, type ScanSummary } from '../../../services/fileScanService';
 
 export const attachmentError = (message: string, statusCode = 400, code = 'ATTACHMENT_ERROR') =>
   Object.assign(new Error(message), { statusCode, code });
@@ -59,13 +59,15 @@ export function validateUpload(file: { buffer: Buffer; originalname: string; mim
     name: originalname.replace(/[\x00-\x1f\x7f/\\]/g, '_').slice(0, 200) || 'attachment' };
 }
 export async function uploadAttachment(identity: RecordIdentity,
-  file: { buffer: Buffer; originalname: string; mimetype: string }, deps: AttachmentDependencies = productionDependencies) {
+  file: { buffer: Buffer; originalname: string; mimetype: string }, deps: AttachmentDependencies = productionDependencies,
+  onScanResult?: (summary: ScanSummary) => void) {
   const checked = validateUpload(file);
   const [{ row }, origin] = await Promise.all([deps.record(identity), deps.origin()]);
-  await deps.scan({
+  const scan = await deps.scan({
     buffer: file.buffer, fileName: checked.name, mimeType: checked.type,
     context: { module: 'cert-surveys', route: `${identity.kind}-file-upload` },
   });
+  onScanResult?.(scan);
   const uuid = rowUuid(identity.kind, row) ?? deps.uuid();
   const id = deps.uuid(), token = deps.uuid();
   const descriptor: ExternalCertSurveyAttachment = {

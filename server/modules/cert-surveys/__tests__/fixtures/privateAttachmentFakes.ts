@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { transformSync } from 'esbuild';
 import React from 'react';
+import * as uploadScanFeedback from '@/lib/uploadScanFeedback';
 import type { AttachmentDependencies, OperationalRow, AttachmentTransaction } from '../../services/attachmentService';
 import type { AttachmentKind, CertSurveyAttachment } from '../../../../../shared/certSurveyAttachments';
 import type { UploadReceipt, UploadOrigin } from '../../services/attachmentStorage';
@@ -88,6 +89,8 @@ export function dialogModule(fetch = vi.fn(() => { throw new Error('Unexpected f
     if (name === 'react') return { ...React, useRef: (value: any) => ({ current: value }),
       useEffect: () => {}, useState: (value: any) => [value, vi.fn()] };
     if (name === '@/hooks/use-toast') return { useToast: () => ({ toast }) };
+    if (name === '@/hooks/useSyncInstanceInfo') return { useSyncInstanceInfo: () => ({ isShip: false }) };
+    if (name === '@/lib/uploadScanFeedback') return uploadScanFeedback;
     if (name === '@/components/ui/dialog') return Object.fromEntries(
       ['Dialog', 'DialogContent', 'DialogHeader', 'DialogTitle', 'DialogDescription', 'DialogFooter']
         .map(key => [key, primitive('section')]));

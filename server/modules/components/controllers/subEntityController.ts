@@ -4,6 +4,7 @@ import * as subEntityService from '../services/subEntityService';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import { captureTenantFromReq } from '../../../utils/tenantConnectionManager';
 import { FileScanError } from '../../../services/fileScanService';
+import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
 function getUserInfo(req: Request): { username: string; role: string; vesselId?: string } {
   const user = (req as AuthenticatedRequest).user!;
@@ -25,11 +26,14 @@ export async function createDocument(req: Request, res: Response) {
   const user = getUserInfo(req);
   try {
     // multer broke the ALS chain; re-enter the tenant context (req.tenantTuid stashed pre-multer).
-    const document = await captureTenantFromReq(req)(() => documentService.createDocument(req.body, req.file!, user));
+    const document = await captureTenantFromReq(req)(() => documentService.createDocument(req.body, req.file!, user,
+      summary => setFileScanHeaders(res, summary)));
     res.json(document);
   } catch (error: any) {
     if (error instanceof FileScanError) {
-      return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      if (error.scan) setFileScanHeaders(res, error.scan);
+      return res.status(error.statusCode).json({ error: error.message, code: error.code,
+        ...(error.scan ? { scanRef: error.scan.scanRef } : {}) });
     }
     if (error.name === 'ZodError') {
       return res.status(400).json({ error: 'Invalid document data', details: error.errors });

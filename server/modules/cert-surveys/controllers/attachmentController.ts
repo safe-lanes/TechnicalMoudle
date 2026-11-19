@@ -4,6 +4,8 @@ import { ATTACHMENT_BYTES } from '../../../../shared/certSurveyAttachments';
 import type { AttachmentKind } from '../../../../shared/certSurveyAttachments';
 import { getCurrentTenantContext, tenantStorage } from '../../../utils/asyncLocalStorage';
 import { uploadAttachment, attachmentContent, recordIdentity } from '../services/attachmentService';
+import { FileScanError } from '../../../services/fileScanService';
+import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
 // Busboy signals parts/file-size limits when reached, not only when exceeded.
 // Allow one completed part and an inclusive 5 MiB file; files/fields stay strict.
@@ -33,7 +35,15 @@ function handle(fn: (req: Request, res: Response) => Promise<void>): RequestHand
   };
 }
 export const upload = (kind: AttachmentKind) => handle(async (req, res) => {
-  res.status(201).json(await uploadAttachment(recordIdentity(kind, req.params.id), req.file!));
+  try {
+    const attachment = await uploadAttachment(recordIdentity(kind, req.params.id), req.file!, undefined,
+      summary => setFileScanHeaders(res, summary));
+    res.status(201).json(attachment);
+  } catch (error) {
+    if (!(error instanceof FileScanError) || !error.scan) throw error;
+    setFileScanHeaders(res, error.scan);
+    res.status(error.statusCode).json({ error: error.message, code: error.code, scanRef: error.scan.scanRef });
+  }
 });
 export const content = (kind: AttachmentKind) => handle(async (req, res) => {
   const file = await attachmentContent(recordIdentity(kind, req.params.id), req.params.attachmentId);

@@ -68,9 +68,9 @@ Each scan attempt logs its route label, module, byte count, outcome, rejection
 reason and duration. No filenames, document contents, credentials or raw upstream
 replies are logged. No DB transaction is opened by the scan gate.
 
-## Network diagnostics for Defect staging
+## Upload feedback and network diagnostics
 
-Only the two Defect staging POST routes return these scan-gate response headers:
+The Defect staging and approved Phase 2A upload routes return these scan-gate response headers:
 
 - `X-File-Scan`: `clean`, `rejected`, `unavailable`, or `skipped`.
 - `X-File-Scan-Ref`: an application-generated `scn_...` reference matching the
@@ -78,7 +78,7 @@ Only the two Defect staging POST routes return these scan-gate response headers:
 - `X-File-Scan-Ms`: nonnegative integer milliseconds, including installation-role
   lookup and any queue/scan time, but excluding later staging writes.
 
-Both routes merge these names into `Access-Control-Expose-Headers`, without
+The covered routes merge these names into `Access-Control-Expose-Headers`, without
 changing which origins may call the application. Successful 201 JSON remains
 exactly the attachment descriptor; there is no `scan` object or stored metadata.
 Only scan-related 422/503 JSON adds the top-level `scanRef` field, retaining its
@@ -90,10 +90,17 @@ Confirmed ship skips and failed installation-role lookups also have safe
 correlated logs; only a confirmed ship can return `skipped`. Lookup failures are
 `unavailable`. No extra scanner request is made for these diagnostics.
 
-In browser Network, inspect the existing `file-staging` request's response headers.
+In browser Network, inspect the existing attachment upload request's response headers.
 The scanner call remains server-to-server and is not a separate browser request.
 Do not expose raw upstream replies, URLs, keys, malware names or internal scan IDs
 for troubleshooting.
+
+Covered shore upload screens show `Virus scanning…` while waiting, then a green
+`Scan successful` toast only for a successful response with `X-File-Scan: clean`.
+Certificate/Survey confirmation is shown after their immediate save finishes, so
+the save mutation's generic `Updated` toast does not immediately replace it.
+Existing rejection/outage error displays remain. Confirmed ship uploads keep
+generic upload feedback, never a false claim of having been scanned.
 
 ## Approved Phase 2A — existing UI file uploads only
 
@@ -107,10 +114,10 @@ the existing checks and before the first upload write:
 | Component Register / PMS Components document upload | `/component-documents` | After component/vessel checks; before local or object storage |
 | Job form Work Instructions, single PDF | `/jobs/:id/work-instructions/upload` | After office/Job/PDF/duplicate checks; before storage, file/link rows and sync queue |
 
-No client UI changes, success JSON changes, new metadata, schema changes or new
-upload routes were introduced. The three scan response headers and error-body
-reference remain Defects-only. Other covered routes use their existing error
-display with safe `422 FILE_REJECTED_BY_SCAN` or `503 FILE_SCAN_UNAVAILABLE`
+Success JSON, attachment metadata, schema and upload routes remain unchanged.
+The owner's subsequent feedback request extends scan toasts, response headers
+and scan-error references to the four Phase 2A upload paths. Covered routes use
+their existing error display with safe `422 FILE_REJECTED_BY_SCAN` or `503 FILE_SCAN_UNAVAILABLE`
 responses. Component and Job upload controllers explicitly preserve these scan
 errors rather than letting their generic handler turn them into HTTP 500.
 
@@ -129,6 +136,7 @@ checks, ship behavior and bulk/attach-existing exclusion:
 
 ```sh
 npx vitest run server/services/__tests__/phase2AUploadScan.test.ts
+npx vitest run server/services/__tests__/uploadScanFeedback.test.ts
 ```
 
 Production cutover remains a separate reviewed operation: invalidate only

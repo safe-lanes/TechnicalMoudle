@@ -90,7 +90,10 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(
 
 async function invoke(handler: RequestHandler, request: Record<string, unknown>) {
   return new Promise<{ status: number; body: any; res: any }>((resolve, reject) => {
-    const res: any = { statusCode: 200, setHeader: vi.fn(),
+    const headers = new Map<string, string>();
+    const res: any = { statusCode: 200,
+      setHeader: vi.fn((name: string, value: string) => headers.set(name.toLowerCase(), value)),
+      getHeader: (name: string) => headers.get(name.toLowerCase()),
       status(code: number) { this.statusCode = code; return this; },
       json(body: unknown) { resolve({ status: this.statusCode, body, res: this }); return this; } };
     Promise.resolve(handler({ user: actor, rbac: actor, params: {}, body: {}, ...request } as any,
@@ -144,7 +147,10 @@ describe.each(routes)('$name UI upload scan integration (all side effects isolat
     expect(result.status).toBe(route.status);
     expect(fake.fetch).toHaveBeenCalledOnce();
     expectNoMetadata(result.body);
-    expect(result.res.setHeader).not.toHaveBeenCalled();
+    expect(result.res.getHeader('X-File-Scan')).toBe('clean');
+    expect(result.res.getHeader('X-File-Scan-Ref')).toMatch(/^scn_/);
+    expect(result.res.getHeader('X-File-Scan-Ms')).toMatch(/^\d+$/);
+    expect(result.res.getHeader('Access-Control-Expose-Headers')).toContain('X-File-Scan');
     if (route.name === 'certificate' || route.name === 'survey') {
       expect(result.body).toMatchObject({ storageVersion: 1, name: pdf.originalname,
         sha256: createHash('sha256').update(pdf.buffer).digest('hex'), uploadReceipt: expect.any(String) });
@@ -188,11 +194,19 @@ describe.each(routes)('$name UI upload scan integration (all side effects isolat
       const rejected = failure === 'infected' || failure === 'not-clean';
       expect(status).toBe(rejected ? 422 : 503);
       expect(body).toEqual(rejected
-        ? { error: 'This file could not be verified as safe and was not saved.', code: 'FILE_REJECTED_BY_SCAN' }
-        : { error: 'File safety check is temporarily unavailable. Please try again later.', code: 'FILE_SCAN_UNAVAILABLE' });
+        ? { error: 'This file could not be verified as safe and was not saved.', code: 'FILE_REJECTED_BY_SCAN',
+          scanRef: expect.stringMatching(/^scn_/) }
+        : { error: 'File safety check is temporarily unavailable. Please try again later.', code: 'FILE_SCAN_UNAVAILABLE',
+          scanRef: expect.stringMatching(/^scn_/) });
       expectNoWrites();
       expect(fake.fetch.mock.calls.length).toBeLessThanOrEqual(1);
-      expect(res.setHeader).not.toHaveBeenCalled(); // #714 headers remain Defects-only.
+      expect(res.getHeader('X-File-Scan')).toBe(rejected ? 'rejected' : 'unavailable');
+      expect(res.getHeader('X-File-Scan-Ref')).toBe(body.scanRef);
+      expect(res.getHeader('X-File-Scan-Ms')).toMatch(/^\d+$/);
+      const log = vi.mocked(console.info).mock.calls.map(([line]) => JSON.parse(String(line)))
+        .find(event => event.scanRef === body.scanRef);
+      expect(log).toMatchObject({ scanRef: body.scanRef, result: rejected ? 'rejected' : 'unavailable',
+        durationMs: Number(res.getHeader('X-File-Scan-Ms')) });
       expect(JSON.stringify(body)).not.toMatch(/private-|scanner\.example/);
     });
 });
@@ -225,7 +239,9 @@ describe('existing checks, ship behavior and excluded writers', () => {
   });
   it.each(routes.slice(0, 3))('$name skips on a confirmed ship without needing scanner config', async route => {
     fake.ship.mockResolvedValue(true); vi.stubEnv('SCAN_API_URL', '');
-    expect((await route.run()).status).toBe(route.status);
+    const { status, res } = await route.run();
+    expect(status).toBe(route.status);
+    expect(res.getHeader('X-File-Scan')).toBe('skipped');
     expect(fake.fetch).not.toHaveBeenCalled();
   });
   it('preserves the existing ship prohibition on single Job PDF writes', async () => {

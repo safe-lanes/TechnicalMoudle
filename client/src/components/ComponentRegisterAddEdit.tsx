@@ -30,6 +30,8 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback, hasCleanFileScan } from "@/lib/uploadScanFeedback";
 import { useVessel } from "@/contexts/VesselContext";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, invalidateByUrlPrefix } from "@/lib/queryClient";
@@ -73,6 +75,7 @@ function ComponentEditorSession({
   parentComponent,
 }: ComponentRegisterAddEditProps) {
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const [, setLocation] = useLocation();
   const { vesselId, setVesselId } = useVessel();
   const { data: vessels = [] } = useVessels();
@@ -387,6 +390,7 @@ function ComponentEditorSession({
     }
 
     setUploadingDocType(docType);
+    const feedback = beginUploadScanFeedback(toast, isShip, file.name);
 
     try {
       const formData = new FormData();
@@ -411,7 +415,8 @@ function ComponentEditorSession({
         throw await componentResponseError(response);
       }
 
-      toast({
+      feedback.complete(response);
+      if (!hasCleanFileScan(response)) toast({
         title: "Document Uploaded",
         description: `${docType} has been uploaded successfully.`,
       });
@@ -424,6 +429,7 @@ function ComponentEditorSession({
         variant: "destructive",
       });
     } finally {
+      feedback.dismiss();
       setUploadingDocType(null);
       if (event.target) {
         event.target.value = '';

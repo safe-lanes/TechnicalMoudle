@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
 import { Upload, Trash2, FileText, Image as ImageIcon, X, Eye, Download } from 'lucide-react';
 import type { CertSurveyAttachment } from '@shared/certSurveyAttachments';
+import { useSyncInstanceInfo } from '@/hooks/useSyncInstanceInfo';
+import { beginUploadScanFeedback } from '@/lib/uploadScanFeedback';
 
 export type FileAttachment = CertSurveyAttachment;
 
@@ -18,7 +20,7 @@ export interface PrivateAttachmentContext {
   recordKey: string;
   attachments: FileAttachment[];
   canEdit: boolean;
-  upload(file: File): Promise<FileAttachment>;
+  upload(file: File, onResponse?: (response: Response) => void): Promise<FileAttachment>;
   save(files: FileAttachment[]): Promise<FileAttachment[]>;
   content(file: FileAttachment): Promise<Blob>;
   committed(files: FileAttachment[]): void;
@@ -100,9 +102,11 @@ export function createPrivateAttachmentContext(options: {
   };
   return {
     ...options, recordKey: options.url,
-    async upload(file) {
+    async upload(file, onResponse) {
       const body = new FormData(); body.append('file', file);
-      return (await request('/file-upload', { method: 'POST', body })).json();
+      const response = await request('/file-upload', { method: 'POST', body });
+      onResponse?.(response);
+      return response.json();
     },
     async content(file) { return (await request(`/files/${encodeURIComponent(file.id)}`)).blob(); },
   };
@@ -140,6 +144,7 @@ export function FileAttachmentDialog({
   privateQueue,
 }: FileAttachmentDialogProps) {
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewType, setPreviewType] = useState<string | null>(null);
@@ -161,9 +166,34 @@ export function FileAttachmentDialog({
     if (privateFiles && privateQueue) {
       const selected = Array.from(files);
       event.target.value = '';
-      void privateQueue.upload(privateFiles, selected, file => {
-        toast({ title: 'File Uploaded', description: `${file.name} has been attached successfully.` });
+      const feedbackByFile = new Map<File, ReturnType<typeof beginUploadScanFeedback>>();
+      const responseByFile = new Map<File, Response>();
+      const context: PrivateAttachmentContext = { ...privateFiles, async upload(file) {
+        const feedback = beginUploadScanFeedback(toast, isShip, file.name);
+        feedbackByFile.set(file, feedback);
+        try {
+          return await privateFiles.upload(file, response => {
+            responseByFile.set(file, response);
+          });
+        } catch (error) {
+          feedback.dismiss();
+          feedbackByFile.delete(file);
+          throw error;
+        }
+      } };
+      void privateQueue.upload(context, selected, file => {
+        const feedback = feedbackByFile.get(file);
+        const response = responseByFile.get(file);
+        // Report after the immediate save, so its generic "Updated" toast cannot
+        // replace the scan confirmation before the user can see it.
+        if (!response || !feedback?.complete(response)) {
+          toast({ title: 'File Uploaded', description: `${file.name} has been attached successfully.` });
+        }
+        feedback?.dismiss();
+        feedbackByFile.delete(file);
+        responseByFile.delete(file);
       }).then(errors => {
+        feedbackByFile.forEach(feedback => feedback.dismiss());
         if (errors.length) toast({ title: 'Upload Error', description: errors.join('\n'), variant: 'destructive' });
       });
       return;
