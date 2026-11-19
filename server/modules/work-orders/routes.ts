@@ -6,6 +6,7 @@ import * as woCtrl from './controllers/workOrderController';
 import * as woPaging from './controllers/workOrderPagingController';
 import * as woDocCtrl from './controllers/woDocumentController';
 import * as jwiCtrl from '../jobs/controllers/jobWorkInstructionController';
+import { userUploadScan } from '../../services/uploadScanGate';
 
 const router = Router();
 
@@ -272,7 +273,7 @@ router.get('/work-orders/:workOrderId/work-instructions', asyncHandler(jwiCtrl.l
 router.get('/work-orders/:workOrderId/documents', asyncHandler(woDocCtrl.listDocuments));
 
 // POST /work-orders/:workOrderId/documents — upload a document
-router.post('/work-orders/:workOrderId/documents', upload.single('file'), asyncHandler(woDocCtrl.uploadDocument));
+router.post('/work-orders/:workOrderId/documents', upload.single('file'), userUploadScan('work-order-documents'), asyncHandler(woDocCtrl.uploadDocument));
 
 // GET  /work-order-documents/:documentId/download — download/view a document
 router.get('/work-order-documents/:documentId/download', asyncHandler(woDocCtrl.downloadDocument));

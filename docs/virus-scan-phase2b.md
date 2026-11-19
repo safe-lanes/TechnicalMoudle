@@ -14,7 +14,7 @@ Routes under `/technical/api`:
 | `POST /bulk/class-regulatory/sheets`, `/bulk/class-regulatory/dry-run` | Existing office/vessel checks; scan before workbook parsing/preview caching |
 | `POST /bulk/locations/import-stream`, `/bulk/rotational-items/import-stream` | Existing permission/multipart checks; scan before the handler opens its event stream |
 
-Direct Makers/SFI/non-streaming Locations import APIs were not added: no live UI consumer was established for those paths. General `/upload-document` and Work Order document uploads remain deferred pending separately approved and completed authorization work. Do not claim universal attachment coverage.
+Direct Makers/SFI/non-streaming Locations import APIs were not added: no live UI consumer was established for those paths. The owner subsequently approved adding the existing shore scan gate to General `POST /upload-document` and Work Order `POST /work-orders/:workOrderId/documents` uploads, without changing permissions. Both now scan after multipart intake and before the existing save controller. Their UI upload callers show progress, green confirmation only for a clean response, and safe scan errors. Separate authorization work remains outside this integration. Do not claim universal attachment coverage.
 
 No new route, table, column, migration, persisted scan marker or sync protocol was added.
 

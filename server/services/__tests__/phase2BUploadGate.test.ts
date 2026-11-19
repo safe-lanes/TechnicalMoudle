@@ -15,7 +15,8 @@ import { BULK_PDF_BYTES, createBoundedPdfUpload } from '../../modules/jobs/servi
 const realFetch = globalThis.fetch;
 let server: Server, base: string, writes = 0, releaseHeld: (() => void) | undefined;
 const upload = multer({ storage: multer.memoryStorage() }).single('file');
-const gates = ['/bulk/sheets', '/bulk/dry-run', '/bulk/locations/import-stream', '/bulk/rotational-items/import-stream'];
+const gates = ['/bulk/sheets', '/bulk/dry-run', '/bulk/locations/import-stream', '/bulk/rotational-items/import-stream',
+  '/upload-document', '/work-orders/:workOrderId/documents'];
 function form(name = 'fixture.xlsx', field = 'file', bytes = Buffer.from('fixture bytes')) {
   const body = new FormData(); body.append(field, new Blob([new Uint8Array(bytes)]), name); return body;
 }
@@ -142,5 +143,15 @@ it('mounts the gate only on the approved standard UI routes', () => {
   expect(source.match(/userUploadScan\('/g)).toHaveLength(4);
   for (const name of ['makers/import', 'sfi-details/import', "locations/import'"]) {
     expect(source.split('\n').find(line => line.includes(name))).not.toContain('userUploadScan');
+  }
+});
+it('gates both newly approved document routes after multipart intake and before their save handlers', () => {
+  for (const [file, path, module] of [
+    ['misc', '/upload-document', 'general-documents'],
+    ['work-orders', '/work-orders/:workOrderId/documents', 'work-order-documents'],
+  ]) {
+    const source = readFileSync(`server/modules/${file}/routes.ts`, 'utf8');
+    const route = source.split('\n').find(line => line.startsWith(`router.post('${path}'`));
+    expect(route).toContain(`upload.single('file'), userUploadScan('${module}'), asyncHandler(`);
   }
 });
