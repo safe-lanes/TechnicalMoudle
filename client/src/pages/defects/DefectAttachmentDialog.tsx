@@ -3,6 +3,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@/components/ui/button';
 import { Download, Eye, FileText, Image as ImageIcon, Trash2, Upload } from 'lucide-react';
 import { getAccessToken } from '@/lib/authToken';
+import { useToast } from '@/hooks/use-toast';
+import { useSyncInstanceInfo } from '@/hooks/useSyncInstanceInfo';
 import { DEFECT_FILE_BYTES, isExternalDefectAttachment, type DefectAttachment, type DefectFileSection } from '@shared/defectAttachments';
 
 export function defectFileHeaders(user?: { userUuid?: string | null }): Record<string, string> {
@@ -36,6 +38,8 @@ export function DefectAttachmentDialog(props: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const filesRef = useRef(props.attachments);
   filesRef.current = props.attachments;
@@ -49,20 +53,34 @@ export function DefectAttachmentDialog(props: Props) {
         const body = new FormData();
         body.append('file', file); body.append('vesselUuid', props.vesselUuid); body.append('sessionId', props.sessionId);
         const base = props.defectId ? `/technical/api/defects/${encodeURIComponent(String(props.defectId))}` : '/technical/api/defects';
-        const response = await fetch(`${base}/file-staging/${props.section}`, {
-          method: 'POST', body, headers: defectFileHeaders(props.user), credentials: 'include',
+        const pendingToast = toast({
+          title: isShip ? 'Uploading…' : 'Virus scanning…',
+          description: file.name,
+          duration: Infinity,
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'Upload failed. Please retry.');
-        const attachment: DefectAttachment = result;
-        filesRef.current = [...filesRef.current, attachment];
-        props.onAttachmentsChange(filesRef.current);
-        if (response.headers?.get('X-File-Scan') === 'clean') {
-          scannedFiles.push(file.name);
-          setSuccess(`Scan successful: ${scannedFiles.join(', ')}`);
-        }
+        try {
+          const response = await fetch(`${base}/file-staging/${props.section}`, {
+            method: 'POST', body, headers: defectFileHeaders(props.user), credentials: 'include',
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Upload failed. Please retry.');
+          const attachment: DefectAttachment = result;
+          filesRef.current = [...filesRef.current, attachment];
+          props.onAttachmentsChange(filesRef.current);
+          if (response.headers?.get('X-File-Scan') === 'clean') {
+            scannedFiles.push(file.name);
+            setSuccess(`Scan successful: ${scannedFiles.join(', ')}`);
+            toast({ title: 'Scan successful', description: file.name,
+              className: 'border-green-600 bg-green-50 text-green-900', duration: 5000 });
+          } else {
+            toast({ title: 'Upload successful', description: file.name, duration: 5000 });
+          }
+        } finally { pendingToast?.dismiss(); }
       }
-    } catch (cause: any) { setError(cause.message); }
+    } catch (cause: any) {
+      setError(cause.message);
+      toast({ title: 'Upload failed', description: cause.message, variant: 'destructive' });
+    }
     finally { setBusy(false); }
   }
   async function open(file: DefectAttachment, download: boolean) {
