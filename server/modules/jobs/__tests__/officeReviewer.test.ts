@@ -65,3 +65,23 @@ describe('jobRequiresOfficeReview', () => {
     expect(jobRequiresOfficeReview(job as any)).toBe(expected);
   });
 });
+
+// 19-Nov-2026 (spec A2 / S2, Jeevan C4): shore roles only — new or already on the Job.
+describe('Office Reviewer accepts shore roles only', () => {
+  const catalog = [
+    { ruid: 'O1', isActive: true, isDeleted: false, roletype: 'Office', assignedRole: 'Technical Superintendent' },
+    { ruid: 'S1', isActive: true, isDeleted: false, roletype: 'Ship', assignedRole: 'Chief Engineer' },
+  ];
+  it('accepts a shore role', () => {
+    expect(validateOfficeReviewerRoles(['O1'], [], catalog)).toEqual(['O1']);
+  });
+  it('refuses a newly added vessel role, naming it', () => {
+    expect(() => validateOfficeReviewerRoles(['O1', 'S1'], ['O1'], catalog)).toThrow(/shore \(office\) roles only\. "Chief Engineer" is a vessel role/);
+  });
+  it('refuses a vessel role that was already on the Job (C4)', () => {
+    expect(() => validateOfficeReviewerRoles(['S1'], ['S1'], catalog)).toThrow(/vessel role/);
+  });
+  it('still keeps a retained role that is missing from the list (catalog lag)', () => {
+    expect(validateOfficeReviewerRoles(['GONE', 'O1'], ['GONE'], catalog)).toEqual(['GONE', 'O1']);
+  });
+});

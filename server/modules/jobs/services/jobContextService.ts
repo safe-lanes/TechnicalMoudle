@@ -174,6 +174,7 @@ export async function getJobContext(jobId: string) {
     assignedTo: job.assignedTo,
     approver: job.approver,
     officeReviewerRoleRuids: job.officeReviewerRoleRuids ?? [],
+    officeReviewerRule: job.officeReviewerRule === 'all' ? 'all' : 'any',
     department: job.department,
     jobPriority: job.jobPriority,
     classRelated: job.classRelated,

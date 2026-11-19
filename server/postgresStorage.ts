@@ -3050,15 +3050,19 @@ export class PostgresStorage {
   /** Shared by ordinary Job writes and final CR application (using the same tx). */
   private async validateJobReviewerSelection(db: any, value: unknown, existing: unknown): Promise<string[]> {
     try {
-      // Retained selections need no catalog lookup; this also tolerates catalog lag.
-      const retained = new Set(normalizeOfficeReviewerRoles(existing));
-      const additions = Array.isArray(value) ? value.filter(id => !retained.has(id)) : [];
-      const active = additions.length ? await db.select({ ruid: admnRoleMaster.ruid })
+      // An empty selection needs no catalog lookup. 19-Nov-2026: any non-empty selection reads the
+      // role list — shore roles only, also for roles already on the Job (Jeevan C4).
+      const active = Array.isArray(value) && value.length ? await db.select({
+        ruid: admnRoleMaster.ruid, isActive: admnRoleMaster.isActive, isDeleted: admnRoleMaster.isDeleted,
+        roletype: admnRoleMaster.roletype, assignedRole: admnRoleMaster.assignedRole,
+      })
         .from(admnRoleMaster).where(and(
           eq(admnRoleMaster.isActive, true),
           or(eq(admnRoleMaster.isDeleted, false), isNull(admnRoleMaster.isDeleted)),
         )) : [];
-      return validateOfficeReviewerRoles(value, existing, active.map((role: { ruid: string }) => role.ruid));
+      // The query returns active roles only.
+      return validateOfficeReviewerRoles(value, existing,
+        active.map((role: { ruid: string; roletype?: string | null; assignedRole?: string | null }) => ({ ...role, isActive: true, isDeleted: false })));
     } catch (error) {
       throw new ValidationError(error instanceof Error ? error.message : 'Invalid Office Reviewer selection');
     }

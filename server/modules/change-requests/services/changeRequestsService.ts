@@ -1,5 +1,5 @@
 import * as crRepo from '../repositories/changeRequestsRepository';
-import { validateReviewerSelection } from '../../jobs/services/officeReviewerValidation';
+import { validateReviewerRule, validateReviewerSelection } from '../../jobs/services/officeReviewerValidation';
 import { officeReviewerRoleRuidsSchema } from '@shared/officeReviewer';
 import { insertChangeRequestSchema, insertChangeRequestCommentSchema, insertChangeRequestAttachmentSchema } from '@shared/schema';
 import { getFieldDefinitions, getEditableFields, type TargetType } from '@shared/changeRequestFields';
@@ -168,6 +168,7 @@ export async function createChangeRequest(body: any) {
         officeReviewerRoleRuidsSchema.parse(change.oldValue);
         change.newValue = await validateReviewerSelection(change.newValue, job?.officeReviewerRoleRuids);
       }
+      if (change.field === 'officeReviewerRule') change.newValue = validateReviewerRule(change.newValue);
     }
   }
   const validatedData = insertChangeRequestSchema.parse(body);
@@ -454,6 +455,8 @@ export async function approveChangeRequest(id: number, body: {
           throw new ValidationError('Office Reviewer override must target a proposed Job field');
         }
         override.approverNewValue = await validateReviewerSelection(override.approverNewValue, job.officeReviewerRoleRuids);
+      } else if (override.field === 'officeReviewerRule') {
+        override.approverNewValue = validateReviewerRule(override.approverNewValue);
       } else if (typeof override.approverNewValue !== 'string') {
         throw new ValidationError('Scalar field overrides must be strings');
       }

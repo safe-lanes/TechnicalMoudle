@@ -39,7 +39,8 @@ import { useUIRole } from "@/contexts/UIRoleContext";
 import { useVessels } from "@/hooks/useVessels";
 import JobSafetyRequirementsEditor from "@/components/pms/JobSafetyRequirementsEditor";
 import { buildJobSafetyUpdate, type JobSafetyDraft } from "@/lib/jobSafetyRequirements";
-import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
+import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
+import { officeReviewerRuleLabel, vesselRolesInSelection } from "@shared/officeReviewer";
 
 const ReadOnlyField: React.FC<{ label: string; value: string | undefined; labelMarker?: string; valueMarker?: string; type?: "text" | "select" | "textarea"; displayValue?: string }> = ({ label, value, labelMarker, valueMarker, type = "text", displayValue }) => (
   <div className="space-y-2">
@@ -239,6 +240,7 @@ const JobsFormPage: React.FC = () => {
     assignedTo: "",
     approver: "",
     officeReviewerRoleRuids: [] as string[],
+    officeReviewerRule: "any",
     jobPriority: "Medium",
     classRelated: "No",
     department: "",
@@ -301,7 +303,8 @@ const JobsFormPage: React.FC = () => {
           taskType: context.templateData.maintenanceType || context.templateData.taskType || 'Inspection',
           nextDueReading: context.templateData.nextDueRH || '',
           briefWorkDescription: context.templateData.briefWorkDescription || context.templateData.jobDescription || '',
-          officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(context.templateData.officeReviewerRoleRuids)
+          officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(context.templateData.officeReviewerRoleRuids),
+          officeReviewerRule: context.templateData.officeReviewerRule === 'all' ? 'all' : 'any'
         };
         
         setTemplateData(prev => ({
@@ -321,13 +324,28 @@ const JobsFormPage: React.FC = () => {
     }));
   };
 
+  // The Approval rule only has a meaning with 2+ roles; with fewer it goes back to "Any one".
   const handleOfficeReviewerChange = (ruids: string[]) => {
-    setTemplateData(prev => ({ ...prev, officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(ruids) }));
+    const next = normalizeOfficeReviewerRoleRuids(ruids);
+    setTemplateData(prev => ({ ...prev, officeReviewerRoleRuids: next, officeReviewerRule: next.length >= 2 ? prev.officeReviewerRule : 'any' }));
+  };
+
+  // 19-Nov-2026 (Jeevan C4): a Job holding a vessel role as Office Reviewer cannot be saved.
+  const officeReviewerRolesQuery = useOfficeReviewerRoles();
+  const vesselRoleBlocksSave = (): boolean => {
+    const vessel = vesselRolesInSelection(templateData.officeReviewerRoleRuids, officeReviewerRolesQuery.data ?? []);
+    if (!vessel.length) return false;
+    toast({
+      title: "Office Reviewer",
+      description: `Office Reviewer accepts shore (office) roles only. Replace ${vessel.map(r => r.assignedRole).join(', ')} with a shore role before saving.`,
+      variant: "destructive",
+    });
+    return true;
   };
 
   const getChangedFields = (): string[] => {
     const changedFields: string[] = [];
-    const fieldsToCheck = ['woTitle', 'woTemplateCode', 'assignedTo', 'approver', 'jobPriority', 'classRelated', 'briefWorkDescription', 'frequencyValue', 'frequencyUnit', 'intervalRunningHour', 'maintenanceBasis', 'taskType', 'isActive', 'department', 'criticality'];
+    const fieldsToCheck = ['woTitle', 'woTemplateCode', 'assignedTo', 'approver', 'officeReviewerRule', 'jobPriority', 'classRelated', 'briefWorkDescription', 'frequencyValue', 'frequencyUnit', 'intervalRunningHour', 'maintenanceBasis', 'taskType', 'isActive', 'department', 'criticality'];
     
     for (const field of fieldsToCheck) {
       if (templateData[field as keyof typeof templateData] !== originalData[field]) {
@@ -341,6 +359,7 @@ const JobsFormPage: React.FC = () => {
   };
 
   const handleSaveForApproval = async () => {
+    if (vesselRoleBlocksSave()) return;
     if (templateData.maintenanceBasis === 'Running Hours') {
       const intervalRH = Number(templateData.intervalRunningHour);
       if (!Number.isInteger(intervalRH) || intervalRH <= 0) {
@@ -430,6 +449,7 @@ const JobsFormPage: React.FC = () => {
 
   const handleSaveChanges = async () => {
     if (!jobId) return;
+    if (vesselRoleBlocksSave()) return;
 
     // Loading guard: block save while job context is still loading (prevents false D3 rejections)
     if (templateData.maintenanceBasis === 'Dual Frequency' && isLoading) {
@@ -486,6 +506,9 @@ const JobsFormPage: React.FC = () => {
       }
       if (!sameOfficeReviewerRoles(templateData.officeReviewerRoleRuids, originalData.officeReviewerRoleRuids)) {
         updatePayload.officeReviewerRoleRuids = normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids);
+      }
+      if (templateData.officeReviewerRule !== originalData.officeReviewerRule) {
+        updatePayload.officeReviewerRule = templateData.officeReviewerRule;
       }
       if (templateData.jobPriority !== originalData.jobPriority) {
         updatePayload.jobPriority = templateData.jobPriority;
@@ -1344,6 +1367,25 @@ const JobsFormPage: React.FC = () => {
                     valueMarker="JF.A1.L2R.2"
                     testId="jobs-office-reviewer-select"
                   />
+                  {normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length >= 2 && (
+                    <EditableField
+                      label="Approval rule"
+                      field="officeReviewerRule"
+                      value={templateData.officeReviewerRule}
+                      originalValue={originalData.officeReviewerRule}
+                      onChange={handleFieldChange}
+                      isModifyMode={isModifyMode}
+                      isEditMode={isEditMode}
+                      type="select"
+                      options={[
+                        { value: 'any', label: 'Any one — one of the roles approves' },
+                        { value: 'all', label: 'All — every role approves' },
+                      ]}
+                      displayValue={officeReviewerRuleLabel(templateData.officeReviewerRule)}
+                      labelMarker="JF.A1.L2R.3"
+                      valueMarker="JF.A1.L2R.4"
+                    />
+                  )}
                   {legacyOfficeReview && normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length === 0 && (
                     <p className="col-span-full -mt-2 text-xs text-amber-700" data-testid="jobs-office-review-legacy-note">
                       Office review is ON for this Job (from the old "Reviewer Rank" setting). Selecting Office Reviewer roles replaces it.

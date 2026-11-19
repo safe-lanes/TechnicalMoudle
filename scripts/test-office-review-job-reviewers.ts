@@ -281,6 +281,33 @@ async function cleanup() {
   check('one click completes it, not through the workflow', v11.status === 200 && v11.json?.viaWorkflow === false && (await woStatus(wo11)) === 'Completed');
   check('no approval request was created', (await sql(`SELECT count(*) c FROM apprv_requests WHERE subject_ref=$1`, [wo11]))[0].c === '0');
 
+  hr('9. Job form saves: Approval rule + shore roles only (PATCH /jobs/:id)');
+  const shipRole = (await sql(`SELECT ruid, assigned_role FROM admn_role_master WHERE is_active=true AND coalesce(is_deleted,false)=false AND roletype='Ship' ORDER BY assigned_role LIMIT 1`))[0];
+  const jobRow = async () => (await sql(`SELECT office_reviewer_role_ruids roles, office_reviewer_rule rule FROM jobs WHERE juuid=$1`, [job.juuid]))[0];
+  const patchJob = (body: any) => call('PATCH', `/jobs/${job.juuid}`, body, ADMIN);
+  await setJob([], 'any');
+  const j1 = await patchJob({ officeReviewerRoleRuids: [R1.ruid, R2.ruid], officeReviewerRule: 'all' });
+  check('two shore roles + rule All saved', j1.status === 200 && (await jobRow()).rule === 'all' && (await jobRow()).roles.length === 2);
+  const j2 = await patchJob({ officeReviewerRule: 'any' });
+  check('rule alone can be changed back to Any one', j2.status === 200 && (await jobRow()).rule === 'any');
+  const j3 = await patchJob({ officeReviewerRule: 'both' });
+  check('unknown rule refused (400), rule unchanged', j3.status === 400 && (await jobRow()).rule === 'any');
+  check('found a vessel role to test with', !!shipRole);
+  if (shipRole) {
+    const j4 = await patchJob({ officeReviewerRoleRuids: [R1.ruid, shipRole.ruid] });
+    check('adding a vessel role refused (400) with the shore-roles message', j4.status === 400 && /shore \(office\) roles only/.test(j4.text));
+    check('Job roles unchanged after the refusal', JSON.stringify((await jobRow()).roles.slice().sort()) === JSON.stringify([R1.ruid, R2.ruid].sort()));
+    // C4: a Job that already holds a vessel role (old data) cannot be saved with it
+    await setJob([R1.ruid, shipRole.ruid], 'any');
+    const j5 = await patchJob({ officeReviewerRoleRuids: [R1.ruid, shipRole.ruid] });
+    check('C4: re-saving a vessel role that is already on the Job refused (400)', j5.status === 400 && /shore \(office\) roles only/.test(j5.text));
+    const j6 = await patchJob({ officeReviewerRoleRuids: [R1.ruid, R2.ruid] });
+    check('C4: replacing it with a shore role saves', j6.status === 200 && !(await jobRow()).roles.includes(shipRole.ruid));
+    await setJob([R1.ruid, shipRole.ruid], 'any');
+    const j7 = await patchJob({ jobPriority: 'High' });
+    console.log(`   (info) a save that does not touch Office Reviewer on a Job holding a vessel role → ${j7.status}`);
+  }
+
   hr('7. admin panel lookup for the special approver');
   const look = await call('GET', `/approvals/role-approvers?roleId=${encodeURIComponent(SPECIAL)}`, undefined, ADMIN);
   check('panel says it is set on each Job', look.status === 200 && /Set on each Job/.test(JSON.stringify(look.json)));

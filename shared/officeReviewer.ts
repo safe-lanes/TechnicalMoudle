@@ -10,6 +10,21 @@ export const OFFICE_REVIEWER_RULES = ["any", "all"] as const;
 export type OfficeReviewerRule = (typeof OFFICE_REVIEWER_RULES)[number];
 export const officeReviewerRuleSchema = z.enum(OFFICE_REVIEWER_RULES);
 
+/** Labels shown on every screen (Job form, Modify PMS, WO). */
+export const OFFICE_REVIEWER_RULE_LABELS: Record<OfficeReviewerRule, string> = { any: "Any one", all: "All" };
+export function officeReviewerRuleLabel(value: unknown): string {
+  return OFFICE_REVIEWER_RULE_LABELS[normalizeOfficeReviewerRule(value)];
+}
+
+/** 19-Nov-2026 (spec A2 / S2): Office Reviewer accepts shore (office) roles only. */
+export const VESSEL_ROLE_TYPE = "Ship";
+export type OfficeReviewerCatalogRole = { ruid: string; isActive?: boolean | null; isDeleted?: boolean | null; roletype?: string | null; assignedRole?: string | null };
+/** The selected role IDs that are vessel roles in the given role list. */
+export function vesselRolesInSelection(value: unknown, roles: Iterable<OfficeReviewerCatalogRole>): OfficeReviewerCatalogRole[] {
+  const selected = new Set(normalizeOfficeReviewerRoles(value));
+  return Array.from(roles).filter((role) => selected.has(role.ruid) && role.roletype === VESSEL_ROLE_TYPE);
+}
+
 /** Anything that is not exactly 'all' reads as 'any' (the default), so old rows keep today's behaviour. */
 export function normalizeOfficeReviewerRule(value: unknown): OfficeReviewerRule {
   return value === "all" ? "all" : "any";
@@ -83,11 +98,15 @@ export function jobRequiresOfficeReview(
   return typeof job.level2ReviewerRankId === "string" && job.level2ReviewerRankId.trim() !== "";
 }
 
-/** Newly added IDs must be active; unchanged IDs survive catalog lag/deactivation. */
+/**
+ * Newly added IDs must be active; unchanged IDs survive catalog lag/deactivation.
+ * 19-Nov-2026: a vessel role is refused whether it is new or was already on the Job (Jeevan C4:
+ * the Job cannot be saved until the vessel role is replaced by a shore role).
+ */
 export function validateOfficeReviewerRoles(
   value: unknown,
   existing: unknown,
-  activeRoles: Iterable<string | { ruid: string; isActive: boolean | null; isDeleted?: boolean | null }>,
+  activeRoles: Iterable<string | { ruid: string; isActive: boolean | null; isDeleted?: boolean | null; roletype?: string | null; assignedRole?: string | null }>,
 ): string[] {
   const ids = officeReviewerRoleRuidsSchema.parse(value);
   const retained = new Set(normalizeOfficeReviewerRoles(existing));
@@ -95,6 +114,13 @@ export function validateOfficeReviewerRoles(
   for (const role of Array.from(activeRoles)) {
     if (typeof role === 'string') active.add(role);
     else if (role.isActive && !role.isDeleted) active.add(role.ruid);
+  }
+  const catalog: OfficeReviewerCatalogRole[] = [];
+  for (const role of Array.from(activeRoles)) if (typeof role !== 'string') catalog.push(role);
+  const vessel = vesselRolesInSelection(ids, catalog);
+  if (vessel.length) {
+    const names = vessel.map((r) => `"${r.assignedRole || r.ruid}"`).join(', ');
+    throw new Error(`Office Reviewer accepts shore (office) roles only. ${names} ${vessel.length === 1 ? 'is a vessel role' : 'are vessel roles'}: replace ${vessel.length === 1 ? 'it' : 'them'} with a shore role.`);
   }
   for (const id of ids) {
     if (!retained.has(id) && !active.has(id)) {
