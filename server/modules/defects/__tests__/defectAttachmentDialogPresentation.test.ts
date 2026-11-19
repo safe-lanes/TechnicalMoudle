@@ -19,9 +19,9 @@ const external = {
   fileKey: 'vessel/defect/part-c1/file.pdf', backend: 'local' as const,
   sha256: 'fixture-hash', uploadedByUuid: 'test-user',
 };
-function renderDialog(overrides: Record<string, any> = {}, state: { busy: boolean; error: string; success?: string } = { busy: false, error: '' }) {
+function renderDialog(overrides: Record<string, any> = {}, state: { busy: boolean; error: string } = { busy: false, error: '' }) {
   let stateIndex = 0;
-  const states = [state.busy, state.error, state.success ?? ''];
+  const states = [state.busy, state.error];
   const setters = states.map(() => vi.fn());
   const dismissToast = vi.fn();
   const toast = vi.fn(() => ({ dismiss: dismissToast }));
@@ -72,9 +72,10 @@ describe('scan success confirmation', () => {
     elements(tree).find(el => el.type === 'input').props.onChange({ target: {
       files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
     } });
-    await vi.waitFor(() => expect(setters[2]).toHaveBeenCalledWith('Scan successful: proof.pdf'));
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
     expect(toast.mock.calls[0][0]).toMatchObject({ title: 'Virus scanning…', description: 'proof.pdf', duration: Infinity });
-    expect(toast.mock.calls[1][0]).toMatchObject({ title: 'Scan successful', description: 'proof.pdf', duration: 5000 });
+    expect(toast.mock.calls[1][0]).toMatchObject({ title: 'Scan successful', description: 'proof.pdf',
+      className: 'border-green-600 bg-green-600 text-white', duration: 5000 });
     expect(dismissToast).toHaveBeenCalledOnce();
   });
   it.each(['skipped', null])('does not claim a scan when header is %s', async status => {
@@ -87,7 +88,6 @@ describe('scan success confirmation', () => {
       files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
     } });
     await vi.waitFor(() => expect(props.onAttachmentsChange).toHaveBeenCalledOnce());
-    expect(setters[2].mock.calls).toEqual([['']]);
     expect(toast.mock.calls.map(([call]) => call.title)).not.toContain('Scan successful');
   });
   it('does not confirm rejected uploads even if a response has a clean header', async () => {
@@ -100,7 +100,6 @@ describe('scan success confirmation', () => {
       files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
     } });
     await vi.waitFor(() => expect(setters[1]).toHaveBeenCalledWith(expect.stringContaining('temporarily unavailable')));
-    expect(setters[2].mock.calls).toEqual([['']]);
     expect(props.onAttachmentsChange).not.toHaveBeenCalled();
     expect(toast.mock.calls.map(([call]) => call.title)).toEqual(['Virus scanning…', 'Upload failed']);
     expect(dismissToast).toHaveBeenCalledOnce();
@@ -133,11 +132,10 @@ describe('scan success confirmation', () => {
     await vi.waitFor(() => expect(props.onAttachmentsChange).toHaveBeenCalledOnce());
     expect(toast.mock.calls.map(([call]) => call.title)).toEqual(['Uploading…', 'Upload successful']);
   });
-  it('renders an accessible green confirmation after the upload', () => {
-    const { html } = renderDialog({}, { busy: false, error: '', success: 'Scan successful: proof.pdf' });
-    expect(html).toContain('Scan successful: proof.pdf');
-    expect(html).toContain('role="status"');
-    expect(html).toContain('text-green-700');
+  it('does not render a duplicate inline scan confirmation', () => {
+    const { html } = renderDialog({ attachments: [external] });
+    expect(html).not.toContain('Scan successful');
+    expect(html).not.toContain('text-green-700');
   });
 });
 

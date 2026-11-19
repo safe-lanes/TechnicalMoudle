@@ -37,7 +37,6 @@ type Props = {
 export function DefectAttachmentDialog(props: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
   const { toast } = useToast();
   const { isShip } = useSyncInstanceInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -45,8 +44,7 @@ export function DefectAttachmentDialog(props: Props) {
   filesRef.current = props.attachments;
   async function upload(files: FileList | null) {
     if (!files || props.readOnly) return;
-    setError(''); setSuccess(''); setBusy(true);
-    const scannedFiles: string[] = [];
+    setError(''); setBusy(true);
     try {
       for (const file of Array.from(files)) {
         if (file.size > DEFECT_FILE_BYTES) throw new Error('The maximum file size is 5 MB.');
@@ -68,10 +66,8 @@ export function DefectAttachmentDialog(props: Props) {
           filesRef.current = [...filesRef.current, attachment];
           props.onAttachmentsChange(filesRef.current);
           if (response.headers?.get('X-File-Scan') === 'clean') {
-            scannedFiles.push(file.name);
-            setSuccess(`Scan successful: ${scannedFiles.join(', ')}`);
             toast({ title: 'Scan successful', description: file.name,
-              className: 'border-green-600 bg-green-50 text-green-900', duration: 5000 });
+              className: 'border-green-600 bg-green-600 text-white', duration: 5000 });
           } else {
             toast({ title: 'Upload successful', description: file.name, duration: 5000 });
           }
@@ -123,7 +119,7 @@ export function DefectAttachmentDialog(props: Props) {
       return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     };
     return <Dialog open={props.open} onOpenChange={open => {
-      if (!busy) { setSuccess(''); props.onOpenChange(open); }
+      if (!busy) { props.onOpenChange(open); }
     }}>
       <DialogContent className="w-[calc(100%-2rem)] max-w-[500px] max-h-[calc(100dvh-2rem)] min-w-0 overflow-x-hidden overflow-y-auto">
         <DialogHeader>
@@ -162,7 +158,6 @@ export function DefectAttachmentDialog(props: Props) {
           </>}
 
           {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-          {success && <p role="status" aria-live="polite" className="break-words text-sm text-green-700">{success}</p>}
 
           {props.attachments.length > 0 ? (
             <div className="h-[200px] w-full min-w-0 max-w-full overflow-x-hidden overflow-y-auto rounded-md border p-2">
