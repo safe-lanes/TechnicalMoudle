@@ -152,6 +152,47 @@ export interface OfficeReviewView {
   cannotActReason: string | null;
 }
 
+type HistoryEvent = { type: string; label: string; byName: string | null; at: string | null; remarks: string | null };
+
+/**
+ * Pure: the result of the LAST office review of a work order, read from the last attempt of its
+ * approval history (the events after "Approved — sent for office review"). null = that attempt
+ * has no office review, or the review has not finished.
+ * Used where there is no approval request to read: on the vessel (requests stay in the office) and
+ * for a one-click review.
+ */
+export function finishedOfficeReviewFromHistory(
+  lastAttempt: HistoryEvent[], woStatus: string | null | undefined, roleNames: string[],
+): { reviewStatus: 'approved' | 'returned'; roles: Array<{ state: OfficeReviewRoleState; byName: string | null; at: string | null; remarks: string | null }> } | null {
+  let start = -1;
+  lastAttempt.forEach((e, i) => { if (e.type === 'forwarded') start = i; });
+  if (start < 0) return null;
+  const after = lastAttempt.slice(start + 1);
+  const rejected = after.some((e) => e.type === 'rejected');
+  const reviewStatus = woStatus === 'Completed' ? 'approved' : rejected ? 'returned' : null;
+  if (!reviewStatus) return null;
+  const roles = roleNames.map((name) => {
+    const e = [...after].reverse().find((x) => (x.type === 'approved' || x.type === 'rejected') && x.label.endsWith(`Office review — ${name}`));
+    return e
+      ? { state: (e.type === 'approved' ? 'approved' : 'rejected') as OfficeReviewRoleState, byName: e.byName, at: e.at, remarks: e.remarks }
+      : { state: 'not-required' as OfficeReviewRoleState, byName: null, at: null, remarks: null };
+  });
+  return { reviewStatus, roles };
+}
+
+async function applyFinishedReviewFromHistory(view: OfficeReviewView, wo: { wouuid: string; status?: string | null }): Promise<void> {
+  try {
+    const { approvalProcess } = await import('../../approvals/approvalHistoryService');
+    const attempts = (await approvalProcess('wo-completion', wo.wouuid)).attempts;
+    const done = finishedOfficeReviewFromHistory(attempts[attempts.length - 1]?.events ?? [], wo.status, view.roles.map((r) => r.roleName));
+    if (!done) return;
+    view.reviewStatus = done.reviewStatus;
+    view.roles = view.roles.map((role, i) => ({ ...role, ...done.roles[i] }));
+  } catch (e) {
+    console.error(`[office-review] could not read the finished review of WO ${wo.wouuid} from the approval history (non-fatal):`, e);
+  }
+}
+
 export async function getOfficeReviewView(workOrderId: string, actorUuid: string | null): Promise<OfficeReviewView> {
   const wo = await repo.findById(workOrderId);
   if (!wo) throw new ValidationError('Work order not found');
@@ -176,6 +217,8 @@ export async function getOfficeReviewView(workOrderId: string, actorUuid: string
 
   if (onShip) {
     view.cannotActReason = 'Office review is done in the office. The result reaches this vessel by sync.';
+    // The vessel has no approval request: the result is read from the work order's approval history.
+    if (config && !isPending) await applyFinishedReviewFromHistory(view, wo);
     return view;
   }
 
@@ -204,6 +247,8 @@ export async function getOfficeReviewView(workOrderId: string, actorUuid: string
     }
   }
 
+  // A review finished without an approval request (one-click review): shown from the approval history.
+  if (!shown && config && !isPending) await applyFinishedReviewFromHistory(view, wo);
   if (!isPending) return view;
 
   if (pending) {
