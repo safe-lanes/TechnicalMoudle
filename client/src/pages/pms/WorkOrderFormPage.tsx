@@ -4807,6 +4807,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                     labelMarker="WOF.A1.L2R"
                     testId="work-order-office-reviewer-select"
                 />
+                {showsWoOwnReviewers && !woOwnReviewConfig && !isContextLoading && (
+                  <p className="text-xs text-gray-500" data-testid="work-order-office-reviewer-none">
+                    No Office Reviewer roles on this work order.
+                  </p>
+                )}
                 {showsWoOwnReviewers && woOwnReviewConfig && woOwnReviewConfig.roles.length > 1 && (
                   <p className="text-xs text-gray-500" data-testid="work-order-office-reviewer-rule">
                     Approval rule: {officeReviewerRuleLabel(woOwnReviewConfig.rule)}

@@ -49,6 +49,8 @@ let jobBackup: { juuid: string; roles: any; rule: string } | null = null;
 async function cleanup() {
   const u = created.woUuids;
   if (u.length) {
+    await sql(`DELETE FROM audit_log WHERE entity_type='approval_request' AND entity_id IN (SELECT requuid FROM apprv_requests WHERE subject_ref = ANY($1))`, [u]).catch(() => {});
+    await sql(`DELETE FROM approval_notifications WHERE subject_ref = ANY($1)`, [u]).catch(() => {});
     await sql(`DELETE FROM apprv_request_slots WHERE requuid IN (SELECT requuid FROM apprv_requests WHERE subject_ref = ANY($1))`, [u]);
     await sql(`DELETE FROM apprv_requests WHERE subject_ref = ANY($1)`, [u]);
     await sql(`DELETE FROM sync_field_log WHERE row_uuid = ANY($1)`, [u]);
@@ -56,7 +58,7 @@ async function cleanup() {
       const has = await sql(`SELECT column_name FROM information_schema.columns WHERE table_name=$1 AND column_name IN ('work_order_id','wo_uuid','wouuid')`, [t]);
       for (const c of has) await sql(`DELETE FROM ${t} WHERE ${c.column_name} = ANY($1)`, [u]).catch(() => {});
     }
-    await sql(`DELETE FROM audit_logs WHERE entity_id = ANY($1)`, [u]).catch(() => {});
+    await sql(`DELETE FROM audit_log WHERE entity_id = ANY($1)`, [u]).catch(() => {});
     await sql(`DELETE FROM approval_history WHERE subject_ref = ANY($1)`, [u]).catch(() => {});
     await sql(`DELETE FROM work_orders WHERE wouuid = ANY($1)`, [u]);
   }
@@ -372,6 +374,46 @@ async function cleanup() {
   check('after the review completes it leaves the list', !rowFor(await runningFor(USER_B), wo16));
   const wo17 = await newWo(false);
   check('a one-click WO (no own roles) is never in the list', !rowFor(await runningFor(USER_B), wo17));
+
+  hr('12. reminders: after 24 h, every 24 h, at most 3, only to the roles still waiting');
+  // Needs the server started with the hourly approval check sped up:
+  //   APPROVAL_EMAIL_RETRY_BOOT_DELAY_MS=15000 APPROVAL_EMAIL_RETRY_INTERVAL_MS=15000
+  // and this script told so: AE_TEST_REMINDER_TICK_MS=15000. Skipped otherwise.
+  const tickMs = parseInt(process.env.AE_TEST_REMINDER_TICK_MS || '', 10);
+  if (!tickMs) {
+    console.log('   (skipped: AE_TEST_REMINDER_TICK_MS not set)');
+  } else {
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    await setJob([R1.ruid, R2.ruid], 'all');
+    const wo18 = await newWo();
+    await review(wo18, USER_A, 'approve', `${TAG} reminder role 1`); // role 1 approved, role 2 still waiting
+    const req18 = (await sql(`SELECT requuid FROM apprv_requests WHERE subject_ref=$1 AND status='pending'`, [wo18]))[0].requuid;
+    const reminders = async () => sql(`SELECT user_uuid, title, message, email_status FROM approval_notifications WHERE requuid=$1 AND kind='approval-reminder' ORDER BY created_at, id`, [req18]);
+    const waitFor = async (n: number) => { for (let i = 0; i < 8 && (await reminders()).length < n; i++) await sleep(tickMs / 2); return reminders(); };
+    await sleep(tickMs * 2 + 2000);
+    check('no reminder while the review is younger than 24 h', (await reminders()).length === 0);
+    await sql(`UPDATE apprv_requests SET submitted_at = submitted_at - interval '25 hours' WHERE requuid=$1`, [req18]);
+    const r1 = await waitFor(1);
+    check('after 24 h: reminder 1 of 3, only to the user of the waiting role', r1.length === 1 && r1[0].user_uuid === USER_B.id && /^Reminder 1 of 3: Work Order Office Review/.test(r1[0].title));
+    check('the reminder names the role still waiting and the hours waited', r1.length === 1 && r1[0].message.includes(R2.assigned_role) && /waiting for 25 hours/.test(r1[0].message));
+    check('the user who already approved got no reminder', !r1.some((r: any) => r.user_uuid === USER_A.id));
+    check('the reminder is logged in the audit log', (await sql(`SELECT count(*) c FROM audit_log WHERE entity_id=$1 AND action_type='approval_reminder_sent'`, [req18]))[0].c === '1');
+    await sleep(tickMs * 2 + 2000);
+    check('no second reminder within 24 h of the first', (await reminders()).length === 1);
+    await sql(`UPDATE approval_notifications SET created_at = created_at - interval '25 hours' WHERE requuid=$1 AND kind='approval-reminder'`, [req18]);
+    const r2 = await waitFor(2);
+    check('24 h later: reminder 2 of 3', r2.length === 2 && /^Reminder 2 of 3/.test(r2[1].title));
+    await sql(`UPDATE approval_notifications SET created_at = created_at - interval '25 hours' WHERE requuid=$1 AND kind='approval-reminder'`, [req18]);
+    const r3 = await waitFor(3);
+    check('24 h later: reminder 3 of 3', r3.length === 3 && /^Reminder 3 of 3/.test(r3[2].title));
+    await sql(`UPDATE approval_notifications SET created_at = created_at - interval '25 hours' WHERE requuid=$1 AND kind='approval-reminder'`, [req18]);
+    await sleep(tickMs * 2 + 2000);
+    check('after the third: no more reminders', (await reminders()).length === 3);
+    check('the review is still waiting, nothing else changed', (await woStatus(wo18)) === 'Pending Office Review');
+    const start18 = await sql(`SELECT user_uuid FROM approval_notifications WHERE requuid=$1 AND kind='pending-approval'`, [req18]);
+    check('when the review started, the users of both reviewer roles were notified', [USER_A.id, USER_A2.id, USER_B.id].every((id) => start18.some((r: any) => r.user_uuid === id)));
+    console.log(`   (info) email status of the reminders on this server: ${Array.from(new Set(r3.map((r: any) => r.email_status))).join(', ')}`);
+  }
 
   hr('7. admin panel lookup for the special approver');
   const look = await call('GET', `/approvals/role-approvers?roleId=${encodeURIComponent(SPECIAL)}`, undefined, ADMIN);
