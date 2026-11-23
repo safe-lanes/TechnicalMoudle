@@ -32,7 +32,7 @@ import { useVessel } from "@/contexts/VesselContext";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { validateSFICode, stripSFISuffix } from "@shared/utils/sfiCode";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { useMasterListOptions } from "@/hooks/useDepartments";
+import { useDepartmentOptions, useMasterListOptions } from "@/hooks/useDepartments";
 import { useAuth } from "@/contexts/AuthContext";
 import { AdminOnly } from "@/components/RoleGuard";
 import { FEATURES } from '@/config/features';
@@ -335,6 +335,7 @@ const AddEditComponentForm: React.FC<AddEditComponentFormProps> = ({
     queryKey: ['/technical/api/fleet/makers'],
   });
 
+  const { options: departmentOptions } = useDepartmentOptions();
   const { options: componentCategoryOptions, items: componentCategoryItems, error: categoryError } = useMasterListOptions('componentCategory');
 
   // Component data state - matches exact field structure from Components.tsx Section A
@@ -587,7 +588,7 @@ const AddEditComponentForm: React.FC<AddEditComponentFormProps> = ({
         installationDate: existingComponent.installationDate || "",
         commissionedDate: existingComponent.commissionedDate || "",
         rating: existingComponent.rating || "",
-        eqptSystemDept: existingComponent.eqptSystemDept || existingComponent.deptCategory || "",
+        eqptSystemDept: existingComponent.eqptSystemDept || existingComponent.deptCategory || existingComponent.department || "",
         notes: existingComponent.notes || "",
         runningHours: existingComponent.runningHours?.toString() || existingComponent.currentCumulativeRH?.toString() || "",
         isActive: toBoolString(existingComponent.isActive),
@@ -1274,9 +1275,14 @@ const AddEditComponentForm: React.FC<AddEditComponentFormProps> = ({
                                 data-testid="select-eqpt-system-dept"
                               >
                                 <option value="">Select Department</option>
-                                <option value="Deck">Deck</option>
-                                <option value="Engine">Engine</option>
-                                <option value="Electrical">Electrical</option>
+                                {componentData.eqptSystemDept &&
+                                  componentData.eqptSystemDept.toUpperCase() !== 'NULL' &&
+                                  !departmentOptions.some(option => option.value === componentData.eqptSystemDept) && (
+                                    <option value={componentData.eqptSystemDept}>{componentData.eqptSystemDept}</option>
+                                  )}
+                                {departmentOptions.map(option => (
+                                  <option key={option.value} value={option.value}>{option.label}</option>
+                                ))}
                               </select>
                               {validationErrors.eqptSystemDept && <span className="text-xs text-red-500" data-testid="validation-error-eqptSystemDept">This field is required</span>}
                             </div>

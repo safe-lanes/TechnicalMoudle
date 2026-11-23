@@ -28,6 +28,7 @@ import { useChangeRequest } from "@/contexts/ChangeRequestContext";
 import { useChangeMode } from "@/contexts/ChangeModeContext";
 import { useLocation } from "wouter";
 import { useMasterListOptions } from "@/hooks/useDepartments";
+import { filterComponentTree, getEffectiveComponentDepartment } from "@/lib/componentTreeFilters";
 import { useToast } from "@/hooks/use-toast";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 import { beginUploadScanFeedback, hasCleanFileScan } from "@/lib/uploadScanFeedback";
@@ -89,6 +90,7 @@ interface ComponentViewState {
   expandedSectionIds: string[];
   searchTerm: string;
   criticalFilter: string;
+  departmentFilter?: string;
   treeScrollTop?: number;
 }
 
@@ -2597,6 +2599,7 @@ const RequisitionsSection: React.FC<{ selectedComponent: ComponentNode | null }>
 const Components: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [criticalFilter, setCriticalFilter] = useState("all");
+  const [departmentFilter, setDepartmentFilter] = useState("all");
   const [selectedComponent, setSelectedComponent] = useState<ComponentNode | null>(null);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I"]));
@@ -2626,6 +2629,7 @@ const Components: React.FC = () => {
   const { toast } = useToast();
   const { vesselId, setVesselId, pickerVessels, myVesselsEmpty } = useVessel();
   const { data: vessels = [] } = useVessels();
+  const { options: departmentMasterOptions, items: departmentMasterItems } = useMasterListOptions('department');
   const { isSailAdmin, isClientAdmin, isVessel, isHeadOfDept, isExternal } = useUIRole();
   const { isOfficeUser } = useAuth();
   const { resolvedUserName } = useResolvedUserName();
@@ -2651,6 +2655,7 @@ const Components: React.FC = () => {
       setExpandedSections(new Set(DEFAULT_COMPONENT_SECTIONS));
       setSearchTerm("");
       setCriticalFilter("all");
+      setDepartmentFilter("all");
       setEditingComponentId(null);
       setEditingComponentCode(null);
       setShowAddEditFullPage(false);
@@ -2942,52 +2947,33 @@ const Components: React.FC = () => {
     return mainCategories;
   }, [fetchedComponents]);
 
-  // Filter component tree based on search term and critical filter
-  const filteredComponentTree = React.useMemo(() => {
-    const filterTree = (nodes: ComponentNode[]): ComponentNode[] => {
-      const filtered: ComponentNode[] = [];
-      
-      for (const node of nodes) {
-        const isInactive = (node as any).isActive === false;
-        const hideInactive = (isVessel || isHeadOfDept) && !isExternal && isInactive;
-        if (hideInactive) continue;
+  const departmentFilterOptions = React.useMemo(() => {
+    const options = [...departmentMasterOptions];
+    const knownValues = new Set(options.map(option => option.value));
 
-        // First, recursively filter children
-        const filteredChildren = node.children ? filterTree(node.children) : [];
-        
-        // Check if this node matches the filters - smart search across multiple fields
-        const searchLower = searchTerm.toLowerCase();
-        const matchesSearch = !searchTerm || 
-          node.name.toLowerCase().includes(searchLower) ||
-          node.code.toLowerCase().includes(searchLower) ||
-          ((node as any).fleetEquipmentCode ?? "").toLowerCase().includes(searchLower) ||
-          ((node as any).maker ?? "").toLowerCase().includes(searchLower) ||
-          ((node as any).serialNo ?? "").toLowerCase().includes(searchLower);
-        
-        const matchesCritical = 
-          criticalFilter === 'all' ||
-          (criticalFilter === 'critical' && node.critical === true) ||
-          (criticalFilter === 'non-critical' && node.critical !== true);
-        
-        // Include node if:
-        // 1. It matches both filters, OR
-        // 2. Any of its children were included (parent visibility)
-        const nodeMatches = matchesSearch && matchesCritical;
-        const hasMatchingChildren = filteredChildren.length > 0;
-        
-        if (nodeMatches || hasMatchingChildren) {
-          filtered.push({
-            ...node,
-            children: filteredChildren
-          });
-        }
-      }
-      
-      return filtered;
-    };
-    
-    return filterTree(componentTreeData);
-  }, [componentTreeData, searchTerm, criticalFilter, isVessel, isHeadOfDept, isExternal]);
+    for (const component of fetchedComponents) {
+      const value = getEffectiveComponentDepartment(component);
+      if (!value || knownValues.has(value)) continue;
+      const masterListItem = departmentMasterItems.find(item => item.listKey === value);
+      options.push({
+        value,
+        label: masterListItem?.listValue || value,
+      });
+      knownValues.add(value);
+    }
+
+    return options;
+  }, [departmentMasterOptions, departmentMasterItems, fetchedComponents]);
+
+  // Filter the browsing tree; edit mode still starts from the complete hierarchy.
+  const filteredComponentTree = React.useMemo(() => {
+    return filterComponentTree(componentTreeData, {
+      searchTerm,
+      criticalFilter,
+      departmentFilter,
+      hideInactive: (isVessel || isHeadOfDept) && !isExternal,
+    });
+  }, [componentTreeData, searchTerm, criticalFilter, departmentFilter, isVessel, isHeadOfDept, isExternal]);
 
   const persistComponentViewState = useCallback(() => {
     if (
@@ -3007,6 +2993,7 @@ const Components: React.FC = () => {
       expandedSectionIds: Array.from(expandedSections),
       searchTerm,
       criticalFilter,
+      departmentFilter,
       treeScrollTop: componentTreeScrollRef.current?.scrollTop || 0,
     };
 
@@ -3025,6 +3012,7 @@ const Components: React.FC = () => {
     expandedSections,
     searchTerm,
     criticalFilter,
+    departmentFilter,
   ]);
 
   // Restore the last Component Register view after fresh vessel data is available.
@@ -3067,7 +3055,8 @@ const Components: React.FC = () => {
           Array.isArray(parsed.expandedNodeIds) &&
           Array.isArray(parsed.expandedSectionIds) &&
           typeof parsed.searchTerm === "string" &&
-          typeof parsed.criticalFilter === "string"
+          typeof parsed.criticalFilter === "string" &&
+          (parsed.departmentFilter === undefined || typeof parsed.departmentFilter === "string")
         ) {
           savedState = parsed as ComponentViewState;
         }
@@ -3095,6 +3084,7 @@ const Components: React.FC = () => {
 
     setSearchTerm(savedState.searchTerm);
     setCriticalFilter(savedState.criticalFilter);
+    setDepartmentFilter(savedState.departmentFilter || "all");
     setExpandedNodes(new Set(validExpandedNodeIds));
     setExpandedSections(new Set(savedState.expandedSectionIds.filter(section =>
       typeof section === "string" && /^[A-H]$/.test(section),
@@ -3140,7 +3130,7 @@ const Components: React.FC = () => {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [vesselId, searchTerm, criticalFilter, expandedNodes, selectedComponent, filteredComponentTree]);
+  }, [vesselId, searchTerm, criticalFilter, departmentFilter, expandedNodes, selectedComponent, filteredComponentTree]);
 
   // Helper function to find component by ID
   const findComponentById = (id: string): ComponentNode | null => {
@@ -3455,7 +3445,7 @@ const Components: React.FC = () => {
   };
 
   const handleEnterEditMode = () => {
-    setEditTreeData(deepCloneTree(filteredComponentTree));
+    setEditTreeData(deepCloneTree(componentTreeData));
     setIsEditMode(true);
   };
 
@@ -3673,7 +3663,7 @@ const Components: React.FC = () => {
     setIsSavingSortOrder(true);
     try {
       const updates = collectSortUpdates(editTreeData);
-      const reparents = collectReparents(editTreeData, filteredComponentTree);
+      const reparents = collectReparents(editTreeData, componentTreeData);
       await apiRequest("POST", "/technical/api/components/sort-order", { updates, reparents });
       queryClient.invalidateQueries({ queryKey: [`/technical/api/components/${vesselId}`] });
       setIsEditMode(false);
@@ -4091,12 +4081,27 @@ const Components: React.FC = () => {
               </SelectContent>
             </Select>
           </div>
+          <div className="flex items-center gap-2" data-testid="component-department-filter">
+            <span className={`text-sm font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'}`}>Department:</span>
+            <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+              <SelectTrigger className={`w-[170px] ${isChangeRequestMode ? 'border-white bg-white/10 text-white' : ''}`}>
+                <SelectValue placeholder="All Departments" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Departments</SelectItem>
+                {departmentFilterOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <Button
             variant="outline"
             className="text-gray-600"
             onClick={() => {
               setSearchTerm("");
               setCriticalFilter("all");
+              setDepartmentFilter("all");
             }}
             data-testid="button-clear-filters-components"
           >

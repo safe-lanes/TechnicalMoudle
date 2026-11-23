@@ -1586,6 +1586,11 @@ function ComponentEditorSession({
                       data-testid="select-eqpt-system-dept"
                     >
                       <option value="">Select</option>
+                      {componentData.eqptSystemDept &&
+                        componentData.eqptSystemDept.toUpperCase() !== 'NULL' &&
+                        !departmentOptions.some(option => option.value === componentData.eqptSystemDept) && (
+                          <option value={componentData.eqptSystemDept}>{componentData.eqptSystemDept}</option>
+                        )}
                       {departmentOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}

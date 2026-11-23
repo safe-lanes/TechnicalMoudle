@@ -6,8 +6,7 @@ import { eq, and, ilike } from 'drizzle-orm';
 import { getDb } from '../../../db';
 import { validateSFICode, stripSFISuffix } from '@shared/utils/sfiCode';
 import * as rotationalItemService from '../../rotational-items/services/rotationalItemService';
-
-const ALLOWED_DEPARTMENTS = ['Engine', 'Deck', 'Electrical', 'Galley', 'LSA', 'FFA'];
+import { validateDepartmentValue } from './departmentValidation';
 
 /**
  * Rotational Item rules (Task #356).
@@ -326,12 +325,7 @@ export async function create(data: any): Promise<Component> {
     throw new ValidationError(`Missing mandatory fields: ${missing.join(', ')}`);
   }
 
-  if (data.eqptSystemDept && data.eqptSystemDept.toUpperCase() === 'NULL') {
-    data.eqptSystemDept = null;
-  }
-  if (data.eqptSystemDept && !ALLOWED_DEPARTMENTS.includes(data.eqptSystemDept)) {
-    throw new ValidationError(`Invalid Equipment / System Department. Allowed values are: ${ALLOWED_DEPARTMENTS.join(', ')}.`);
-  }
+  data.eqptSystemDept = await validateDepartmentValue(data.eqptSystemDept, undefined, false);
 
   if (data.componentCategory) {
     const allowedCategories = await getActiveComponentCategories();
@@ -480,11 +474,16 @@ export async function update(id: string, data: any, userId: string): Promise<Com
     throw new ValidationError(`Cannot set mandatory fields to empty: ${invalidPatch.join(', ')}`);
   }
 
-  if (data.eqptSystemDept && typeof data.eqptSystemDept === 'string' && data.eqptSystemDept.toUpperCase() === 'NULL') {
-    data.eqptSystemDept = null;
-  }
-  if (data.eqptSystemDept !== undefined && data.eqptSystemDept !== null && data.eqptSystemDept !== '' && !ALLOWED_DEPARTMENTS.includes(data.eqptSystemDept)) {
-    throw new ValidationError(`Invalid Equipment / System Department. Allowed values are: ${ALLOWED_DEPARTMENTS.join(', ')}.`);
+  if (Object.prototype.hasOwnProperty.call(data, 'eqptSystemDept')) {
+    const currentDepartment =
+      (existingComponent as any).eqptSystemDept ||
+      (existingComponent as any).deptCategory ||
+      (existingComponent as any).department;
+    data.eqptSystemDept = await validateDepartmentValue(
+      data.eqptSystemDept,
+      currentDepartment,
+      true,
+    );
   }
 
   if (data.componentCategory !== undefined && data.componentCategory !== null && data.componentCategory !== '') {
