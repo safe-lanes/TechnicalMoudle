@@ -153,6 +153,12 @@ const JobsFormPage: React.FC = () => {
     isError: isTaskTypeListError,
     refetch: refetchTaskTypeList,
   } = useMasterList("taskType");
+  const {
+    data: jobsDepartmentMasterItems = [],
+    isLoading: isJobsDepartmentListLoading,
+    isError: isJobsDepartmentListError,
+    refetch: refetchJobsDepartmentList,
+  } = useMasterList("jobsDepartment");
   const [isWorkInstructionsOpen, setIsWorkInstructionsOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showRebaselineConfirm, setShowRebaselineConfirm] = useState(false);
@@ -278,6 +284,24 @@ const JobsFormPage: React.FC = () => {
       ? [{
           value: templateData.taskType,
           label: `${templateData.taskType} (saved value — not active)`,
+          disabled: true,
+        }]
+      : []),
+  ];
+  const activeJobsDepartmentOptions = jobsDepartmentMasterItems
+    .filter((item) => item.isActive)
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map((item) => ({ value: item.listValue, label: item.listValue }));
+  const jobsDepartmentIsLegacy = Boolean(
+    templateData.department &&
+    !activeJobsDepartmentOptions.some((option) => option.value === templateData.department)
+  );
+  const jobsDepartmentOptions = [
+    ...activeJobsDepartmentOptions,
+    ...(jobsDepartmentIsLegacy && activeJobsDepartmentOptions.length > 0
+      ? [{
+          value: templateData.department,
+          label: `${templateData.department} (saved value — not active)`,
           disabled: true,
         }]
       : []),
@@ -1504,18 +1528,79 @@ const JobsFormPage: React.FC = () => {
                       </div>
                     );
                   })()}
-                  <EditableField
-                    label="Department"
-                    field="department"
-                    value={templateData.department}
-                    originalValue={originalData.department}
-                    onChange={handleFieldChange}
-                    isModifyMode={isModifyMode}
-                    isEditMode={isEditMode}
-                    type="text"
-                    labelMarker="JF.A1.27"
-                    valueMarker="JF.A1.28"
-                  />
+                  {(isEditMode || isModifyMode) &&
+                  (isJobsDepartmentListLoading || isJobsDepartmentListError || activeJobsDepartmentOptions.length === 0) ? (
+                    <div className="space-y-2">
+                      <Label className="text-sm text-[#8798ad]" data-testid="JF.A1.27">
+                        <Marker id="JF.A1.27" />Department
+                      </Label>
+                      <Input
+                        disabled
+                        value={templateData.department}
+                        placeholder={
+                          isJobsDepartmentListLoading
+                            ? "Loading Job Departments..."
+                            : isJobsDepartmentListError
+                              ? "Job Departments unavailable"
+                              : "No active Job Departments"
+                        }
+                        className="text-sm font-medium text-gray-900 bg-gray-50 disabled:opacity-100 disabled:cursor-default"
+                        data-testid="JF.A1.28"
+                      />
+                      {isJobsDepartmentListError ? (
+                        <p className="text-xs text-red-600">
+                          Could not load Job Department master values.{" "}
+                          <button
+                            type="button"
+                            className="underline"
+                            onClick={() => void refetchJobsDepartmentList()}
+                          >
+                            Retry
+                          </button>
+                        </p>
+                      ) : isJobsDepartmentListLoading ? (
+                        <p className="text-xs text-gray-500">Loading active Job Department values…</p>
+                      ) : (
+                        <p className="text-xs text-amber-700">
+                          No active Job Department values are available. The saved value is preserved; ask an administrator to add or activate a value before choosing a Department.
+                        </p>
+                      )}
+                    </div>
+                  ) : (isEditMode || isModifyMode) ? (
+                    <div className="space-y-2">
+                      <EditableField
+                        label="Department"
+                        field="department"
+                        value={templateData.department}
+                        originalValue={originalData.department}
+                        onChange={handleFieldChange}
+                        isModifyMode={isModifyMode}
+                        isEditMode={isEditMode}
+                        type="select"
+                        options={jobsDepartmentOptions}
+                        labelMarker="JF.A1.27"
+                        valueMarker="JF.A1.28"
+                      />
+                      {jobsDepartmentIsLegacy && (
+                        <p className="text-xs text-amber-700">
+                          This saved Department is not active in Master Lists. It will remain unchanged unless you select an active value.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <EditableField
+                      label="Department"
+                      field="department"
+                      value={templateData.department}
+                      originalValue={originalData.department}
+                      onChange={handleFieldChange}
+                      isModifyMode={isModifyMode}
+                      isEditMode={isEditMode}
+                      type="text"
+                      labelMarker="JF.A1.27"
+                      valueMarker="JF.A1.28"
+                    />
+                  )}
                   <EditableField
                     label="Criticality"
                     field="criticality"
