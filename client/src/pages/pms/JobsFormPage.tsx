@@ -28,6 +28,7 @@ import { PartHeader } from "@/components/PartHeader";
 import { StatusPill } from "@/components/StatusPill";
 import { useToast } from "@/hooks/use-toast";
 import { useRanks, ensureRankInOptions, getRankLabel } from "@/hooks/useRanks";
+import { useMasterList } from "@/hooks/useDepartments";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useMutation } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -70,7 +71,7 @@ interface EditableFieldProps {
   isModifyMode: boolean;
   isEditMode?: boolean;
   type?: "text" | "select" | "textarea";
-  options?: Array<string | { value: string; label: string }>;
+  options?: Array<string | { value: string; label: string; disabled?: boolean }>;
   labelMarker?: string;
   valueMarker?: string;
   displayValue?: string;
@@ -111,7 +112,7 @@ const EditableField: React.FC<EditableFieldProps> = ({
           <SelectContent>
             {options.map(opt => {
               const o = typeof opt === 'string' ? { value: opt, label: opt } : opt;
-              return <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>;
+              return <SelectItem key={o.value} value={o.value} disabled={o.disabled}>{o.label}</SelectItem>;
             })}
           </SelectContent>
         </Select>
@@ -146,6 +147,12 @@ const JobsFormPage: React.FC = () => {
   const { data: vessels } = useVessels();
   
   const { ranks: rankOptions } = useRanks();
+  const {
+    data: taskTypeMasterItems = [],
+    isLoading: isTaskTypeListLoading,
+    isError: isTaskTypeListError,
+    refetch: refetchTaskTypeList,
+  } = useMasterList("taskType");
   const [isWorkInstructionsOpen, setIsWorkInstructionsOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showRebaselineConfirm, setShowRebaselineConfirm] = useState(false);
@@ -235,7 +242,7 @@ const JobsFormPage: React.FC = () => {
     frequencyValue: "",
     frequencyUnit: "Months",
     intervalRunningHour: "",
-    taskType: "Inspection",
+    taskType: "",
     assignedTo: "",
     approver: "",
     officeReviewerRoleRuids: [] as string[],
@@ -256,6 +263,25 @@ const JobsFormPage: React.FC = () => {
     },
     workHistory: [] as Array<{woNo: string, assignedTo: string, performedBy: string, workDate: string, runDate: string, completionDate: string, status: string, description: string, remarks: string}>
   });
+
+  const activeTaskTypeOptions = taskTypeMasterItems
+    .filter((item) => item.isActive)
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map((item) => ({ value: item.listValue, label: item.listValue }));
+  const taskTypeIsLegacy = Boolean(
+    templateData.taskType &&
+    !activeTaskTypeOptions.some((option) => option.value === templateData.taskType)
+  );
+  const taskTypeOptions = [
+    ...activeTaskTypeOptions,
+    ...(taskTypeIsLegacy && activeTaskTypeOptions.length > 0
+      ? [{
+          value: templateData.taskType,
+          label: `${templateData.taskType} (saved value — not active)`,
+          disabled: true,
+        }]
+      : []),
+  ];
 
   useEffect(() => {
     if (jobContext) {
@@ -298,7 +324,7 @@ const JobsFormPage: React.FC = () => {
           frequencyValue: String(frequencyValue),
           frequencyUnit: normalizedFrequencyUnit,
           intervalRunningHour: String(intervalRunningHour),
-          taskType: context.templateData.maintenanceType || context.templateData.taskType || 'Inspection',
+          taskType: context.templateData.maintenanceType || context.templateData.taskType || '',
           nextDueReading: context.templateData.nextDueRH || '',
           briefWorkDescription: context.templateData.briefWorkDescription || context.templateData.jobDescription || '',
           officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(context.templateData.officeReviewerRoleRuids)
@@ -1293,19 +1319,70 @@ const JobsFormPage: React.FC = () => {
                       </div>
                     );
                   })()}
-                  <EditableField 
-                    label="Task Type" 
-                    field="taskType"
-                    value={templateData.taskType} 
-                    originalValue={originalData.taskType}
-                    onChange={handleFieldChange}
-                    isModifyMode={isModifyMode}
-                    isEditMode={isEditMode}
-                    type="select"
-                    options={['Inspection', 'Overhaul', 'Service', 'Test', 'Renew/Replace', 'Measurement/Calibration', 'Megger Test', 'Cleaning', 'Lubrication', 'Survey', 'Analysis', 'Checks']}
-                    labelMarker="JF.A1.15"
-                    valueMarker="JF.A1.16"
-                  />
+                  {(isEditMode || isModifyMode) &&
+                  (isTaskTypeListLoading || isTaskTypeListError || activeTaskTypeOptions.length === 0) ? (
+                    <div className="space-y-2">
+                      <Label className="text-sm text-[#8798ad]" data-testid="JF.A1.15">
+                        <Marker id="JF.A1.15" />Task Type
+                      </Label>
+                      <Input
+                        disabled
+                        value={templateData.taskType}
+                        placeholder={
+                          isTaskTypeListLoading
+                            ? "Loading Task Types..."
+                            : isTaskTypeListError
+                              ? "Task Types unavailable"
+                              : "No active Task Types"
+                        }
+                        className="text-sm font-medium text-gray-900 bg-gray-50 disabled:opacity-100 disabled:cursor-default"
+                        data-testid="JF.A1.16"
+                      />
+                      {isTaskTypeListError ? (
+                        <p className="text-xs text-red-600">
+                          Could not load Task Type master values.{" "}
+                          <button
+                            type="button"
+                            className="underline"
+                            onClick={() => void refetchTaskTypeList()}
+                          >
+                            Retry
+                          </button>
+                        </p>
+                      ) : isTaskTypeListLoading ? (
+                        <p className="text-xs text-gray-500">Loading active Task Type values…</p>
+                      ) : templateData.taskType ? (
+                        <p className="text-xs text-amber-700">
+                          No active Task Type values are available. The saved value is preserved; ask an administrator to add or activate a value before choosing a Task Type.
+                        </p>
+                      ) : (
+                        <p className="text-xs text-amber-700">
+                          No active Task Type values are available. Ask an administrator to add or activate one before selecting a Task Type.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <EditableField
+                        label="Task Type"
+                        field="taskType"
+                        value={templateData.taskType}
+                        originalValue={originalData.taskType}
+                        onChange={handleFieldChange}
+                        isModifyMode={isModifyMode}
+                        isEditMode={isEditMode}
+                        type="select"
+                        options={taskTypeOptions}
+                        labelMarker="JF.A1.15"
+                        valueMarker="JF.A1.16"
+                      />
+                      {(isEditMode || isModifyMode) && taskTypeIsLegacy && (
+                        <p className="text-xs text-amber-700">
+                          This saved Task Type is not active in Master Lists. It will remain unchanged unless you select an active value.
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <EditableField 
                     label="Assigned To (Rank)" 
                     field="assignedTo"
