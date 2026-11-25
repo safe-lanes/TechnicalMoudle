@@ -27,7 +27,16 @@ import StampSelect from "@/components/StampSelect";
 import { useChangeRequest } from "@/contexts/ChangeRequestContext";
 import { useChangeMode } from "@/contexts/ChangeModeContext";
 import { useLocation } from "wouter";
-import { useMasterListOptions } from "@/hooks/useDepartments";
+import {
+  EMPTY_DEPARTMENT_SELECTION,
+  getDepartmentItemSelectionValue,
+  getDepartmentListMessage,
+  getDepartmentSelectionValue,
+  getDepartmentValueFromSelection,
+  includeCurrentDepartmentOption,
+  useDepartmentOptions,
+  useMasterListOptions,
+} from "@/hooks/useDepartments";
 import { filterComponentTree, getEffectiveComponentDepartment } from "@/lib/componentTreeFilters";
 import { useToast } from "@/hooks/use-toast";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
@@ -125,6 +134,11 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
   const { isChangeMode: contextChangeMode, collectDiff } = useChangeMode();
   const { isSailAdmin, isExternal } = useUIRole();
   const { vessels } = useVessel();
+  const {
+    options: departmentOptions,
+    isLoading: departmentsLoading,
+    error: departmentsError,
+  } = useDepartmentOptions(isModifyMode);
   // isModifyMode prop controls inline editing behavior
   // contextChangeMode (from useChangeMode) is the secure way to enable non-admin visibility
   // For visibility gates, use contextChangeMode; for edit behavior, use isModifyMode
@@ -197,6 +211,19 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
     noOfUnits: "",
     dimensionsSize: ""
   });
+  const departmentSelectOptions = includeCurrentDepartmentOption(
+    departmentOptions,
+    componentData.eqptSystemDept,
+  );
+  const departmentSelectionValue = getDepartmentSelectionValue(
+    componentData.eqptSystemDept,
+    departmentOptions,
+  );
+  const departmentListMessage = getDepartmentListMessage(
+    departmentOptions,
+    departmentsLoading,
+    departmentsError,
+  );
   const vesselName = vessels.find(v => v.id === componentData.vesselCode || v.code === componentData.vesselCode)?.name || "";
   
   // Track original component data for modify mode
@@ -332,6 +359,13 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
     // Notify parent component of changes
     if (onDataChange) {
       onDataChange({ ...componentData, [fieldName]: value });
+    }
+  };
+
+  const handleDepartmentSelection = (selection: string) => {
+    const value = getDepartmentValueFromSelection(selection, departmentOptions);
+    if (value !== undefined) {
+      handleFieldChange('eqptSystemDept', value);
     }
   };
 
@@ -643,19 +677,40 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
         <div>
           <label className={`text-xs font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'} block mb-1`} data-testid="B7.A.37"><Marker id="B7.A.37" /> Equipment / System Department</label>
           {isChangeMode ? (
-            <input
-              type="text"
-              value={componentData.eqptSystemDept}
-              onChange={(e) => handleFieldChange('eqptSystemDept', e.target.value)}
-              className={`text-sm w-full px-2 py-1 border rounded ${
+            <Select
+              value={departmentSelectionValue}
+              onValueChange={handleDepartmentSelection}
+            >
+              <SelectTrigger
+                className={`h-9 w-full ${
                 changedFields.has('eqptSystemDept') ? 'text-red-600 border-red-300' : 'text-[#52BAF3] border-[#52BAF3]'
-              }`}
-              data-testid="B7.A.38"
-            />
+                }`}
+                data-testid="B7.A.38"
+              >
+                <SelectValue placeholder="Select department" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={EMPTY_DEPARTMENT_SELECTION}>No department</SelectItem>
+                {departmentSelectOptions.map(option => (
+                  <SelectItem
+                    key={`${option.currentOnly ? 'current' : 'active'}-${option.value}`}
+                    value={getDepartmentItemSelectionValue(option)}
+                    disabled={option.currentOnly}
+                  >
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : (
             <div className="text-sm text-gray-900" data-testid="B7.A.38">
               <Marker id="B7.A.38" /> {componentData.eqptSystemDept}
             </div>
+          )}
+          {isChangeMode && departmentListMessage && (
+            <p className="mt-1 text-xs text-muted-foreground" role="status">
+              {departmentListMessage}
+            </p>
           )}
         </div>
         <div>

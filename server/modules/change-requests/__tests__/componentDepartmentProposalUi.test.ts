@@ -91,4 +91,24 @@ describe('Component Change Request department dropdown', () => {
     expect(departmentSelect).not.toContain('departmentOptions.length');
     expect(source).toContain('onClick={handleReviewChanges}');
   });
+
+  it('uses the same Master List dropdown in Components inline modify mode', () => {
+    const source = readFileSync('client/src/pages/pms/Components.tsx', 'utf8');
+    const componentSection = source.match(
+      /const ComponentInformationSection:[\s\S]*?const FleetComponentInformationSection:/,
+    )?.[0];
+    const departmentField = componentSection?.match(
+      /Equipment \/ System Department[\s\S]*?<\/div>\n        <div>\n          <label[^>]*>[\s\S]*?Class Item/,
+    )?.[0];
+
+    expect(componentSection).toContain('useDepartmentOptions(isModifyMode)');
+    expect(departmentField).toContain('value={departmentSelectionValue}');
+    expect(departmentField).toContain('onValueChange={handleDepartmentSelection}');
+    expect(departmentField).toContain('<SelectItem value={EMPTY_DEPARTMENT_SELECTION}>No department</SelectItem>');
+    expect(departmentField).toContain('disabled={option.currentOnly}');
+    expect(departmentField).toContain('{option.label}');
+    expect(departmentField).toContain('departmentListMessage &&');
+    expect(departmentField).not.toContain('type="text"');
+    expect(componentSection).toContain("handleFieldChange('eqptSystemDept', value)");
+  });
 });
