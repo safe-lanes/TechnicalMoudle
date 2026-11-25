@@ -37,6 +37,7 @@ import { useToast } from "@/hooks/use-toast";
 import { format } from "date-fns";
 import { FEATURES } from '@/config/features';
 import { useVessels } from "@/hooks/useVessels";
+import { useMasterList } from "@/hooks/useDepartments";
 import { PeriodFilter, PeriodFilterValue, periodFilterToDateRange } from "@/components/filters/PeriodFilter";
 import { resolveSpareMakerDefault } from "./spareMakerDefault";
 import { SpareCategoryFields, useSpareCategories, validateSpareClassification, OPTIMUM_CATEGORY_KEY } from "@/components/spares/SpareCategoryFields";
@@ -168,6 +169,26 @@ const Spares: React.FC = () => {
   const locationOriginals = useRef(new Map<number, any>());
   const { data: vessels = [] } = useVessels();
   const { data: spareCategoryOptions = [] } = useSpareCategories();
+  const {
+    data: uomMasterItems = [],
+    isLoading: isUomListLoading,
+    isError: isUomListError,
+    refetch: refetchUomList,
+  } = useMasterList("unitOfMeasurement");
+  const activeUomOptions = uomMasterItems
+    .filter(item => item.isActive && item.listValue.trim() !== "")
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map(item => ({ value: item.listValue, label: item.listValue }));
+  const getUomOptions = (currentValue: string): Array<{ value: string; label: string; disabled?: boolean }> => [
+    ...activeUomOptions,
+    ...(currentValue && !activeUomOptions.some(option => option.value === currentValue)
+      ? [{
+          value: currentValue,
+          label: `${currentValue} (saved value — not active)`,
+          disabled: true,
+        }]
+      : []),
+  ];
   const spareCategoryLabel = (key?: string | null) => spareCategoryOptions.find(option => option.listKey === key)?.listValue || key || "—";
   
   useEffect(() => {
@@ -4377,13 +4398,28 @@ const Spares: React.FC = () => {
                 </div>
                 <div>
                   <Label htmlFor="add-uom">UOM (Unit of Measure)</Label>
-                  <Input
-                    id="add-uom"
+                  <Select
                     value={addSpareForm.uom}
-                    onChange={(e) => setAddSpareForm({...addSpareForm, uom: e.target.value})}
-                    placeholder="e.g., PCS"
-                    data-testid="input-add-uom"
-                  />
+                    onValueChange={(value) => setAddSpareForm({...addSpareForm, uom: value})}
+                    disabled={isUomListLoading || isUomListError || activeUomOptions.length === 0}
+                  >
+                    <SelectTrigger id="add-uom" data-testid="select-add-uom">
+                      <SelectValue placeholder={isUomListLoading ? "Loading UOM values..." : "Select UOM"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {activeUomOptions.map(option => (
+                        <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {isUomListError ? (
+                    <p className="mt-1 text-xs text-red-600">
+                      Could not load UOM master values.{" "}
+                      <button type="button" className="underline" onClick={() => void refetchUomList()}>Retry</button>
+                    </p>
+                  ) : !isUomListLoading && activeUomOptions.length === 0 ? (
+                    <p className="mt-1 text-xs text-amber-700">No active UOM values. Ask an administrator to add or activate one.</p>
+                  ) : null}
                 </div>
               </div>
 
@@ -4819,13 +4855,34 @@ const Spares: React.FC = () => {
                 </div>
                 <div>
                   <Label htmlFor="edit-uom">UOM (Unit of Measure)</Label>
-                  <Input
-                    id="edit-uom"
+                  <Select
                     value={editSpareForm.uom}
-                    onChange={(e) => setEditSpareForm({...editSpareForm, uom: e.target.value})}
-                    placeholder="e.g., PCS"
-                    data-testid="input-edit-uom"
-                  />
+                    onValueChange={(value) => setEditSpareForm({...editSpareForm, uom: value})}
+                    disabled={isUomListLoading || isUomListError || activeUomOptions.length === 0}
+                  >
+                    <SelectTrigger id="edit-uom" data-testid="select-edit-uom">
+                      <SelectValue placeholder={isUomListLoading ? "Loading UOM values..." : "Select UOM"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {getUomOptions(editSpareForm.uom).map(option => (
+                        <SelectItem key={option.value} value={option.value} disabled={option.disabled}>{option.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {isUomListError ? (
+                    <p className="mt-1 text-xs text-red-600">
+                      Could not load UOM master values.{" "}
+                      <button type="button" className="underline" onClick={() => void refetchUomList()}>Retry</button>
+                    </p>
+                  ) : !isUomListLoading && activeUomOptions.length === 0 ? (
+                    <p className="mt-1 text-xs text-amber-700">
+                      No active UOM values. The saved value is preserved; ask an administrator to add or activate one before changing it.
+                    </p>
+                  ) : editSpareForm.uom && !activeUomOptions.some(option => option.value === editSpareForm.uom) ? (
+                    <p className="mt-1 text-xs text-amber-700">
+                      This saved UOM is not active in Master Lists. It will remain unchanged unless you select an active value.
+                    </p>
+                  ) : null}
                 </div>
                 <div>
                   <Label htmlFor="edit-component-name">Component</Label>
