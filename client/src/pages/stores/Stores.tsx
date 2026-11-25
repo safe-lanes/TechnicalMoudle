@@ -30,6 +30,7 @@ import { queryClient, apiRequest, invalidateByUrlPrefix } from "@/lib/queryClien
 import * as XLSX from "xlsx";
 import { FEATURES } from "@/config/features";
 import { useVessels } from "@/hooks/useVessels";
+import { useMasterList } from "@/hooks/useDepartments";
 import { ModifyStickyFooter } from "@/components/modify/ModifyStickyFooter";
 import { format } from "date-fns";
 import { PeriodFilter, PeriodFilterValue, periodFilterToDateRange } from "@/components/filters/PeriodFilter";
@@ -116,16 +117,6 @@ interface StoresHistoryItem {
   ref?: string;
 }
 
-// UOM options
-const UOM_OPTIONS = [
-  "pcs", "set", "box", "pkt",
-  "kg", "g",
-  "ltr", "ml",
-  "m", "cm",
-  "roll", "drum", "can", "bottle", "jar", "tube", "pair", "kit",
-  "Other"
-];
-
 interface StoresApiItem {
   id: number;
   itemCode: string;
@@ -191,6 +182,26 @@ const Stores: React.FC = () => {
   const canDeleteStore = canDelete("pms-stores");
   const { isChangeMode } = useChangeMode();
   const { data: vessels = [] } = useVessels();
+  const {
+    data: uomMasterItems = [],
+    isLoading: isUomListLoading,
+    isError: isUomListError,
+    refetch: refetchUomList,
+  } = useMasterList("unitOfMeasurement");
+  const activeUomOptions = uomMasterItems
+    .filter(item => item.isActive && item.listValue.trim() !== "")
+    .sort((a, b) => a.displayOrder - b.displayOrder)
+    .map(item => ({ value: item.listValue, label: item.listValue }));
+  const getEditUomOptions = (currentValue: string): Array<{ value: string; label: string; disabled?: boolean }> => [
+    ...activeUomOptions,
+    ...(currentValue && !activeUomOptions.some(option => option.value === currentValue)
+      ? [{
+          value: currentValue,
+          label: `${currentValue} (saved value — not active)`,
+          disabled: true,
+        }]
+      : []),
+  ];
   const [activeTab, setActiveTab] = useState<"stores" | "lubes" | "chemicals" | "others">(() => {
     const savedTab = sessionStorage.getItem('storesActiveTab');
     if (savedTab && ['stores', 'lubes', 'chemicals', 'others'].includes(savedTab)) {
@@ -649,7 +660,6 @@ const Stores: React.FC = () => {
     category: "",
     specification: "",
     uom: "",
-    customUom: "",
     rob: 0,
     min: 0,
     max: 0,
@@ -694,7 +704,6 @@ const Stores: React.FC = () => {
     category: "",
     specification: "",
     uom: "",
-    customUom: "",
     rob: 0,
     robLocationA: 0,
     robLocationB: 0,
@@ -1020,15 +1029,13 @@ const Stores: React.FC = () => {
   // Handle Edit Item
   const openEditModal = (item: StoreItem) => {
     setEditingItem(item);
-    const isCustomUom = !UOM_OPTIONS.includes(item.uom || "");
     setEditForm({
       itemCode: item.itemCode || '',
       impaCode: item.impaCode || '',
       itemName: item.itemName,
       category: item.storesCategory || '',
       specification: item.specification || '',
-      uom: isCustomUom ? "Other" : (item.uom || ""),
-      customUom: isCustomUom ? (item.uom || "") : "",
+      uom: item.uom || "",
       rob: item.rob || 0,
       min: item.min,
       max: item.max || 0,
@@ -1076,14 +1083,12 @@ const Stores: React.FC = () => {
     if (!originalStoreData || !editingItem) return [];
     
     const changes: Array<{field: string, oldValue: any, newValue: any}> = [];
-    const uom = editForm.uom === "Other" ? editForm.customUom : editForm.uom;
-    
     const fieldsToCheck = [
       { key: 'itemName', original: originalStoreData.itemName, current: editForm.itemName },
       { key: 'impaCode', original: originalStoreData.impaCode || '', current: editForm.impaCode },
       { key: 'category', original: originalStoreData.storesCategory || '', current: editForm.category },
       { key: 'specification', original: originalStoreData.specification || '', current: editForm.specification },
-      { key: 'uom', original: originalStoreData.uom, current: uom },
+      { key: 'uom', original: originalStoreData.uom, current: editForm.uom },
       { key: 'min', original: String(originalStoreData.min), current: String(editForm.min) },
       { key: 'max', original: String(originalStoreData.max || 0), current: String(editForm.max) },
       { key: 'locationA', original: originalStoreData.locationAName || '', current: editForm.locationA },
@@ -1203,7 +1208,6 @@ const Stores: React.FC = () => {
       category: "",
       specification: "",
       uom: "",
-      customUom: "",
       rob: 0,
       robLocationA: 0,
       robLocationB: 0,
@@ -1259,8 +1263,6 @@ const Stores: React.FC = () => {
     setIsAddingStore(true);
     
     try {
-      const uom = addStoreForm.uom === "Other" ? addStoreForm.customUom : addStoreForm.uom;
-      
       // Build payload matching storesItems schema
       const payload = {
         vesselId,
@@ -1270,7 +1272,7 @@ const Stores: React.FC = () => {
         impaCode: addStoreForm.impaCode.trim() || null,
         category: addStoreForm.category || null,
         specification: addStoreForm.specification.trim() || null,
-        uom: uom || null,
+        uom: addStoreForm.uom || null,
         rob: addStoreForm.rob,
         robLocationA: addStoreForm.robLocationA,
         robLocationB: addStoreForm.robLocationB,
@@ -1328,8 +1330,6 @@ const Stores: React.FC = () => {
   const saveEditItem = async () => {
     if (!editingItem) return;
     
-    const uom = editForm.uom === "Other" ? editForm.customUom : editForm.uom;
-    
     try {
       // Build update payload for API
       const updatePayload: Record<string, any> = {
@@ -1337,7 +1337,7 @@ const Stores: React.FC = () => {
         itemName: editForm.itemName,
         category: editForm.category || null,
         specification: editForm.specification.trim() || null,
-        uom: uom,
+        uom: editForm.uom || null,
         min: editForm.min,
         max: editForm.max || null,
         locationA: editForm.locationA.trim() || null,
@@ -1382,7 +1382,7 @@ const Stores: React.FC = () => {
             itemName: editForm.itemName,
             storesCategory: editForm.category,
             specification: editForm.specification,
-            uom: uom,
+            uom: editForm.uom,
             min: editForm.min,
             max: editForm.max,
             locationAName: editForm.locationA,
@@ -3117,24 +3117,31 @@ const Stores: React.FC = () => {
                 <Select
                   value={editForm.uom}
                   onValueChange={(value) => setEditForm({...editForm, uom: value})}
+                  disabled={isUomListLoading || isUomListError || activeUomOptions.length === 0}
                 >
                   <SelectTrigger data-testid="select-edit-uom">
-                    <SelectValue placeholder="Select UOM" />
+                    <SelectValue placeholder={isUomListLoading ? "Loading UOM values..." : "Select UOM"} />
                   </SelectTrigger>
                   <SelectContent>
-                    {UOM_OPTIONS.map(opt => (
-                      <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                    {getEditUomOptions(editForm.uom).map(option => (
+                      <SelectItem key={option.value} value={option.value} disabled={option.disabled}>{option.label}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-                {editForm.uom === "Other" && (
-                  <Input
-                    placeholder="Enter custom UOM"
-                    value={editForm.customUom}
-                    onChange={(e) => setEditForm({...editForm, customUom: e.target.value})}
-                    data-testid="input-edit-custom-uom"
-                  />
-                )}
+                {isUomListError ? (
+                  <p className="text-xs text-red-600">
+                    Could not load UOM master values.{" "}
+                    <button type="button" className="underline" onClick={() => void refetchUomList()}>Retry</button>
+                  </p>
+                ) : !isUomListLoading && activeUomOptions.length === 0 ? (
+                  <p className="text-xs text-amber-700">
+                    No active UOM values. The saved value is preserved; ask an administrator to add or activate one before changing it.
+                  </p>
+                ) : editForm.uom && !activeUomOptions.some(option => option.value === editForm.uom) ? (
+                  <p className="text-xs text-amber-700">
+                    This saved UOM is not active in Master Lists. It will remain unchanged unless you select an active value.
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -3885,24 +3892,25 @@ const Stores: React.FC = () => {
                 <Select 
                   value={addStoreForm.uom} 
                   onValueChange={(value) => setAddStoreForm({...addStoreForm, uom: value})}
+                  disabled={isUomListLoading || isUomListError || activeUomOptions.length === 0}
                 >
                   <SelectTrigger data-testid="select-add-store-uom">
-                    <SelectValue placeholder="Select UOM" />
+                    <SelectValue placeholder={isUomListLoading ? "Loading UOM values..." : "Select UOM"} />
                   </SelectTrigger>
                   <SelectContent>
-                    {UOM_OPTIONS.map(opt => (
-                      <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                    {activeUomOptions.map(option => (
+                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-                {addStoreForm.uom === "Other" && (
-                  <Input
-                    placeholder="Enter custom UOM"
-                    value={addStoreForm.customUom}
-                    onChange={(e) => setAddStoreForm({...addStoreForm, customUom: e.target.value})}
-                    data-testid="input-add-store-custom-uom"
-                  />
-                )}
+                {isUomListError ? (
+                  <p className="text-xs text-red-600">
+                    Could not load UOM master values.{" "}
+                    <button type="button" className="underline" onClick={() => void refetchUomList()}>Retry</button>
+                  </p>
+                ) : !isUomListLoading && activeUomOptions.length === 0 ? (
+                  <p className="text-xs text-amber-700">No active UOM values. Ask an administrator to add or activate one.</p>
+                ) : null}
               </div>
             </div>
             
