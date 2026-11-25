@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const { getDb } = vi.hoisted(() => ({ getDb: vi.fn() }));
 vi.mock('../../../db', () => ({ getDb }));
@@ -40,6 +41,7 @@ describe('component department Master List', () => {
     expect(select).toHaveBeenCalledOnce();
     expect(from).toHaveBeenCalledOnce();
     expect(where).toHaveBeenCalledOnce();
+    expect(new PgDialect().sqlToQuery(where.mock.calls[0][0]).params).toEqual(['department', true]);
   });
 
   it('does not reuse another database client’s department values', async () => {
