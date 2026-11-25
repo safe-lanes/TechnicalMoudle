@@ -58,6 +58,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 import { beginUploadScanFeedback, uploadScanErrorMessage } from "@/lib/uploadScanFeedback";
+import { getTemplateDownloadErrorMessage } from "@/lib/bulkTemplateError";
 import { useQuery } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import { invalidateAfterBulkImport } from "@/lib/cacheInvalidation";
@@ -299,7 +300,9 @@ export default function UniformBulkUpload({
       const response = isClassRegulatory
         ? await sectionHRequest(sectionHUser, "GET", templateUrl)
         : await fetch(templateUrl);
-      if (!response.ok) throw new Error('Failed to download template');
+      if (!response.ok) {
+        throw new Error(await getTemplateDownloadErrorMessage(response, effectiveType));
+      }
       
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
@@ -318,7 +321,9 @@ export default function UniformBulkUpload({
     } catch (error) {
       toast({
         title: 'Download Failed',
-        description: 'Failed to download template.',
+        description: effectiveType === 'components' && error instanceof Error
+          ? error.message
+          : 'Failed to download template.',
         variant: 'destructive'
       });
     }

@@ -13,12 +13,12 @@ import {
   getExplicitParentFromRowEarly,
   UOM_LIST,
   STORES_CATEGORIES,
-  DEPARTMENTS,
   RESPONSIBLE_RANKS,
   JOB_ASSIGNED_TO_RANKS,
   SCHEDULE_TYPES,
   INTERVAL_UNITS
 } from './helpers';
+import { validateComponentDepartment } from './componentDepartmentMaster';
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY } from '@shared/dateUtils';
 import { getAllRanks } from '../../ranks/service';
 import { resolveJobAttachmentNames } from '../../jobs/services/jobWorkInstructionService';
@@ -123,7 +123,13 @@ function validateDateDDMMYYYY(
   return { normalized: value };
 }
 
-export async function validateData(type: string, data: any[], mode: string, vesselId?: string) {
+export async function validateData(
+  type: string,
+  data: any[],
+  mode: string,
+  vesselId?: string,
+  options: { activeDepartmentKeys?: readonly string[] } = {},
+) {
   const results = {
     columns: [] as string[],
     summary: { ok: 0, warnings: 0, errors: 0 },
@@ -543,6 +549,8 @@ export async function validateData(type: string, data: any[], mode: string, vess
 
   let existingMakersByCode = new Map<string, any>();
   let makerListLoaded = false;
+  const existingComponentsByCode = new Map<string, any>();
+  let existingComponentsLoadFailed = false;
 
   if (type === 'components' || type === 'spares' || type === 'fleet-spares') {
     if (type === 'components') {
@@ -553,6 +561,7 @@ export async function validateData(type: string, data: any[], mode: string, vess
           existingComponents.forEach(comp => {
             if (comp.componentCode) {
               existingDbComponentCodes.add(comp.componentCode.toUpperCase());
+              existingComponentsByCode.set(String(comp.componentCode).trim().toUpperCase(), comp);
             }
             if (comp.name) {
               const nameKey = String(comp.name).trim().toUpperCase();
@@ -568,6 +577,7 @@ export async function validateData(type: string, data: any[], mode: string, vess
           });
           console.log(`📋 Loaded ${existingDbComponentCodes.size} existing component codes and ${existingDbComponentNames.size} existing component names for vessel '${vesselId}'`);
         } catch (err) {
+          existingComponentsLoadFailed = true;
           console.error(`Failed to fetch existing components for vessel ${vesselId}:`, err);
         }
 
@@ -969,11 +979,16 @@ export async function validateData(type: string, data: any[], mode: string, vess
       });
 
       const deptValue = normalized['Equipment / System Department'] || normalized['Eqpt / System Department'];
-      // "Null"/"null"/"NULL" is treated as explicit no-department — always valid regardless of case
-      const deptIsNullSentinel = deptValue && deptValue.toLowerCase() === 'null';
-      if (deptValue && !deptIsNullSentinel && !DEPARTMENTS.includes(deptValue)) {
-        errors.push(`Row ${rowNum}: Invalid Equipment / System Department '${deptValue}'. Allowed values are: ${DEPARTMENTS.join(', ')}.`);
-      }
+      const departmentError = validateComponentDepartment({
+        rowNum,
+        rawValue: deptValue,
+        mode,
+        componentCode: row['Component Code'],
+        activeDepartmentKeys: options.activeDepartmentKeys ?? [],
+        existingComponentsByCode,
+        existingComponentsLoadFailed: existingComponentsLoadFailed || !vesselId,
+      });
+      if (departmentError) errors.push(departmentError);
 
       // Validate Maker Code / Maker Name reference (only if maker list was loaded successfully)
       if (makerListLoaded) {
