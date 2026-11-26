@@ -54,6 +54,8 @@ router.post('/reports/unplanned-breakdown-jobs/excel', asyncHandler(equipCtrl.ex
 router.get('/reports/critical-components-list', asyncHandler(equipCtrl.getCriticalComponentsList));
 router.get('/reports/lsa-ffa-master-list', asyncHandler(equipCtrl.getLsaFfaMasterList));
 router.get('/reports/lsa-ffa-maintenance-schedule', asyncHandler(equipCtrl.getLsaFfaMaintenanceSchedule));
+router.get('/reports/environmental-equipment-master-list', asyncHandler(equipCtrl.getEnvironmentalEquipmentMasterList));
+router.get('/reports/environmental-equipment-maintenance-schedule', asyncHandler(equipCtrl.getEnvironmentalEquipmentMaintenanceSchedule));
 router.get('/reports/critical-equipment-schedule', asyncHandler(equipCtrl.getCriticalEquipmentSchedule));
 router.get('/reports/class-items-master-list', asyncHandler(equipCtrl.getClassItemsMasterList));
 router.get('/reports/class-items-jobs', asyncHandler(equipCtrl.getClassItemsJobsStatus));

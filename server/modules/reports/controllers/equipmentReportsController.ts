@@ -231,6 +231,63 @@ export async function getLsaFfaMaintenanceSchedule(req: Request, res: Response) 
   }
 }
 
+export async function getEnvironmentalEquipmentMasterList(req: Request, res: Response) {
+  try {
+    const vesselId = req.query.vesselId as string;
+    const format = (req.query.format as string) || 'json';
+    const vesselIds = req.query.vesselIds ? (req.query.vesselIds as string).split(',').filter(Boolean) : undefined;
+
+    if (!vesselId) {
+      return res.status(400).json({ error: "vesselId is required" });
+    }
+
+    const result = await equipmentReportService.getEnvironmentalEquipmentMasterList(vesselId, format, vesselIds);
+
+    if (result.type === 'excel') {
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+      res.send(result.buffer);
+      return;
+    }
+
+    res.json({ components: result.components, summary: result.summary });
+  } catch (error: any) {
+    console.error("Error generating Environmental equipment master list:", error);
+    res.status(500).json({ error: "Failed to generate Environmental equipment report", details: error.message });
+  }
+}
+
+export async function getEnvironmentalEquipmentMaintenanceSchedule(req: Request, res: Response) {
+  try {
+    const vesselId = req.query.vesselId as string;
+    const statusFilter = req.query.status as string | undefined;
+    const format = (req.query.format as string) || 'json';
+    const startDate = req.query.startDate as string | undefined;
+    const endDate = req.query.endDate as string | undefined;
+    const vesselIds = req.query.vesselIds ? (req.query.vesselIds as string).split(',').filter(Boolean) : undefined;
+
+    if (!vesselId) {
+      return res.status(400).json({ error: "vesselId is required" });
+    }
+
+    const result = await equipmentReportService.getEnvironmentalEquipmentMaintenanceSchedule(
+      vesselId, statusFilter, format, startDate, endDate, vesselIds,
+    );
+
+    if (result.type === 'excel') {
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+      res.send(result.buffer);
+      return;
+    }
+
+    res.json({ scheduleItems: result.scheduleItems, summary: result.summary });
+  } catch (error: any) {
+    console.error("Error generating Environmental equipment maintenance schedule:", error);
+    res.status(500).json({ error: "Failed to generate Environmental equipment maintenance report", details: error.message });
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════
 // CLASS ITEMS MASTER LIST
 // ═══════════════════════════════════════════════════════════════

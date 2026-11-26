@@ -11,6 +11,7 @@ import {
   Settings2,
   AlertTriangle,
   LifeBuoy,
+  Leaf,
   Shield,
   ChevronRight,
   ChevronDown,
@@ -36,6 +37,7 @@ import IhmReports from "./IhmReports";
 import ChangeRequestReports from "./ChangeRequestReports";
 import CriticalEquipmentReports from "./CriticalEquipmentReports";
 import LsaFfaReports from "./LsaFfaReports";
+import EnvironmentalEquipmentReports from "./EnvironmentalEquipmentReports";
 import ClassItemsMasterList from "./ClassItemsMasterList";
 import ClassItemsJobsStatus from "./ClassItemsJobsStatus";
 import GlobalFilters, { FilterValues } from "@/components/reports/GlobalFilters";
@@ -132,6 +134,15 @@ const REPORT_CATEGORIES: ReportCategory[] = [
     reports: [
       { id: "lsa-ffa-master-list", name: "LSA/FFA Equipment Master List" },
       { id: "lsa-ffa-maintenance-schedule", name: "Maintenance Schedule & Status" },
+    ],
+  },
+  {
+    id: "environmental-equipment",
+    title: "Environmental Equipment",
+    icon: Leaf,
+    reports: [
+      { id: "environmental-equipment-master-list", name: "Environmental Equipment Master List" },
+      { id: "environmental-equipment-maintenance-schedule", name: "Maintenance Schedule & Status" },
     ],
   },
   {
@@ -417,6 +428,8 @@ const ReportsModule = () => {
         return <CriticalEquipmentReports {...embeddedProps} />;
       case "lsa-ffa-equipment":
         return <LsaFfaReports {...embeddedProps} />;
+      case "environmental-equipment":
+        return <EnvironmentalEquipmentReports {...embeddedProps} />;
       case "class-items":
         if (selectedReportId === 'class-items-jobs-status') {
           return <ClassItemsJobsStatus {...embeddedProps} />;

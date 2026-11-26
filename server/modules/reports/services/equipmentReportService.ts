@@ -782,6 +782,11 @@ export async function getLsaFfaMasterList(
   equipmentType: string | undefined,
   format: string,
   vesselIds?: string[],
+  departmentKeys: string[] = ['LSA', 'FFA'],
+  departmentLabel = 'LSA/FFA',
+  filenamePrefix = 'LSA_FFA',
+  includeVesselColumnWhenAll = false,
+  worksheetName = 'LSA-FFA Equipment',
 ) {
   const allVessels = await repo.getVessels();
   let allComponents: any[] = [];
@@ -798,7 +803,7 @@ export async function getLsaFfaMasterList(
 
   let filteredComponents = allComponents.filter((c: any) => {
     const dept = getEffectiveDept(c);
-    return dept === 'LSA' || dept === 'FFA';
+    return departmentKeys.includes(dept);
   });
 
   if (equipmentType && equipmentType !== 'all') {
@@ -819,11 +824,15 @@ export async function getLsaFfaMasterList(
     critical: c.critical ? 'Yes' : 'No',
     classItem: c.classItem ? 'Yes' : 'No',
     isActive: c.isActive !== false ? 'Yes' : 'No',
-    vesselId: c.vesselId || '-'
+    vesselId: c.vesselId || '-',
+    ...(includeVesselColumnWhenAll && vesselId === 'all'
+      ? { vesselName: allVessels.find(v => v.id === c.vesselId)?.name || c.vesselId || '-' }
+      : {}),
   }));
 
   const lsaCount = filteredComponents.filter(c => getEffectiveDept(c) === 'LSA').length;
   const ffaCount = filteredComponents.filter(c => getEffectiveDept(c) === 'FFA').length;
+  const environmentalCount = filteredComponents.filter(c => getEffectiveDept(c) === 'Environmental').length;
   const activeCount = filteredComponents.filter(c => c.isActive !== false).length;
   const inactiveCount = filteredComponents.filter(c => c.isActive === false).length;
 
@@ -842,14 +851,20 @@ export async function getLsaFfaMasterList(
       { key: 'classItem', header: 'Class Item', width: 12, type: 'text', align: 'center' },
       { key: 'isActive', header: 'Active', width: 10, type: 'text', align: 'center' }
     ];
+    if (includeVesselColumnWhenAll && vesselId === 'all') {
+      columns.splice(1, 0, { key: 'vesselName', header: 'Vessel', width: 22, type: 'text' });
+    }
 
     const vesselName = vesselId !== 'all' ? (allVessels.find(v => v.id === vesselId)?.name || vesselId) : 'All Vessels';
     const lastCol = getLastColumnLetter(columns.length);
 
     const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('LSA-FFA Equipment');
+    const ws = wb.addWorksheet(worksheetName.slice(0, 31));
 
-    applyStandardHeader(ws, 'LSA/FFA Equipment Master List', `${data.length} components (LSA: ${lsaCount}, FFA: ${ffaCount})`, vesselName, data.length, lastCol);
+    const subtitle = departmentKeys.length === 1
+      ? `${data.length} components (${departmentLabel}: ${data.length})`
+      : `${data.length} components (LSA: ${lsaCount}, FFA: ${ffaCount})`;
+    applyStandardHeader(ws, `${departmentLabel} Equipment Master List`, subtitle, vesselName, data.length, lastCol);
     applyStandardTableHeader(ws, columns);
     applyStandardDataRows(ws, data, columns);
 
@@ -857,7 +872,7 @@ export async function getLsaFfaMasterList(
     applyStandardPageSetup(ws, 7, columns.length, lastDataRow, vesselName);
 
     const buffer = await wb.xlsx.writeBuffer();
-    const filename = generateFilename('LSA_FFA_Equipment_Master_List', vesselName);
+    const filename = generateFilename(`${filenamePrefix}_Equipment_Master_List`, vesselName);
 
     return {
       type: 'excel' as const,
@@ -873,6 +888,7 @@ export async function getLsaFfaMasterList(
       total: filteredComponents.length,
       lsaCount,
       ffaCount,
+      ...(departmentKeys.length === 1 && departmentKeys[0] === 'Environmental' ? { environmentalCount } : {}),
       activeCount,
       inactiveCount
     }
@@ -891,6 +907,11 @@ export async function getLsaFfaMaintenanceSchedule(
   startDate?: string,
   endDate?: string,
   vesselIds?: string[],
+  departmentKeys: string[] = ['LSA', 'FFA'],
+  departmentLabel = 'LSA/FFA',
+  filenamePrefix = 'LSA_FFA',
+  worksheetName = 'LSA-FFA Maintenance Schedule',
+  reportTitle = 'LSA/FFA Maintenance Schedule & Status',
 ) {
   const allVessels = await repo.getVessels();
   const scopedVessels = vesselId === 'all' && vesselIds?.length
@@ -909,7 +930,7 @@ export async function getLsaFfaMaintenanceSchedule(
 
   let lsaFfaComponents = allComponents.filter((c: any) => {
     const dept = getEffectiveDept(c);
-    return dept === 'LSA' || dept === 'FFA';
+    return departmentKeys.includes(dept);
   });
 
   if (equipmentType && equipmentType !== 'all') {
@@ -1096,9 +1117,9 @@ export async function getLsaFfaMaintenanceSchedule(
     const lastCol = getLastColumnLetter(columns.length);
 
     const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('LSA-FFA Maintenance Schedule');
+    const ws = wb.addWorksheet(worksheetName.slice(0, 31));
 
-    applyStandardHeader(ws, 'LSA/FFA Maintenance Schedule & Status', `${scheduleItems.length} work orders`, vesselName, scheduleItems.length, lastCol);
+    applyStandardHeader(ws, reportTitle, `${scheduleItems.length} work orders`, vesselName, scheduleItems.length, lastCol);
     applyStandardTableHeader(ws, columns);
     applyStandardDataRows(ws, scheduleItems, columns, 8, conditionalStyles);
 
@@ -1106,7 +1127,7 @@ export async function getLsaFfaMaintenanceSchedule(
     applyStandardPageSetup(ws, 7, columns.length, lastDataRow, vesselName);
 
     const buffer = await wb.xlsx.writeBuffer();
-    const filename = generateFilename('LSA_FFA_Maintenance_Schedule', vesselName);
+    const filename = generateFilename(`${filenamePrefix}_Maintenance_Schedule`, vesselName);
 
     return {
       type: 'excel' as const,
@@ -1127,6 +1148,38 @@ export async function getLsaFfaMaintenanceSchedule(
       avgDaysUntilDue
     }
   };
+}
+
+export async function getEnvironmentalEquipmentMasterList(
+  vesselId: string,
+  format: string,
+  vesselIds?: string[],
+) {
+  return getLsaFfaMasterList(vesselId, undefined, format, vesselIds, ['Environmental'], 'Environmental', 'Environmental', true, 'Environmental Equipment');
+}
+
+export async function getEnvironmentalEquipmentMaintenanceSchedule(
+  vesselId: string,
+  statusFilter: string | undefined,
+  format: string,
+  startDate?: string,
+  endDate?: string,
+  vesselIds?: string[],
+) {
+  return getLsaFfaMaintenanceSchedule(
+    vesselId,
+    statusFilter,
+    undefined,
+    format,
+    startDate,
+    endDate,
+    vesselIds,
+    ['Environmental'],
+    'Environmental',
+    'Environmental',
+    'Environmental Maint Schedule',
+    'Environmental Equipment Maintenance Schedule & Status',
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════
