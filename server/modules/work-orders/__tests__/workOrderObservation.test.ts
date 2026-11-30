@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
@@ -43,6 +43,7 @@ const wo = (id = 'w000', overrides: Record<string, any> = {}) => ({
   updated_at: '2026-11-01', ...overrides,
 });
 const observer = (log: typeof logFieldChanges = logFieldChanges) => new WorkOrderStatusObserver({ database, log, now: () => reference });
+afterEach(() => vi.unstubAllEnvs());
 async function project(at = reference, evidence = true) {
   const company = (await db.select().from(schema.companyStandardGraceSettings).limit(1))[0];
   const projection = workOrderProjection({ vesselIds: [vessel] }, at, company, undefined,
@@ -241,6 +242,26 @@ describe('ship observer transactions and lifecycle', () => {
     await pool.query("UPDATE sync_settings SET setting_value='UNKNOWN'");
     expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({ skipped: true, changed: 0 });
     expect((await pool.query('SELECT current_status FROM work_orders')).rows[0].current_status).toBeNull();
+  });
+  it('uses the environment shore identity when the database identity is blank, without relaxing the ship scheduler', async () => {
+    vi.stubEnv('SYNC_INSTANCE_ID', 'SHORE-DEV');
+    await pool.query("UPDATE sync_settings SET setting_value='  '");
+    await insert('work_orders', [wo()]);
+    expect(await observer().runOnce([vessel])).toMatchObject({ skipped: true, changed: 0 });
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({
+      skipped: false, scanned: 1, changed: 1,
+    });
+    expect((await pool.query('SELECT current_status FROM work_orders')).rows[0].current_status).not.toBeNull();
+  });
+  it('keeps a nonblank database identity authoritative over the environment', async () => {
+    vi.stubEnv('SYNC_INSTANCE_ID', 'SHORE-DEV');
+    await insert('work_orders', [wo()]);
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({ skipped: true, changed: 0 });
+    await pool.query("UPDATE sync_settings SET setting_value='UNKNOWN'");
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({ skipped: true, changed: 0 });
+    await pool.query("UPDATE sync_settings SET setting_value=''");
+    vi.stubEnv('SYNC_INSTANCE_ID', '');
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({ skipped: true, changed: 0 });
   });
   it('stops after a role re-tag between committed batches and never samples another vessel', async () => {
     await insert('work_orders', [

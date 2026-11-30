@@ -90,7 +90,12 @@ export class WorkOrderStatusObserver {
             // a role re-tag waits at most this short batch and stops the next one.
             const result = await tx.execute(sql`SELECT setting_value FROM sync_settings
               WHERE setting_key='instance_id' AND is_deleted=false FOR SHARE`);
-            const identity = String(result.rows[0]?.setting_value ?? '').trim();
+            const databaseIdentity = String(result.rows[0]?.setting_value ?? '').trim();
+            // Shore Generate Now uses the same DB-first/env-second identity as
+            // syncRole. Preserve the scheduled ship observer's DB-only guard.
+            const identity = databaseIdentity || (expectedRole === 'shore'
+              ? String(process.env.SYNC_INSTANCE_ID ?? '').trim()
+              : '');
             const normalizedIdentity = identity.toUpperCase();
             const isShip = normalizedIdentity.startsWith('SHIP-') && normalizedIdentity !== 'SHIP-VESSELNAME';
             const isKnownShore = !!normalizedIdentity
