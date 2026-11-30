@@ -4,8 +4,8 @@
 export function withoutWorkOrderObservation<T extends object>(input: T): T {
   const clean = { ...input };
   for (const key of [
-    'currentStatus', 'currentStatusAt', 'currentStatusBasis',
-    'current_status', 'current_status_at', 'current_status_basis',
+    'currentStatus', 'currentStatusAt',
+    'current_status', 'current_status_at',
   ]) delete (clean as Record<string, unknown>)[key];
   return clean;
 }

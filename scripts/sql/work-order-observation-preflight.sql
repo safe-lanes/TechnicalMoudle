@@ -20,6 +20,6 @@ GROUP BY vessel_id ORDER BY vessel_id;
 SELECT column_name,data_type,is_nullable,column_default
 FROM information_schema.columns
 WHERE table_schema='public' AND table_name='work_orders'
-  AND column_name IN ('current_status','current_status_at','current_status_basis')
+  AND column_name IN ('current_status','current_status_at')
 ORDER BY column_name;
 ROLLBACK;

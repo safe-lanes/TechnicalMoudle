@@ -3,7 +3,7 @@ import { companyStandardGraceSettings } from '@shared/schema';
 import { getDb } from '../db';
 import { logFieldChanges } from '../modules/sync/fieldLogger';
 import { workOrderProjection } from '../modules/work-orders/repositories/workOrderPagingProjection';
-import { isObservable, observationBasis } from '../modules/work-orders/services/workOrderObservationPolicy';
+import { isObservable } from '../modules/work-orders/services/workOrderObservationPolicy';
 
 export const OBSERVATION_BATCH_SIZE = 100;
 const DAY = 86_400_000;
@@ -132,15 +132,13 @@ export class WorkOrderStatusObserver {
           for (const row of rows) {
             if (epoch !== this.epoch) throw new ObservationStopped();
             if (!isObservable(row) || row.current_status === row._effective) continue;
-            const basis = observationBasis(row, reference, company);
             const oldValues = {
               currentStatus: row.current_status, currentStatusAt: row.current_status_at,
-              currentStatusBasis: row.current_status_basis,
             };
-            const newValues = { currentStatus: row._effective, currentStatusAt: reference, currentStatusBasis: basis };
+            const newValues = { currentStatus: row._effective, currentStatusAt: reference };
             await tx.execute(sql`UPDATE work_orders SET current_status=${row._effective},
               current_status_at=${reference.toISOString()}::timestamptz,
-              current_status_basis=${JSON.stringify(basis)}::jsonb, updated_at=clock_timestamp()
+              updated_at=clock_timestamp()
               WHERE wouuid=${row.wouuid}`);
             // One connection per batch, sequential logging. Throw => entire batch rollback.
             const logs = await this.deps.log('work_orders', String(row.wouuid), String(row.vessel_id),

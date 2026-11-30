@@ -1287,7 +1287,6 @@ export const workOrders = pgTable("work_orders", {
   // Diagnostic snapshot only. Never workflow authority or a list/display input.
   currentStatus: text("current_status"),
   currentStatusAt: timestamp("current_status_at", { withTimezone: true }),
-  currentStatusBasis: jsonb("current_status_basis"),
   dateCompleted: text("date_completed"),
   submittedDate: text("submitted_date"),
   formData: json("form_data"), // Form submission data
@@ -1487,7 +1486,6 @@ export const workOrders = pgTable("work_orders", {
 export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
   currentStatus: true,
   currentStatusAt: true,
-  currentStatusBasis: true,
   id: true,
   wouuid: true,
   createdAt: true,

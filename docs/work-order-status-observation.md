@@ -2,12 +2,13 @@
 
 ## Meaning and boundary
 
-These columns are **the ship's last recorded status at the recorded time**.
+The two columns, `current_status` and `current_status_at`, hold **the last
+recorded status and its observation time**.
 They are neither live nor authoritative, and no existing screen, tab, badge,
 filter, sorting rule, export, business report or workflow reads them.
 
 The observer writes only when the **status band changes**, including the initial
-NULL-to-value transition. It does not refresh time or basis when only an input
+NULL-to-value transition. It does not refresh time when only an input
 changes within the same band. An old sample therefore does not prove a missed run.
 Read `[WOObservation] Started/Finished` logs for run health and committed totals.
 Ineligible orders retain their last snapshot; the comparison labels them rather
@@ -37,8 +38,8 @@ the default list query or its expressions.
   Current RH comes from Component cumulative RH, then WO current reading.
   Zero values remain real values. RH lead/grace come from vessel settings/defaults.
   At due RH is Due; strictly above due is Grace; strictly beyond grace is Overdue.
-- Dual Frequency retains the current calendar-only status limitation. Its RH
-  evidence is recorded, but no second RH leg is added.
+- Dual Frequency retains the current calendar-only status limitation; no second
+  RH leg is added.
 - Existing workflow/final-state precedence and exact case handling are unchanged.
   Reopened/wasRejected completion handling is unchanged. `Unplanned` has its own
   effective status regardless of calculated badge status.
@@ -49,23 +50,23 @@ the default list query or its expressions.
   Known inconsistent status spelling, Postponement Rejected routing and missing
   postponement expiry are not repaired.
 
-`wo-main-list-sql-1` is an explicit calculation-policy version. Any later change
-to list calculation, matching, defaults or tab policy must revise this version
-in the same release. Verify actual build parity too; the string is not a build hash.
-
-Basis contains UTC reference, version, matched identities, raw/parsed due date,
-raw/selected RH values and exact source, maintenance bases, applied lead/grace
-values, normalized company settings, and eligibility/workflow flags. No names,
-free-text descriptions, comments, account identities or full rows are captured.
+Historical calculation inputs and a calculation-version snapshot are not
+retained. The saved status and time cannot explain why a later calculation differs.
+Verify matching builds and calculation behaviour when comparing installations.
 
 ## Persistence, role and deployment safety
 
+In complete-online installations, the shore Generate Now action also calls the
+same observer after successful generation. It uses the effective shore identity
+(database first, environment second). The offline scheduled observer remains
+ship-side with its existing database-only role guard and opt-in below.
+
 - Migration **195**, after existing 194; 192/193 remain integration-branch
-  reservations. Recheck branch allocations before merging. Three nullable columns:
-  text, timestamptz, jsonb. No defaults/indexes/constraints/data rewrite.
+  reservations. Recheck branch allocations before merging. Two nullable columns:
+  text and timestamptz. No defaults/indexes/constraints/data rewrite.
 - `npm run db:generate` was run and its output reviewed. It included unrelated
   pre-existing drift (attachments, work instructions, spare constraints, etc.).
-  The generated SQL/snapshot/journal entry were discarded; only the three scoped,
+  The generated SQL/snapshot/journal entry were discarded; only the two scoped,
   idempotent ALTERs were retained in 195. No historical snapshot was rewritten.
 - Normal application startup does **not** activate collection. Deployment must
   explicitly add `--work-order-status-observer-vessel=<approved-vessel-UUID>` to
@@ -85,8 +86,8 @@ free-text descriptions, comments, account identities or full rows are captured.
   statement and 2-second lock timeouts. One transaction/connection per batch;
   sequential updates and field logs, no Promise.all fan-out or standalone logger.
   Timeout/error rolls back the current batch; retry is safe.
-- Each changed band writes all three observation columns and normal `updated_at`.
-  Existing transactional `logFieldChanges` receives only the three changed
+- Each changed band writes both observation columns and normal `updated_at`.
+  Existing transactional `logFieldChanges` receives only the two changed
   diagnostic fields. Logging errors (including zero staged logs) abort the batch.
 - Business insert/update schemas omit the fields. Storage removes camelCase and
   snake_case variants from create, bulk create, fleet create/update, ordinary
@@ -123,26 +124,17 @@ It refuses ship/unknown identity, streams keyset batches, and includes retained
 snapshots of deleted or no-longer-vessel rows still belonging to that vessel.
 Physically deleted rows cannot be compared.
 
-Each row shows ship sample time/status/basis, shore time/status/basis/tab and a
+Each row shows saved sample time/status, current shore status/tab and a
 classification. Priority:
 
 1. **no longer calculated**: no longer eligible, including retained tombstones;
 2. **not observed yet**: eligible but missing status/sample time;
-3. **different calculation version**: explicit version difference, even if bands agree;
-4. **same**: bands agree (does not imply identical inputs);
-5. **different Job target/date**: matched identity or target/date evidence differs;
-6. **different RH input**: RH value or source evidence differs;
-7. **different settings**: applied settings evidence differs;
-8. **changed after the ship sample**: otherwise equal evidence and the CURRENT
-   shore inputs produce the ship band at the recorded ship reference time but
-   another band now;
-9. **cause not established**: missing/incomplete evidence or none of the above.
+3. **same**: bands agree (does not imply identical inputs);
+4. **cause not established**: saved and current statuses differ.
 
-Differences are evidence categories, not causal proof. More than one input group
-may differ; inspect both bases, not just the first matching label. Timing does
-not claim to reconstruct historical shore data or prove an edit happened later.
-The observer's `updated_at` is deliberately never used as proof of timing.
-Invalid/missing sample reference cannot establish a timing classification.
+The report does not reconstruct historical inputs, attribute differences to RH,
+Job targets, settings or calculation versions, or claim when an input changed.
+Neither the sample time nor `updated_at` proves the cause of a difference.
 
 ## `updated_at` fallback audit
 
@@ -172,34 +164,34 @@ report owners. Counts are intentionally **not taken from production here**.
 
 1. Obtain separate operational approval; identify the two vessels and company DBs,
    reserve migration 195 across current branches, verify matching builds/calculation
-   version, confirm backup/restore readiness and record both database timezones.
+   behaviour, confirm backup/restore readiness and record both database timezones.
 2. Run/save the read-only fallback counts; have report owners accept the exposure.
 3. Ship the additive migration to **every receiving shore company DB first**;
-   restart shore, verify all three types/nullability and receiver metadata.
+   restart shore, verify both types/nullability and receiver metadata.
    Do not activate any ship yet.
 4. Deploy the identical build and migration on the two approved ship instances
    **without the startup option**. Verify migration replay is harmless, the ship
    identity is valid and the UUID matches the intended pilot vessel.
-5. On an isolated test ship/shore pair, verify collection, three initial field
+5. On an isolated test ship/shore pair, verify collection, two initial field
    logs, atomic rollback, sync delivery, no return echo and unchanged tabs/exports.
    On disposable test copies only, test missing shore columns to demonstrate why
    skip-and-ack cannot substitute for the shore-first gate. Restart that receiver
    after migration; reset only disposable test fixtures to re-run the initial sample.
 6. Approve production activation separately. Add the startup option on only the
    two pilot ship deployments and restart them. Save start/finish totals, elapsed
-   time and resource/backlog measurements. First run is about three field logs per
+   time and resource/backlog measurements. First run is two field logs per
    eligible WO; budget VSAT bandwidth accordingly.
 7. With unchanged inputs/time band, repeat the run in the test environment:
-   zero changed WOs, zero new logs, unchanged timestamps/bases. Production is not
+   zero changed WOs, zero new logs, unchanged statuses/timestamps. Production is not
    manually forced or replayed by this implementation.
-8. Confirm actual values/bases/time on shore, drain outstanding field logs and
+8. Confirm actual status/time on shore, drain outstanding field logs and
    check for logger failures/unknown-column warnings. A sync success label alone
    is not the gate.
 9. Only after sign-off begin the separately approved two-to-four-week period.
    Review weekly read-only comparisons. Any correction to RH, Job tracking,
    settings, timezone, sync or status policy is a separate change.
 10. Stop: remove the startup option and restart the ship processes. Leave the
-    additive columns and retained evidence in place. No status repair/backfill,
+    additive columns and retained observations in place. No status repair/backfill,
     config data mutation, data clearing or schema rollback is required.
 
 ## Verification

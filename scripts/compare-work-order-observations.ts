@@ -3,6 +3,8 @@
  * Run only in the approved shore company database context:
  * node --import tsx scripts/compare-work-order-observations.ts <vessel-uuid>
  * Redirect stdout to an access-controlled JSONL file.
+ * Compares saved status/time with the current calculation only; historical
+ * calculation inputs and input-based explanations are not available.
  */
 import { compareWorkOrderObservations } from '../server/modules/work-orders/services/workOrderObservationComparison';
 

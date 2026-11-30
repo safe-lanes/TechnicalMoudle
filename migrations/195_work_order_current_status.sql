@@ -3,5 +3,3 @@
 ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS current_status text;
 --> statement-breakpoint
 ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS current_status_at timestamp with time zone;
---> statement-breakpoint
-ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS current_status_basis jsonb;
