@@ -64,6 +64,7 @@ export function workOrderProjection(
   reference: Date,
   companyRow: Parameters<typeof buildCompanyGraceConfig>[0],
   plannerVesselId: string | undefined,
+  observation?: { sourcePredicate: SQL },
 ): SQL {
   const company = buildCompanyGraceConfig(companyRow);
   const nowDay = reference.toISOString().slice(0, 10);
@@ -84,9 +85,12 @@ export function workOrderProjection(
       SELECT w.* FROM work_orders w
       WHERE w.data_scope='vessel' AND w.is_deleted IS DISTINCT FROM TRUE
         AND ${workOrderScopePredicate(scope)}
+        ${observation ? sql`AND ${observation.sourcePredicate}` : sql``}
     ),
     linked AS (
       SELECT w.*,j.maintenance_basis AS _j_basis,j.assigned_to AS _j_assigned,
+        ${observation ? sql`j.juuid AS _job_uuid,j.component_id AS _job_component_id,
+          j.component_code AS _job_component_code,j.next_due_date AS _job_next_due_date,` : sql``}
         j.criticality AS _j_criticality,j.next_due_rh AS _j_next_due_rh,
         j.last_done_rh AS _j_last_done_rh,j.interval_running_hour AS _j_interval,
         j.rh_estimated_due_date AS _expected,j.lead_time_value AS _lead_value,
@@ -136,6 +140,18 @@ export function workOrderProjection(
     ),
     parsed AS (
       SELECT linked.*,
+        ${observation ? sql`
+          CASE WHEN COALESCE(NULLIF(maintenance_basis,''),NULLIF(_j_basis,'')) NOT IN ('Running Hours','Dual Frequency')
+            OR COALESCE(NULLIF(maintenance_basis,''),NULLIF(_j_basis,'')) IS NULL THEN 'not applied'
+            WHEN ${workOrderSqlNumber(raw('_component_rh'))} IS NOT NULL THEN 'component.current_cumulative_rh'
+            WHEN ${workOrderSqlNumber(raw('current_reading'))} IS NOT NULL THEN 'work_order.current_reading'
+            ELSE 'missing' END AS _current_rh_source,
+          CASE WHEN COALESCE(NULLIF(maintenance_basis,''),NULLIF(_j_basis,'')) IS DISTINCT FROM 'Running Hours' THEN 'not applied'
+            WHEN ${workOrderSqlNumber(raw('_j_next_due_rh'))} IS NOT NULL THEN 'job.next_due_rh'
+            WHEN ${next} IS NOT NULL AND ${interval}>0 AND ${lastDone}+${interval}>${next} THEN 'job.last_done_rh + interval'
+            WHEN ${next} IS NOT NULL THEN 'work_order.next_due_reading'
+            WHEN ${interval}>0 AND ${lastDone} IS NOT NULL THEN 'job.last_done_rh + interval'
+            ELSE 'missing' END AS _due_rh_source,` : sql``}
         COALESCE(NULLIF(maintenance_basis,''),NULLIF(_j_basis,'')) AS _basis,
         CASE WHEN NULLIF(assigned_to,'') IS NOT NULL AND assigned_to<>'Unassigned'
           THEN assigned_to ELSE COALESCE(NULLIF(_j_assigned,''),'Unassigned') END AS _assigned,

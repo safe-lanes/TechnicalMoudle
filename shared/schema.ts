@@ -1284,6 +1284,10 @@ export const workOrders = pgTable("work_orders", {
   assignedToRankId: text("assigned_to_rank_id"),
   dueDate: text("due_date"), // ISO date string, nullable for fleet jobs
   status: text("status").notNull().default("Active"), // 'Completed' | 'Due' | 'Due (Grace P)' | 'Overdue' | 'Postponed' | 'Pending Approval' | 'Active'
+  // Diagnostic snapshot only. Never workflow authority or a list/display input.
+  currentStatus: text("current_status"),
+  currentStatusAt: timestamp("current_status_at", { withTimezone: true }),
+  currentStatusBasis: jsonb("current_status_basis"),
   dateCompleted: text("date_completed"),
   submittedDate: text("submitted_date"),
   formData: json("form_data"), // Form submission data
@@ -1481,6 +1485,9 @@ export const workOrders = pgTable("work_orders", {
 }));
 
 export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
+  currentStatus: true,
+  currentStatusAt: true,
+  currentStatusBasis: true,
   id: true,
   wouuid: true,
   createdAt: true,

@@ -183,7 +183,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // produce. Imported unconditionally so stopAllSchedulers can reference it either way;
   // start() is role-gated here and re-converged by schedulerRoleWatchdog.
   const { shoreWoDailyScheduler } = await import('./services/shoreWoDailyScheduler');
+  const { workOrderStatusObserver } = await import('./services/workOrderStatusObserver');
   if (isShip) {
+    workOrderStatusObserver.start();
     jobDueScanner.start(JOB_DUE_SCAN_INTERVAL_MS);
     console.log(`[JobDueScanner] Ship instance — scheduler started (interval: ${JOB_DUE_SCAN_INTERVAL_MS / 3600000}h)`);
   } else {
@@ -695,6 +697,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // running against the DB while a fresh process started another — compounding
   // CPU/heap. (The status recalculator scheduler has been removed entirely.)
   const stopAllSchedulers = () => {
+    workOrderStatusObserver.stop();
     console.log('Cleaning up scheduled tasks...');
     schedulerRoleWatchdog.stop(); // first, so it can't restart what we stop below
     jobDueScanner.stop();

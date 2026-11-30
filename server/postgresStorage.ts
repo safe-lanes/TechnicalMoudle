@@ -1,3 +1,4 @@
+import { withoutWorkOrderObservation } from '@shared/workOrders/observationWriteGuard';
 import { randomUUID } from 'crypto';
 import type { RhCascadeExecution, RhCascadeResult } from './modules/running-hours/utils/rhCascadeOperation';
 import { findRhCascadeRequest, saveRhCascadeRequest } from './modules/running-hours/repositories/rhCascadeRequestRepository';
@@ -3285,6 +3286,7 @@ export class PostgresStorage {
   }
 
   async createWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
+    wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
     const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(workOrders).values({
@@ -3314,7 +3316,7 @@ export class PostgresStorage {
     // filter keys off columnType, NOT dataType: Drizzle types PgNumeric as a *string* in JS to
     // preserve precision, so a `dataType === 'number'` test would have missed woCompletionRh —
     // the very field that broke. Computed once, then cached.
-    const sanitizedData = { ...data };
+    const sanitizedData = withoutWorkOrderObservation(data);
     for (const field of getWorkOrderNumericFields()) {
       if (field in sanitizedData && (sanitizedData as any)[field] === '') {
         (sanitizedData as any)[field] = null;
@@ -3345,7 +3347,7 @@ export class PostgresStorage {
       const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const result = await db.insert(workOrders).values({
         workOrderNo: sql`default`,
-        ...wo,
+        ...withoutWorkOrderObservation(wo),
         id,
         wouuid: randomUUID(),
         dataScope: wo.dataScope || 'vessel',
@@ -3400,6 +3402,7 @@ export class PostgresStorage {
   }
 
   async createFleetWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
+    wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
     const id = wo.id || `FWO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(workOrders).values({
@@ -7138,7 +7141,7 @@ export class PostgresStorage {
     const resolvedWouuid = beforeState.wouuid;
 
     // Filter out fields that shouldn't be updated directly
-    const safeUpdateData = { ...updateData };
+    const safeUpdateData = withoutWorkOrderObservation(updateData);
     delete safeUpdateData.id;
     delete safeUpdateData.createdAt;
     delete safeUpdateData.vesselId;
@@ -8645,7 +8648,7 @@ export class PostgresStorage {
       if (!before) throw new Error(`Work order ${params.workOrderId} not found`);
 
       const updated = (await tx.update(workOrders)
-        .set({ ...params.woUpdates, updatedAt: new Date() })
+        .set({ ...withoutWorkOrderObservation(params.woUpdates), updatedAt: new Date() })
         .where(eq(workOrders.wouuid, before.wouuid))
         .returning())[0];
       // tx-JOINED field logs: commit or roll back WITH the writes (same contract as the CR applies).
