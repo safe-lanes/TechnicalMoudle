@@ -13,6 +13,8 @@ type Dependencies = {
   now: () => Date;
 };
 const defaults: Dependencies = { database: getDb, log: logFieldChanges, now: () => new Date() };
+type ObservationRole = 'ship' | 'shore';
+type ObservationOptions = { expectedRole?: ObservationRole; logSource?: string };
 
 /** Explicit deployment opt-in, not an application/user setting. Omitted from
  * normal startup commands. Supply one vessel UUID per approved pilot deployment.
@@ -64,13 +66,17 @@ export class WorkOrderStatusObserver {
     this.timer = null;
   }
 
-  async runOnce(vessels: string[]) {
+  async runOnce(vessels: string[], options: ObservationOptions = {}) {
     if (this.busy || !vessels.length) return { scanned: 0, changed: 0, skipped: true };
     this.busy = true;
     const epoch = this.epoch;
+    const expectedRole = options.expectedRole ?? 'ship';
+    const logSource = options.logSource ?? 'ship-status-observation';
     let scanned = 0, changed = 0, cursor = '', ceiling: string | undefined;
     const reference = this.deps.now();
-    console.info('[WOObservation] Started', { reference: reference.toISOString(), vessels: vessels.length });
+    console.info('[WOObservation] Started', {
+      reference: reference.toISOString(), vessels: vessels.length, expectedRole, logSource,
+    });
     try {
       const db = await this.deps.database();
       for (;;) {
@@ -78,17 +84,24 @@ export class WorkOrderStatusObserver {
         const batch = await db.transaction(async tx => {
           await tx.execute(sql`SET LOCAL statement_timeout='15s'`);
           await tx.execute(sql`SET LOCAL lock_timeout='2s'`);
-          const assertShip = async () => {
+          const assertExpectedRole = async () => {
             if (epoch !== this.epoch) throw new ObservationStopped();
             // Same connection, fail closed. SHARE keeps role stable through commit;
             // a role re-tag waits at most this short batch and stops the next one.
             const result = await tx.execute(sql`SELECT setting_value FROM sync_settings
               WHERE setting_key='instance_id' AND is_deleted=false FOR SHARE`);
             const identity = String(result.rows[0]?.setting_value ?? '').trim();
-            if (!identity.toUpperCase().startsWith('SHIP-') || identity.toUpperCase() === 'SHIP-VESSELNAME')
+            const normalizedIdentity = identity.toUpperCase();
+            const isShip = normalizedIdentity.startsWith('SHIP-') && normalizedIdentity !== 'SHIP-VESSELNAME';
+            const isKnownShore = !!normalizedIdentity
+              && !isShip
+              && normalizedIdentity !== 'UNKNOWN'
+              && normalizedIdentity !== 'SHIP-VESSELNAME'
+              && normalizedIdentity !== 'SHORE-VESSELNAME';
+            if ((expectedRole === 'ship' && !isShip) || (expectedRole === 'shore' && !isKnownShore))
               throw new ObservationStopped();
           };
-          await assertShip();
+          await assertExpectedRole();
           const lock = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(733195) AS acquired`);
           if (lock.rows[0]?.acquired !== true) throw new ObservationStopped();
           if (ceiling === undefined) {
@@ -126,11 +139,11 @@ export class WorkOrderStatusObserver {
               WHERE wouuid=${row.wouuid}`);
             // One connection per batch, sequential logging. Throw => entire batch rollback.
             const logs = await this.deps.log('work_orders', String(row.wouuid), String(row.vessel_id),
-              oldValues, newValues, 'ship-status-observation', tx);
+              oldValues, newValues, logSource, tx);
             if (logs < 1) throw new Error('Changed observation produced no sync field logs');
             changes++;
           }
-          await assertShip();
+          await assertExpectedRole();
           return { count: ids.length, changes, cursor: ids[ids.length - 1] };
         });
         scanned += batch.count; changed += batch.changes; cursor = batch.cursor;
@@ -146,6 +159,19 @@ export class WorkOrderStatusObserver {
       this.busy = false;
       console.info('[WOObservation] Finished', { reference: reference.toISOString(), scanned, changed });
     }
+  }
+
+  /**
+   * Generate Now is a shore-only action in the complete-online installation.
+   * Keep the periodic observer ship-only; this explicit path records the same
+   * diagnostic snapshot on shore after a successful Generate Now run.
+   */
+  runAfterGenerateNow(vesselId: string) {
+    if (!vesselId) return Promise.resolve({ scanned: 0, changed: 0, skipped: true });
+    return this.runOnce([vesselId], {
+      expectedRole: 'shore',
+      logSource: 'shore-generate-now-status-observation',
+    });
   }
 }
 

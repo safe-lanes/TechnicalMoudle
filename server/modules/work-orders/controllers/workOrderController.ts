@@ -122,6 +122,28 @@ export async function generateNow(req: Request, res: Response) {
     });
   }
 
+  // In complete-online deployments, Generate Now is the explicit shore-side
+  // trigger for refreshing the diagnostic status snapshot. Offline deployments
+  // retain the ship-only scheduled observer; this path does not change the
+  // authoritative Work Order status or generation result.
+  let statusRefresh: {
+    outcome: 'completed' | 'skipped' | 'failed';
+    scanned: number;
+    changed: number;
+  };
+  try {
+    const { workOrderStatusObserver } = await import('../../../services/workOrderStatusObserver');
+    const observation = await workOrderStatusObserver.runAfterGenerateNow(vesselId);
+    statusRefresh = {
+      outcome: observation.skipped ? 'skipped' : 'completed',
+      scanned: observation.scanned,
+      changed: observation.changed,
+    };
+  } catch (error: any) {
+    console.warn(`[WOObservation] Generate Now status refresh failed for vessel ${vesselId}: ${error?.message || error}`);
+    statusRefresh = { outcome: 'failed', scanned: 0, changed: 0 };
+  }
+
   const generated = result.calendarWOsGenerated + result.rhWOsGenerated + result.dualWOsGenerated;
   const checked = result.calendarJobsChecked + result.rhJobsChecked + result.dualJobsChecked;
   res.json({
@@ -129,6 +151,7 @@ export async function generateNow(req: Request, res: Response) {
     vesselId,
     generated,
     checked,
+    statusRefresh,
     breakdown: result,
     message: generated > 0
       ? `Generated ${generated} work order(s) from ${checked} due job(s).`

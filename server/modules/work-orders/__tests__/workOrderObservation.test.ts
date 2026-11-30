@@ -209,6 +209,39 @@ describe('ship observer transactions and lifecycle', () => {
     await pool.query('UPDATE sync_settings SET setting_value=$1', [role]);
     expect(await observer().runOnce([vessel])).toMatchObject({ skipped: true, changed: 0 });
   });
+  it('refreshes new eligible work orders after shore Generate Now without changing authoritative status', async () => {
+    await pool.query("UPDATE sync_settings SET setting_value='SHORE'");
+    await insert('work_orders', [wo('generated-after-scan', { due_date: '2026-11-30' })]);
+
+    const result = await observer().runAfterGenerateNow(vessel);
+    const saved = (await pool.query(
+      'SELECT status,current_status,current_status_at FROM work_orders WHERE wouuid=$1',
+      ['generated-after-scan'],
+    )).rows[0];
+    const logs = (await pool.query(
+      'SELECT field_name,changed_by_user_id,instance_id FROM sync_field_log ORDER BY field_name',
+    )).rows;
+
+    expect(result).toMatchObject({ scanned: 1, changed: 1, skipped: false });
+    expect(saved.status).toBe('Active');
+    expect(saved.current_status).toBe('Due');
+    expect(saved.current_status_at).toEqual(reference);
+    expect(logs).toHaveLength(3);
+    expect(logs.every(row =>
+      row.changed_by_user_id === 'shore-generate-now-status-observation' && row.instance_id === 'SHORE',
+    )).toBe(true);
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({
+      scanned: 1, changed: 0, skipped: false,
+    });
+    expect((await pool.query('SELECT count(*)::int AS n FROM sync_field_log')).rows[0].n).toBe(3);
+  });
+  it('keeps the Generate Now refresh shore-only and fails closed for unknown shore identity', async () => {
+    await insert('work_orders', [wo()]);
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({ skipped: true, changed: 0 });
+    await pool.query("UPDATE sync_settings SET setting_value='UNKNOWN'");
+    expect(await observer().runAfterGenerateNow(vessel)).toMatchObject({ skipped: true, changed: 0 });
+    expect((await pool.query('SELECT current_status FROM work_orders')).rows[0].current_status).toBeNull();
+  });
   it('stops after a role re-tag between committed batches and never samples another vessel', async () => {
     await insert('work_orders', [
       ...Array.from({ length: 101 }, (_, i) => wo(`w${String(i).padStart(3, '0')}`)),
