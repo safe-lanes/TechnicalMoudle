@@ -1366,6 +1366,16 @@ export async function updateWorkOrder(id: string, body: any) {
     }
   });
 
+  // Identify draft-only requests before component resolution. Component
+  // resolution is still needed to sanitize draft RH values, but must not add
+  // lookup-derived live Work Order fields to the strict draft payload.
+  const draftDoc = updateData.draftExecutionData;
+  const isDraftOnlySave =
+    draftDoc != null && typeof draftDoc === 'object' && !Array.isArray(draftDoc) &&
+    updateData.status === undefined &&
+    updateData.completionDateTime === undefined &&
+    updateData.dateOfCompletion === undefined;
+
   // Resolve the component before draft handling and numeric validation so B3
   // applicability is enforced consistently on every PATCH path.
   const componentRef = updateData.component || existingWO.component;
@@ -1381,7 +1391,7 @@ export async function updateWorkOrder(id: string, body: any) {
       const vesselComponents = await repo.findComponents(vesselId);
       resolvedComponent = vesselComponents.find((c: any) => c.name === componentRef);
     }
-    if (resolvedComponent) {
+    if (resolvedComponent && !isDraftOnlySave) {
       updateData.componentCode = resolvedComponent.componentCode;
     }
   }
@@ -1403,12 +1413,6 @@ export async function updateWorkOrder(id: string, body: any) {
   // below are deliberately skipped. draftExecutionData:null (clearing) and
   // payloads that also carry status/completion fields fall through to the
   // normal path.
-  const draftDoc = updateData.draftExecutionData;
-  const isDraftOnlySave =
-    draftDoc != null && typeof draftDoc === 'object' && !Array.isArray(draftDoc) &&
-    updateData.status === undefined &&
-    updateData.completionDateTime === undefined &&
-    updateData.dateOfCompletion === undefined;
   if (isDraftOnlySave) {
     // Strict payload check: a draft save must not smuggle in live-column
     // writes. Anything beyond the draft doc + actor metadata is rejected
