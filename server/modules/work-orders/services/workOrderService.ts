@@ -1875,7 +1875,7 @@ export async function updateWorkOrder(id: string, body: any) {
   // own identical check (after its own gates).
   if (isApprovalTransition && existingWO.jobId) {
     try {
-      // 19-Nov-2026: the WO's own copy of the Office Reviewer roles (migration 186) decides first;
+      // 19-Nov-2026: the WO's own copy of the Office Reviewer roles (migration 197) decides first;
       // a WO without a copy keeps today's rule (the Job's roles / old Reviewer Rank).
       const woOwnRoles = normalizeWorkOrderOfficeReviewConfig((existingWO as { officeReviewConfig?: unknown }).officeReviewConfig);
       const linkedJob = woOwnRoles ? null : await repo.findJob(existingWO.jobId);

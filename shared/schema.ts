@@ -1284,7 +1284,7 @@ export const jobs = pgTable("jobs", {
   approver: text("approver"), // Rank who approves the job
   level2ReviewerRankId: text("level2_reviewer_rank_id"), // Retired legacy column; never use as reviewer configuration or fallback
   officeReviewerRoleRuids: jsonb("office_reviewer_role_ruids").$type<string[]>().default([]),
-  // Migration 185: 'any' = Any one (OR, default), 'all' = All (AND). See shared/officeReviewer.ts.
+  // Migration 196: 'any' = Any one (OR, default), 'all' = All (AND). See shared/officeReviewer.ts.
   officeReviewerRule: text("office_reviewer_rule").notNull().default("any"),
   department: text("department"),
   
@@ -1461,7 +1461,7 @@ export const workOrders = pgTable("work_orders", {
   // (woCompletionRh ?? completion reading). Section B3 Current Reading remains only
   // the equipment-RH-record update source.
   woCompletionRh: decimal("wo_completion_rh", { precision: 10, scale: 2 }),
-  // Migration 186: the WO's own copy of its Job's Office Reviewer roles + rule, taken when the WO
+  // Migration 197: the WO's own copy of its Job's Office Reviewer roles + rule, taken when the WO
   // is generated. NULL = none (generated before this change, or the Job had no roles then).
   officeReviewConfig: jsonb("office_review_config").$type<{ roles: string[]; rule: "any" | "all" } | null>(),
   // RH accuracy (migration 139): date the Current Reading was taken (ISO string);

@@ -3296,7 +3296,7 @@ export class PostgresStorage {
   }
 
   /**
-   * 19-Nov-2026 (migration 186): a new work order takes its OWN copy of the Job's Office Reviewer
+   * 19-Nov-2026 (migration 197): a new work order takes its OWN copy of the Job's Office Reviewer
    * roles + rule. ALWAYS read from the Job here: a value sent on the payload is ignored, so the
    * reviewers can never be chosen by whoever creates the work order. Fleet work orders and work
    * orders without a Job get none. Never blocks WO creation: a failed lookup leaves it empty.
@@ -3346,7 +3346,7 @@ export class PostgresStorage {
     // preserve precision, so a `dataType === 'number'` test would have missed woCompletionRh —
     // the very field that broke. Computed once, then cached.
     const sanitizedData = withoutWorkOrderObservation(data);
-    // Migration 186: the WO's copy of the Office Reviewer roles is set once, when the WO is
+    // Migration 197: the WO's copy of the Office Reviewer roles is set once, when the WO is
     // generated. It is never changed by an update (not from the form, not from a service).
     delete (sanitizedData as { officeReviewConfig?: unknown }).officeReviewConfig;
     for (const field of getWorkOrderNumericFields()) {

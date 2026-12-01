@@ -5,7 +5,7 @@
  * "Pending Office Review" exactly as before. What changes is WHO completes that review:
  *
  *   - The WO has its own copy of the Job's Office Reviewer roles + rule (taken when the WO was
- *     generated, migration 186) AND the company has set up "Work Order Office Review" in
+ *     generated, migration 197) AND the company has set up "Work Order Office Review" in
  *     Admin → Approval Workflow  →  the review runs through the approval workflow: one approval
  *     per role, Any one / All, only users holding a waiting role on the WO's vessel.
  *   - Anything else (WO generated before this change, Job had no roles then, workflow not set up

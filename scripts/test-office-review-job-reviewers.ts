@@ -95,7 +95,7 @@ async function cleanup() {
   const setJob = (roleIds: string[], rule: 'any' | 'all') =>
     sql(`UPDATE jobs SET office_reviewer_role_ruids=$2, office_reviewer_rule=$3 WHERE juuid=$1`, [job.juuid, JSON.stringify(roleIds), rule]);
   // A fixture WO "generated now": it takes its own copy of the Job's roles + rule as they are at
-  // this moment (what storage.createWorkOrder does). copy=false = a WO generated before migration 186.
+  // this moment (what storage.createWorkOrder does). copy=false = a WO generated before migration 197.
   const newWo = async (copy = true) => {
     const wouuid = randomUUID();
     const id = `${TAG}-${wouuid.slice(0, 8)}`;

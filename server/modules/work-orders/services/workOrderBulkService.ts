@@ -146,7 +146,7 @@ export async function bulkApprove(workOrderIds: string[], approver?: string, app
       }
 
       // Check if linked job requires Level 2 Office Review
-      // 19-Nov-2026: the WO's own copy of the Office Reviewer roles decides first (migration 186).
+      // 19-Nov-2026: the WO's own copy of the Office Reviewer roles decides first (migration 197).
       let requiresLevel2Review = woHasOfficeReviewRoles(existingWO);
       if (!requiresLevel2Review && existingWO.jobId) {
         try {

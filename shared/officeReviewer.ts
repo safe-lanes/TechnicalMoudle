@@ -4,7 +4,7 @@ import { z } from "zod";
  * 18-Nov-2026 (Jeevan): how the Job's Office Reviewer roles approve, like the approval workflow:
  *   'any' = Any one (OR) — one of the roles approving is enough (DEFAULT, = behaviour before)
  *   'all' = All (AND)    — each role must approve (different people)
- * Only meaningful with 2+ roles. Stored in jobs.office_reviewer_rule (migration 185).
+ * Only meaningful with 2+ roles. Stored in jobs.office_reviewer_rule (migration 196).
  */
 export const OFFICE_REVIEWER_RULES = ["any", "all"] as const;
 export type OfficeReviewerRule = (typeof OFFICE_REVIEWER_RULES)[number];
@@ -32,7 +32,7 @@ export function normalizeOfficeReviewerRule(value: unknown): OfficeReviewerRule 
 
 /**
  * 19-Nov-2026 (Jeevan): the work order's OWN copy of the Job's Office Reviewer roles and rule,
- * taken when the work order is generated (work_orders.office_review_config, migration 186).
+ * taken when the work order is generated (work_orders.office_review_config, migration 197).
  * null = no configuration on this work order → one-click office review.
  */
 export type WorkOrderOfficeReviewConfig = { roles: string[]; rule: OfficeReviewerRule };

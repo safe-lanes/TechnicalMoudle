@@ -128,7 +128,7 @@ async function cleanupShore() {
     edges: [{ from: 'step-1', to: 'end' }],
   };
   check("office: workflow saved (one step: Job's Office Reviewers)", (await call(SHORE, 'POST', '/approval-engine/workflows', chain, ADMIN)).status === 201);
-  check('vessel has the new work order field (migration 186)', shipSql(`SELECT count(*) FROM information_schema.columns WHERE table_name='work_orders' AND column_name='office_review_config'`) === '1');
+  check('vessel has the new work order field (migration 197)', shipSql(`SELECT count(*) FROM information_schema.columns WHERE table_name='work_orders' AND column_name='office_review_config'`) === '1');
   check('baseline sync', (await sync('baseline')).success === true);
 
   // Two Jobs with no open work order: one gets reviewer roles, one stays without.
