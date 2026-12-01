@@ -22,6 +22,11 @@ import { validateComponentDepartment } from './componentDepartmentMaster';
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY } from '@shared/dateUtils';
 import { getAllRanks } from '../../ranks/service';
 import { resolveJobAttachmentNames } from '../../jobs/services/jobWorkInstructionService';
+import {
+  loadVesselMasterListSnapshot,
+  validateMasterListField,
+  type VesselMasterListSnapshot,
+} from './vesselMasterListValidation';
 
 /**
  * Validate a row's Maker Code / Maker Name reference against the Maker List master.
@@ -130,7 +135,12 @@ export async function validateData(
   vesselId?: string,
   options: { activeDepartmentKeys?: readonly string[] } = {},
 ) {
-  const results = {
+  const results: {
+    columns: string[];
+    summary: { ok: number; warnings: number; errors: number };
+    rows: any[];
+    masterListFingerprint?: string;
+  } = {
     columns: [] as string[],
     summary: { ok: 0, warnings: 0, errors: 0 },
     rows: [] as any[]
@@ -143,6 +153,11 @@ export async function validateData(
 
   // Get columns from first row
   results.columns = Object.keys(data[0]);
+  let vesselMasterListSnapshot: VesselMasterListSnapshot | undefined;
+  if (type === 'jobs' || type === 'spares') {
+    vesselMasterListSnapshot = await loadVesselMasterListSnapshot(type);
+    results.masterListFingerprint = vesselMasterListSnapshot.fingerprint;
+  }
 
   // Filter out instruction/description rows based on the type
   // Each type has a different primary key field to check
@@ -1078,15 +1093,29 @@ export async function validateData(
         normalized['Part Number'] = String(row['Part Number']).trim();
       }
 
-      // UOM - validate against UOM_LIST (support both UOM and Unit Of Measurement)
-      const uomField = row['UOM'] || row['Unit Of Measurement'];
-      if (uomField) {
-        const uomValue = String(uomField).toLowerCase().trim();
-        if (!UOM_LIST.includes(uomValue)) {
-          errors.push(`Row ${rowNum}: Invalid UOM. Allowed: ${UOM_LIST.join(', ')}`);
-        } else {
-          normalized['UOM'] = uomValue.toUpperCase();
-        }
+      // UOM is optional. Validate either supported column name against the active UOM master list.
+      const uomInputs = ([
+        { field: 'UOM', value: row['UOM'] },
+        { field: 'Unit Of Measurement', value: row['Unit Of Measurement'] },
+      ] as const).filter(({ value }) =>
+        value !== undefined && value !== null && String(value).trim() !== ''
+      );
+      const normalizedUomValues: string[] = [];
+      for (const { field, value } of uomInputs) {
+        const uomResult = validateMasterListField(
+          value,
+          field,
+          'unitOfMeasurement',
+          rowNum,
+          vesselMasterListSnapshot!,
+        );
+        if (uomResult.error) errors.push(uomResult.error);
+        else if (uomResult.normalized) normalizedUomValues.push(uomResult.normalized);
+      }
+      if (new Set(normalizedUomValues).size > 1) {
+        errors.push(`Row ${rowNum}: UOM and Unit Of Measurement values must match.`);
+      } else if (normalizedUomValues.length > 0) {
+        normalized['UOM'] = normalizedUomValues[0];
       }
 
       // Validate numeric fields
@@ -1794,14 +1823,20 @@ export async function validateData(
         }
       }
 
-      // Task Type - required
-      const validTaskTypes = ['Inspection', 'Overhaul', 'Service', 'Test', 'Renew/Replace', 'Measurement/Calibration', 'Megger Test', 'Cleaning', 'Lubrication', 'Survey', 'Analysis', 'Checks'];
-      if (!row['Task Type']) {
+      // Task Type is required and must match an active Master List display value.
+      const taskTypeValue = row['Task Type'];
+      if (taskTypeValue === undefined || taskTypeValue === null || String(taskTypeValue).trim() === '') {
         errors.push(`Row ${rowNum}: Task Type is required`);
-      } else if (!validTaskTypes.includes(row['Task Type'])) {
-        errors.push(`Row ${rowNum}: Invalid Task Type. Allowed: ${validTaskTypes.join(', ')}`);
       } else {
-        normalized['Task Type'] = row['Task Type'];
+        const taskTypeResult = validateMasterListField(
+          taskTypeValue,
+          'Task Type',
+          'taskType',
+          rowNum,
+          vesselMasterListSnapshot!,
+        );
+        if (taskTypeResult.error) errors.push(taskTypeResult.error);
+        else if (taskTypeResult.normalized) normalized['Task Type'] = taskTypeResult.normalized;
       }
 
       // Assigned To - must match one of the valid configured ranks (spec item 7)
@@ -1871,12 +1906,18 @@ export async function validateData(
         normalized['Brief Work Description'] = String(row['Brief Work Description']).trim();
       }
 
-      // Department is optional
-      const validDepartmentsJobs = ['Engine', 'Deck', 'Electrical', 'C/E', '2/E', '3/E', '4/E', 'ETO'];
-      if (row['Department'] && !validDepartmentsJobs.includes(row['Department'])) {
-        errors.push(`Row ${rowNum}: Invalid Department. Allowed: ${validDepartmentsJobs.join(', ')}`);
-      } else if (row['Department']) {
-        normalized['Department'] = row['Department'];
+      // Department is optional; a supplied value must match the active Job Department master list.
+      const departmentValue = row['Department'];
+      if (departmentValue !== undefined && departmentValue !== null && String(departmentValue).trim() !== '') {
+        const departmentResult = validateMasterListField(
+          departmentValue,
+          'Department',
+          'jobsDepartment',
+          rowNum,
+          vesselMasterListSnapshot!,
+        );
+        if (departmentResult.error) errors.push(departmentResult.error);
+        else if (departmentResult.normalized) normalized['Department'] = departmentResult.normalized;
       }
       
       // Criticality - accepts Yes/No, Y/N, True/False, 1/0 (spec item 12).
@@ -1910,6 +1951,9 @@ export async function validateData(
           normalized[key] = row[key];
         }
       });
+      if (row['Department'] === undefined || row['Department'] === null || String(row['Department']).trim() === '') {
+        normalized['Department'] = '';
+      }
 
       // Component Name (spec item 4): enforce the master value AFTER the copy loop so any
       // value carried over from the file is overwritten. Null when the component is unknown.

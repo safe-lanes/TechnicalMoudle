@@ -38,6 +38,13 @@ import {
   addDepartmentDropdownToComponentTemplate,
   loadActiveDepartmentKeys,
 } from '../services/componentDepartmentMaster';
+import {
+  assertVesselMasterListSnapshotCurrent,
+  isVesselMasterListImportType,
+  MasterListValuesUnavailableError,
+  selectValidatedImportRows,
+  StaleMasterListValidationError,
+} from '../services/vesselMasterListValidation';
 import { performImport, storeImportHistory } from '../services/importService';
 import { getImportHistory, getHistoryFile } from '../services/historyService';
 import { createRecordSnapshot } from '../services/undoService';
@@ -876,6 +883,7 @@ export async function dryRun(req: Request, res: Response) {
       vesselId,
       data, // raw data
       normalizedData: results.rows.filter(r => r.status !== 'error').map(r => r.normalized), // normalized data without errors
+      masterListFingerprint: results.masterListFingerprint,
       results,
       file: file.buffer,
       originalName: file.originalname,
@@ -900,6 +908,9 @@ export async function dryRun(req: Request, res: Response) {
     });
   } catch (error) {
     console.error('Dry-run error:', error);
+    if (error instanceof MasterListValuesUnavailableError) {
+      return res.status(503).json({ error: error.message });
+    }
     res.status(500).json({ error: 'Failed to process file' });
   }
 }
@@ -919,18 +930,30 @@ export async function doImport(req: Request, res: Response) {
       return res.status(400).json({ error: 'Invalid or expired file token' });
     }
 
+    const effectiveType = cachedData.type || type;
+    if (isVesselMasterListImportType(effectiveType)) {
+      try {
+        await captureTenantFromReq(req)(() =>
+          assertVesselMasterListSnapshotCurrent(effectiveType, cachedData.masterListFingerprint)
+        );
+      } catch (error) {
+        if (error instanceof StaleMasterListValidationError) {
+          return res.status(409).json({ error: error.message });
+        }
+        if (error instanceof MasterListValuesUnavailableError) {
+          return res.status(503).json({ error: error.message });
+        }
+        throw error;
+      }
+    }
+
     // Prepare data for import
     let dataToImport = cachedData.normalizedData || cachedData.data;
 
     // If rowIndices is provided, filter to only include those rows (partial import)
     if (rowIndices && Array.isArray(rowIndices)) {
       console.log(`📋 Partial import: filtering ${rowIndices.length} rows out of ${dataToImport.length} total`);
-      
-      // Filter normalized data to only include specified row indices
-      dataToImport = dataToImport.filter((_: any, index: number) => {
-        // Row indices are 1-based in validation results, but 0-based in array
-        return rowIndices.includes(index + 1);
-      });
+      dataToImport = selectValidatedImportRows(effectiveType, dataToImport, rowIndices);
 
       console.log(`✅ Filtered data: ${dataToImport.length} rows ready for import`);
     } else {
@@ -942,8 +965,6 @@ export async function doImport(req: Request, res: Response) {
 
     // Use cached type for consistency - this is the effective type determined during dry-run
     // (may differ from request type if sheet name indicated a different data type)
-    const effectiveType = cachedData.type || type;
-    
     // Log import details for debugging Issue #11
     console.log(`📦 [BULK_IMPORT] Starting import:`);
     console.log(`   RequestType: ${type}`);
@@ -1071,10 +1092,26 @@ export async function doImportStream(req: Request, res: Response) {
       return res.end();
     }
 
+    const effectiveType = cachedData.type || type;
+    if (isVesselMasterListImportType(effectiveType)) {
+      try {
+        await runInTenant(() =>
+          assertVesselMasterListSnapshotCurrent(effectiveType, cachedData.masterListFingerprint)
+        );
+      } catch (error: any) {
+        const message = error instanceof StaleMasterListValidationError ||
+          error instanceof MasterListValuesUnavailableError
+          ? error.message
+          : 'Could not verify current Master List values. Run the dry run again before importing.';
+        sendEvent('error', { message });
+        return res.end();
+      }
+    }
+
     let dataToImport = cachedData.normalizedData || cachedData.data;
 
     if (rowIndices && Array.isArray(rowIndices)) {
-      dataToImport = dataToImport.filter((_: any, index: number) => rowIndices.includes(index + 1));
+      dataToImport = selectValidatedImportRows(effectiveType, dataToImport, rowIndices);
     } else {
       if (cachedData.results.summary.errors > 0) {
         sendEvent('error', { message: 'Cannot import file with errors. Use rowIndices parameter to import only valid rows.' });
@@ -1082,7 +1119,6 @@ export async function doImportStream(req: Request, res: Response) {
       }
     }
 
-    const effectiveType = cachedData.type || type;
     const totalRows = dataToImport.length;
 
     // Send historyId on the very first progress event so the client can
