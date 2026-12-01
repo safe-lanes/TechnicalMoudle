@@ -4,6 +4,8 @@ import { runningHoursAudit, componentMaintenanceHistory, rotationalItems } from 
 import { desc, asc, eq, and, gte, lte, or, ilike, sql, inArray } from 'drizzle-orm';
 import type { InsertRunningHoursAudit, RunningHoursAudit, Component } from '@shared/schema';
 import { readingDayLocalExpr, targetReadingDay } from './dateUpdatedLocalSql';
+import type { RhCascadeExecution, RhCascadeResult } from '../utils/rhCascadeOperation';
+export { findRhCascadeRequest } from './rhCascadeRequestRepository';
 
 // ── Component Queries ──
 
@@ -393,12 +395,7 @@ export async function cascadeRunningHoursUpdate(params: {
   oldMeterFinal?: string;
   newMeterStart?: string;
   rhValidationBypassed?: boolean;
-}): Promise<{
-  updatedComponents: number;
-  auditsCreated: number;
-  workOrdersGenerated: number;
-  workOrders: any[];
-}> {
+} & RhCascadeExecution): Promise<RhCascadeResult> {
   return storage.cascadeRunningHoursUpdate(params);
 }
 

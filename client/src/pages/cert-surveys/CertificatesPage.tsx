@@ -14,7 +14,8 @@ import { useUIRole } from "@/contexts/UIRoleContext";
 import { usePermissions } from '@/contexts/PermissionsContext';
 import { apiRequest, queryClient, invalidateByUrlPrefix } from '@/lib/queryClient';
 import { useToast } from '@/hooks/use-toast';
-import { FileAttachmentDialog, FileAttachment } from '@/components/FileAttachmentDialog';
+import { FileAttachmentDialog, FileAttachment, createImmediateAttachmentQueue, createPrivateAttachmentContext } from '@/components/FileAttachmentDialog';
+import { getAccessToken } from '@/lib/authToken';
 import { pdfReportGenerator } from '@/lib/pdfReportGenerator';
 import type { TableColumn } from '@/lib/pdfReportGenerator';
 import {
@@ -324,6 +325,7 @@ export default function CertificatesPage() {
   const pageSize = 100;
   const { toast } = useToast();
   const certInvalidateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const attachmentQueue = useRef(createImmediateAttachmentQueue());
 
   useEffect(() => {
     return () => {
@@ -617,6 +619,31 @@ export default function CertificatesPage() {
     
     return sorted;
   }, [certificates, selectedVesselNames, dueInFilter]);
+
+  const privateFiles = selectedCertificate ? createPrivateAttachmentContext({
+    url: `/technical/api/certificates/${encodeURIComponent(getCertificateApiId(selectedCertificate))}`,
+    attachments: selectedCertificate.attachments || [],
+    canEdit: canEditCert,
+    headers: (): Record<string, string> => {
+      const token = getAccessToken();
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    },
+    save: async attachments => {
+      const response = await updateCertificateMutation.mutateAsync({
+        id: getCertificateApiId(selectedCertificate), updates: { attachments },
+      });
+      const row = await response.json();
+      if (!Array.isArray(row.attachments)) throw new Error('File save response unavailable');
+      return row.attachments;
+    },
+    committed: attachments => {
+      const id = getCertificateApiId(selectedCertificate);
+      setSelectedCertificate(current => current && getCertificateApiId(current) === id ? { ...current, attachments } : current);
+      queryClient.setQueriesData<CertificatesApiResponse>({ queryKey: ['/technical/api/certificates'] }, old =>
+        old ? { ...old, certificates: old.certificates.map(row =>
+          getCertificateApiId(row) === id ? { ...row, attachments } : row) } : old);
+    },
+  }) : undefined;
 
   const columnDefs: ColDef[] = useMemo(() => [
     {
@@ -1207,6 +1234,8 @@ export default function CertificatesPage() {
         itemName={selectedCertificate?.certificateName || ''}
         attachments={selectedCertificate?.attachments || []}
         onAttachmentsChange={handleAttachmentsChange}
+        privateFiles={privateFiles}
+        privateQueue={attachmentQueue.current}
       />
     </div>
   );

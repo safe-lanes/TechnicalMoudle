@@ -404,4 +404,93 @@ describe('PATCH Work Order B2 snapshot validation', () => {
 
     expect(repo.update).not.toHaveBeenCalled();
   });
+
+  it('persists a draft-only update when component resolution succeeds without changing live fields', async () => {
+    const existingWO = {
+      id: 'wo-1',
+      wouuid: 'wo-uuid',
+      workOrderNo: 'WO-001',
+      status: 'Overdue',
+      component: 'Main Engine',
+      componentCode: '651.001',
+      vesselId: 'vessel-1',
+      completionDateTime: '2026-06-01T08:00:00.000Z',
+      dateCompleted: '2026-06-01T08:00:00.000Z',
+      runningHours: '7000',
+      dueDate: '2026-05-01',
+      nextDueDate: '2026-11-01',
+      draftExecutionData: null,
+    };
+    repo.findById.mockResolvedValue(existingWO);
+    repo.findComponent.mockResolvedValue({
+      cuuid: 'component-1',
+      name: 'Main Engine',
+      componentCode: '651.001',
+      rhCounterType: 'MASTER',
+    });
+    const draftExecutionData = {
+      workCarriedOut: 'Inspected the engine.',
+      currentReading: '7050',
+      currentReadingDate: '2026-11-30',
+    };
+    repo.update.mockImplementation(async (_id, updates) => ({
+      ...existingWO,
+      ...updates,
+    }));
+
+    const { updateWorkOrder } = await import('../services/workOrderService');
+    const saved = await updateWorkOrder('wo-1', {
+      draftExecutionData,
+      userId: 'Chief Engineer',
+      userRole: 'Office',
+      userUuid: 'user-uuid',
+    });
+
+    expect(repo.findComponent).toHaveBeenCalledWith('Main Engine');
+    expect(repo.update).toHaveBeenCalledTimes(1);
+    const persistedPatch = repo.update.mock.calls[0][1];
+    expect(Object.keys(persistedPatch)).toEqual(['draftExecutionData']);
+    expect(persistedPatch.draftExecutionData).toMatchObject({
+      workCarriedOut: 'Inspected the engine.',
+      currentReading: '7050',
+      currentReadingDate: '2026-11-30',
+    });
+    expect(saved).toMatchObject({
+      status: 'Overdue',
+      completionDateTime: existingWO.completionDateTime,
+      dateCompleted: existingWO.dateCompleted,
+      runningHours: existingWO.runningHours,
+      dueDate: existingWO.dueDate,
+      nextDueDate: existingWO.nextDueDate,
+    });
+  });
+
+  it('continues rejecting an explicitly supplied component field on a draft-only request', async () => {
+    repo.findById.mockResolvedValue({
+      id: 'wo-1',
+      wouuid: 'wo-uuid',
+      status: 'Due',
+      component: 'Main Engine',
+      componentCode: '651.001',
+      vesselId: 'vessel-1',
+    });
+    repo.findComponent.mockResolvedValue({
+      cuuid: 'component-1',
+      name: 'Main Engine',
+      componentCode: '651.001',
+      rhCounterType: 'MASTER',
+    });
+
+    const { updateWorkOrder } = await import('../services/workOrderService');
+    await expect(updateWorkOrder('wo-1', {
+      draftExecutionData: { workCarriedOut: 'Draft note.' },
+      componentCode: '651.001',
+      userId: 'Chief Engineer',
+      userRole: 'Office',
+      userUuid: 'user-uuid',
+    })).rejects.toMatchObject({
+      message: 'Draft save must contain only draftExecutionData',
+    });
+    expect(repo.update).not.toHaveBeenCalled();
+  });
 });

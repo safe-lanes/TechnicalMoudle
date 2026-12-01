@@ -13,6 +13,7 @@ import { getPool } from '../../db';
 import { getTableSyncConfig, getIdentityColumn } from '../../../shared/syncConfig';
 import { syncDiag } from './syncDiagLogger';
 import { safeParseDate } from '../running-hours/utils/rhValidation';
+import { isFormsMasterTable } from "@shared/syncConfig";
 import {
   isCompletedWorkOrderStatus,
   isValidCompletedWorkOrderDate,
@@ -64,7 +65,9 @@ const columnMetaCache = new Map<string, ColumnMeta>();
 export async function getColumnMeta(pool: any, tableName: string): Promise<ColumnMeta> {
   const cached = columnMetaCache.get(tableName);
   // A pre-upgrade cache must not strip the new fields after schema-first rollout.
-  if (cached && (!(tableName === 'spares' || tableName === 'fleet_spares') ||
+  if (cached &&
+      (tableName !== 'defects' || cached.allCols.has('part_c_attachments')) &&
+      (!(tableName === 'spares' || tableName === 'fleet_spares') ||
       (cached.allCols.has('spare_category') && cached.allCols.has('optimum_qty')))) return cached;
 
   let identityAlwaysCols = new Set<string>();
@@ -303,7 +306,9 @@ export function evaluateJobTrackingGuard(localRow: Record<string, any>, incoming
 
 export async function applyOneWayRows(
   tableName: string,
-  rows: any[]
+  rows: any[],
+  vesselId?: string,
+  formsMasterRoleReferences?: ReadonlySet<string>,
 ): Promise<ApplyResult> {
   if (rows.length === 0) return { inserted: 0, updated: 0, softDeleted: 0, silentNoOps: 0, errors: [] };
 
@@ -325,6 +330,15 @@ export async function applyOneWayRows(
 
   // Schema-aware column metadata (GENERATED ALWAYS + JSON detection)
   const meta = await getColumnMeta(pool, tableName);
+  if (tableName === 'component_class_regulatory_attachments') {
+    const { applySectionHAttachmentRows } = await import('./sectionHAttachmentSync');
+    if (!vesselId) throw new Error('Section H attachments require a canonical batch/provisioning vessel scope.');
+    return applySectionHAttachmentRows(pool, rows, meta.allCols, vesselId);
+  }
+  if (tableName === 'component_class_regulatory') {
+    const { applyClassRegulatoryRows } = await import('./classRegulatorySync');
+    return applyClassRegulatoryRows(pool, rows, meta.allCols);
+  }
   if ((tableName === 'spares' || tableName === 'fleet_spares') &&
       rows.some(r => ['spareCategory', 'optimumQty', 'spare_category', 'optimum_qty'].some(k => Object.hasOwn(r, k))) &&
       (!meta.allCols.has('spare_category') || !meta.allCols.has('optimum_qty'))) {
@@ -369,6 +383,10 @@ export async function applyOneWayRows(
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
+    // Absent catalogue tombstones reserve identifiers. Retired role rows must
+    // also land when this catalogue explicitly references them (not all roles).
+    const retainTombstone = isFormsMasterTable(tableName) ||
+      (tableName === 'admn_role_master' && formsMasterRoleReferences?.has(String(row.ruid)) === true);
     try {
       // Check if this is a soft-delete marker
       const isDeleted = row.is_deleted === true || row.isDeleted === true;
@@ -430,7 +448,7 @@ export async function applyOneWayRows(
         continue;
       }
       if (existCheck.rows.length > 0) {
-        if (isDeleted) {
+        if (isDeleted && !retainTombstone) {
           // Soft-delete: Jobs must also be inactive so the receiving instance
           // preserves the same lifecycle invariant as the shore-side delete.
           await pool.query(
@@ -554,7 +572,7 @@ export async function applyOneWayRows(
           result.updated++;
         }
       } else {
-        if (isDeleted) {
+        if (isDeleted && !retainTombstone) {
           // Row doesn't exist and is deleted — skip
           result.softDeleted++;
           continue;

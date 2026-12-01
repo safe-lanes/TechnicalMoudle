@@ -1068,7 +1068,8 @@ export async function preparePullData(
   /** 13-Oct-2026: what the pulling ship understands. ABSENT (old ship) → UUID-keyed changes of tables whose identity
    *  moved to a UUID (component_documents) are HELD BACK — left pending and re-offered after the ship updates — since
    *  an old ship matches them by its integer id and would fail on a UUID value. */
-  capabilities?: string[]
+  capabilities?: string[],
+  authenticatedDefectPeer = false,
 ) {
   // Validate batch
   const batch = await repo.getBatch(batchUuid);
@@ -1097,7 +1098,17 @@ export async function preparePullData(
   // 1. Gather ONE_WAY_SHORE_TO_SHIP full-row snapshots (148: per-table watermarks,
   //    falling back to the shared floor for any table without one)
   const oneWayGather = await gatherOneWayShoreRows(vesselId, lastCheckpoint, tableCheckpoints);
-  const oneWayRows = oneWayGather.batches;
+  let oneWayRows = oneWayGather.batches;
+  if (!capabilities?.includes('section_h_attachments_v1') &&
+      oneWayRows.some(batch => batch.tableName === 'component_class_regulatory_attachments' && batch.rows.length > 0)) {
+    oneWayRows = oneWayRows.filter(batch => batch.tableName !== 'component_class_regulatory_attachments');
+    delete oneWayGather.tableMax['component_class_regulatory_attachments'];
+    syncDiag('Section H attachments held pending: vessel must support section_h_attachments_v1 and migration 190. Other entities continue.');
+  }
+  if (!capabilities?.includes('component_class_regulatory_uuid_v1') &&
+      oneWayRows.some(batch => batch.tableName === 'component_class_regulatory' && batch.rows.length > 0)) {
+    throw Object.assign(new Error('Section H synchronization is pending: upgrade, migrate and reconcile this vessel before retrying. No regulatory changes have been acknowledged.'), { statusCode: 409 });
+  }
 
   // 2. Gather shore's BOTH_EDITABLE field logs (excluding ship's own changes)
   //    Pass vesselCode so logs stored with vessel_code (instead of UUID) are also found
@@ -1107,7 +1118,9 @@ export async function preparePullData(
     shipInstanceId,
     vesselCode
   );
-  let shoreFieldLogs = shoreFieldLogsRaw.map(normalizeFieldLog);
+  const defectReady = authenticatedDefectPeer && (await (await import('./defectFileReadiness')).defectReadiness(vesselId)).ready;
+  const { filterDefectLogs } = await import('./defectMetadataCompatibility');
+  let shoreFieldLogs = filterDefectLogs(shoreFieldLogsRaw.map(normalizeFieldLog), defectReady);
   if (!capabilities?.includes('spare_classification_pair') &&
       (shoreFieldLogs.some(log => log.tableName === 'spares' &&
         ['spareCategory', 'optimumQty', 'spare_category', 'optimum_qty'].includes(log.fieldName)) ||
@@ -1214,6 +1227,16 @@ export async function preparePullData(
   }
 
   // Update batch stats
+  // Exact delivered defect log IDs, not just row IDs: a base-row acknowledgement
+  // must not acknowledge a C1/default/external field withheld from an older peer.
+  {
+    const { syncSettings } = await import('@shared/schema');
+    const db = await (await import('../../db')).getDb();
+    const key = `defects_peer_report:delivery-${batchUuid}`;
+    const value = JSON.stringify({ logUuids: nonConflictingLogs.filter(l => l.tableName === 'defects').map(l => l.logUuid) });
+    await db.insert(syncSettings).values({ settingKey: key, settingValue: value, settingType: 'json', isEditable: false })
+      .onConflictDoUpdate({ target: syncSettings.settingKey, set: { settingValue: value } });
+  }
   await repo.updateBatch(batchUuid, {
     recordsSent: nonConflictingLogs.length + oneWayRows.reduce((sum, t) => sum + t.rows.length, 0),
     conflictsFound: conflicts.length,
@@ -1408,6 +1431,13 @@ export async function completeSyncSession(
     // Legacy ship (marks the whole window): never mark changes that were held back from it (13-Oct-2026).
     logsToMark = holdBackForOldShip(shoreLogs, undefined).logs;
   }
+  // A row acknowledgement must never acknowledge C1/external fields held from an
+  // older peer, including explicit [] defaults on initial insertion.
+  logsToMark = (await import('./defectMetadataCompatibility')).filterDefectLogs(logsToMark,
+    (await (await import('./defectFileReadiness')).defectReadiness(vesselId)).ready);
+  const delivered = await repo.getSetting(`defects_peer_report:delivery-${batchUuid}`);
+  const deliveredIds = new Set<string>(delivered ? JSON.parse(delivered).logUuids : []);
+  logsToMark = logsToMark.filter(l => l.tableName !== 'defects' || deliveredIds.has(l.logUuid));
   syncDiag(`COMPLETE-SESSION: ${shoreLogs.length} shore logs in window; marking ${logsToMark.length} synced (ack=${Array.isArray(appliedRowUuids) ? appliedRowUuids.length : 'legacy-all'})`);
   if (logsToMark.length > 0) {
     await repo.markFieldLogsSynced(
@@ -1597,7 +1627,8 @@ async function gatherOneWayShoreRows(
       // Per-table watermark (148) with fallback to the shared floor. Missing row =
       // "never diverged from the single checkpoint", so behaviour is unchanged.
       const sinceForTable =
-        (tableCheckpoints && tableCheckpoints[config.tableName]) || sinceCheckpoint;
+        (tableCheckpoints && tableCheckpoints[config.tableName]) ||
+        (config.tableName === 'component_class_regulatory_attachments' ? new Date(0) : sinceCheckpoint);
 
       const vesselCol = config.vesselScopeColumn;
 
@@ -1638,6 +1669,10 @@ async function gatherOneWayShoreRows(
       }
 
       const result = await pool.query(query, params);
+      if (config.tableName === 'component_class_regulatory' &&
+          result.rows.some(row => !row.ccruuid)) {
+        throw new Error('Section H requires historical UUID reconciliation; no checkpoint has advanced.');
+      }
       if (result.rows.length > 0) {
         // Rows are ORDER BY updated_at ASC, so the LAST row carries the max we are
         // actually delivering. Advancing to this (not to now) means a LIMIT-5000
@@ -1665,6 +1700,7 @@ async function gatherOneWayShoreRows(
       // Best-effort: skip tables that don't exist yet or have schema issues.
       // NOTE: a table that throws records NO tableMax, so its watermark is not advanced
       // — a schema error can never step the checkpoint over rows it failed to read.
+      if (config.tableName === 'component_class_regulatory') throw err;
       console.warn(`[Sync Pull] Skipping one-way table ${config.tableName}: ${err.message}`);
     }
   }

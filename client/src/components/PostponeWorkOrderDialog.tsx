@@ -1,3 +1,4 @@
+import { uploadDocumentWithScanFeedback, documentScanSuccess } from '@/lib/documentUploadScan';
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { ApprovalProcessSection, useWorkOrderApprovalProcess } from "@/components/approvals/ApprovalProcessSection";
 import { WithdrawRequestPanel } from "@/components/approvals/WithdrawRequestPanel";
@@ -372,13 +373,14 @@ const PostponeWorkOrderDialog: React.FC<PostponeWorkOrderDialogProps> = ({
 
     setIsUploading(true);
     let uploadedCount = 0;
+    let lastUploadResponse: Response | undefined;
     try {
       for (const file of filesToUpload) {
         const fd = new FormData();
         fd.append("file", file);
         fd.append("documentType", DOC_TYPE);
         fd.append("vesselId", vesselId);
-        const response = await fetch(`/technical/api/work-orders/${workOrder.id}/documents`, {
+        const response = await uploadDocumentWithScanFeedback(`/technical/api/work-orders/${workOrder.id}/documents`, {
           method: "POST",
           body: fd,
         });
@@ -386,11 +388,13 @@ const PostponeWorkOrderDialog: React.FC<PostponeWorkOrderDialogProps> = ({
           throw await workOrderResponseError(response);
         }
         const result: PostponementDoc = await response.json();
+        lastUploadResponse = response;
         setPostponementDocs((prev) => [...prev, result]);
         uploadedCount++;
       }
       toast({
         title: "Documents uploaded",
+        ...(lastUploadResponse ? documentScanSuccess(lastUploadResponse) : {}),
         description:
           uploadedCount === 1
             ? `${filesToUpload[0].name} has been uploaded successfully.`
@@ -460,7 +464,7 @@ const PostponeWorkOrderDialog: React.FC<PostponeWorkOrderDialogProps> = ({
       fd.append("file", file);
       fd.append("documentType", RA_DOC_TYPE);
       fd.append("vesselId", vesselId);
-      const response = await fetch(`/technical/api/work-orders/${workOrder.id}/documents`, {
+      const response = await uploadDocumentWithScanFeedback(`/technical/api/work-orders/${workOrder.id}/documents`, {
         method: "POST",
         body: fd,
       });
@@ -476,7 +480,7 @@ const PostponeWorkOrderDialog: React.FC<PostponeWorkOrderDialogProps> = ({
           console.error("Failed to remove previous Risk Assessment doc:", delErr);
         }
       }
-      toast({ title: "Risk Assessment uploaded", description: `${file.name} has been attached.` });
+      toast({ title: "Risk Assessment uploaded", description: `${file.name} has been attached.`, ...documentScanSuccess(response) });
     } catch (error: any) {
       console.error("Risk Assessment upload error:", error);
       toast({

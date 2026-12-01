@@ -1,4 +1,8 @@
+import { withoutWorkOrderObservation } from '@shared/workOrders/observationWriteGuard';
 import { randomUUID } from 'crypto';
+import type { RhCascadeExecution, RhCascadeResult } from './modules/running-hours/utils/rhCascadeOperation';
+import { findRhCascadeRequest, saveRhCascadeRequest } from './modules/running-hours/repositories/rhCascadeRequestRepository';
+import { defectFileCommitContext } from './modules/defects/services/defectFileContext';
 import { persistMaintenanceHistory, visibleMaintenanceHistory } from './modules/work-orders/utils/maintenanceHistoryPersistence';
 import {
   type ApprovalFieldOverride,
@@ -13,6 +17,7 @@ import { eq, and, desc, sql, inArray, or, ilike, asc, gte, lte, lt, gt, isNull, 
 import { masterUsers } from '@shared/schema'; // 28-Oct-2026: Work Instructions "who" names (getMasterUserNamesByIds)
 import { levelsMatch } from '@shared/approvals/level';
 import { getDb } from './db';
+import type { FormsMasterDatabase, FormsMasterTransaction } from "./storage";
 import { extractJobNoFromWorkOrderNo } from './utils/workOrderStatus';
 import { defectSeriesPrefix, formatDefectNumber, highestInSeries, vcodeDefectSeriesPrefix, type DefectSide } from './utils/defectNumberSeries';
 import {
@@ -379,12 +384,14 @@ export async function reopenDefectAfterVerificationReturnTx(
     closureComment: current.closureComment,
     closedBy: current.closedBy,
     closedOn: current.closedOn,
-    // 25-Sep-2026 (Sahil E10): the live form keeps C1 evidence in defects.attachments (not
-    // closure_files), so a rejected closure recorded an empty file list. Record the ids of the
-    // C1 attachments the office rejected; those ids are then protected from deletion.
+    // Preserve explicit IDs. Retain the old shared-list fallback for pre-separation
+    // closures; new C1 documents never migrate/copy the legacy list.
     closureFiles: (Array.isArray(current.closureFiles) && current.closureFiles.length > 0)
       ? current.closureFiles
-      : (Array.isArray(current.attachments) ? (current.attachments as any[]).map((a: any) => a?.id).filter((id: any) => typeof id === 'string' && id.length > 0) : []),
+      : (Array.isArray(current.partCAttachments) && current.partCAttachments.length > 0
+        ? current.partCAttachments
+        : Array.isArray(current.attachments) ? current.attachments : [])
+          .map((a: any) => a?.id).filter((id: any) => typeof id === 'string' && id.length > 0),
     rejectedByUserUuid: input.rejectedByUserUuid,
     rejectedByName: input.rejectedByName,
     rejectedByPosition: input.rejectedByPosition,
@@ -453,6 +460,10 @@ export async function reopenDefectAfterVerificationReturnTx(
 }
 
 export class PostgresStorage {
+  async getFormsMasterDatabase(): Promise<FormsMasterDatabase> { return getDb(); }
+  async withFormsMasterTransaction<T>(callback: (tx: FormsMasterTransaction) => Promise<T>): Promise<T> {
+    return (await getDb()).transaction(callback);
+  }
 
   private async insertWithSequenceRepair<T>(
     tableName: string,
@@ -846,6 +857,11 @@ export class PostgresStorage {
   async updateMasterList(id: number, data: Partial<InsertMasterList>): Promise<MasterList> {
     const db = await getDb();
     const [saved] = await db.select().from(masterLists).where(eq(masterLists.id, id));
+    if (saved && ['classificationSociety', 'surveyType'].includes(saved.listType) &&
+        ((data.listKey !== undefined && data.listKey !== saved.listKey) ||
+         (data.listType !== undefined && data.listType !== saved.listType))) {
+      throw Object.assign(new Error('Regulatory master codes are permanent. Edit the display label or retire the value instead.'), { statusCode: 400 });
+    }
     if (saved?.listType === 'spareCategory' &&
       ((data.listKey !== undefined && data.listKey !== saved.listKey) ||
        (data.listType !== undefined && data.listType !== saved.listType))) {
@@ -864,6 +880,12 @@ export class PostgresStorage {
   async deleteMasterList(id: number): Promise<void> {
     const db = await getDb();
     const [saved] = await db.select().from(masterLists).where(eq(masterLists.id, id));
+    if (saved && ['classificationSociety', 'surveyType'].includes(saved.listType)) {
+      // Retire only these types; referenced historical entries remain readable and restorable.
+      await db.update(masterLists).set({ isActive: false, updatedAt: new Date(),
+        updatedByUuid: getRequestContext()?.userId ?? null }).where(eq(masterLists.id, id));
+      return;
+    }
     if (saved?.listType === 'spareCategory') {
       const used = await db.select({ id: spares.id }).from(spares).where(eq(spares.spareCategory, saved.listKey)).limit(1);
       const fleetUsed = await db.select({ id: fleetSpares.id }).from(fleetSpares).where(eq(fleetSpares.spareCategory, saved.listKey)).limit(1);
@@ -1356,7 +1378,7 @@ export class PostgresStorage {
     return result[0];
   }
 
-  async createComponent(component: InsertComponent & { id?: Component["id"] }): Promise<Component> {
+  async createComponent(component: Omit<InsertComponent, "cuuid"> & { cuuid?: string; id?: Component["id"] }): Promise<Component> {
     const db = await getDb();
     const id = component.id || `COMP-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(components).values({
@@ -2430,7 +2452,8 @@ export class PostgresStorage {
   async getComponentClassRegulatory(componentId: string): Promise<ComponentClassRegulatory[]> {
     const db = await getDb();
     return await db.select().from(componentClassRegulatory)
-      .where(eq(componentClassRegulatory.componentId, componentId));
+      .where(and(eq(componentClassRegulatory.componentId, componentId),
+        or(isNull(componentClassRegulatory.isDeleted), eq(componentClassRegulatory.isDeleted, false))));
   }
 
   async getComponentClassRegulatoryItem(id: number): Promise<ComponentClassRegulatory | undefined> {
@@ -3267,10 +3290,12 @@ export class PostgresStorage {
       .orderBy(desc(workOrders.createdAt));
   }
 
-  async createWorkOrder(wo: InsertWorkOrder): Promise<WorkOrder> {
+  async createWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
+    wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
     const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(workOrders).values({
+      workOrderNo: sql`default`,
       ...wo,
       id,
       wouuid: randomUUID(),
@@ -3296,7 +3321,7 @@ export class PostgresStorage {
     // filter keys off columnType, NOT dataType: Drizzle types PgNumeric as a *string* in JS to
     // preserve precision, so a `dataType === 'number'` test would have missed woCompletionRh —
     // the very field that broke. Computed once, then cached.
-    const sanitizedData = { ...data };
+    const sanitizedData = withoutWorkOrderObservation(data);
     for (const field of getWorkOrderNumericFields()) {
       if (field in sanitizedData && (sanitizedData as any)[field] === '') {
         (sanitizedData as any)[field] = null;
@@ -3318,7 +3343,7 @@ export class PostgresStorage {
     await db.delete(workOrders).where(or(eq(workOrders.wouuid, id), eq(workOrders.id, id)));
   }
 
-  async bulkCreateWorkOrders(woList: InsertWorkOrder[]): Promise<WorkOrder[]> {
+  async bulkCreateWorkOrders(woList: Array<InsertWorkOrder & { id?: string }>): Promise<WorkOrder[]> {
     if (woList.length === 0) return [];
     const db = await getDb();
     const results: WorkOrder[] = [];
@@ -3326,7 +3351,8 @@ export class PostgresStorage {
     for (const wo of woList) {
       const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const result = await db.insert(workOrders).values({
-        ...wo,
+        workOrderNo: sql`default`,
+        ...withoutWorkOrderObservation(wo),
         id,
         wouuid: randomUUID(),
         dataScope: wo.dataScope || 'vessel',
@@ -3380,10 +3406,12 @@ export class PostgresStorage {
     return result[0];
   }
 
-  async createFleetWorkOrder(wo: InsertWorkOrder): Promise<WorkOrder> {
+  async createFleetWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
+    wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
     const id = wo.id || `FWO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(workOrders).values({
+      workOrderNo: sql`default`,
       ...wo,
       id,
       wouuid: randomUUID(),
@@ -4446,11 +4474,11 @@ export class PostgresStorage {
     return this.createSpare({ ...spare, dataScope: 'fleet' }, true);
   }
 
-  async updateFleetSpare(id: number, data: Partial<Spare>): Promise<Spare> {
+  async updateFleetSpare(id: string, data: Partial<Spare>): Promise<Spare> {
     return this.updateSpare(id, data);
   }
 
-  async deleteFleetSpare(id: number): Promise<void> {
+  async deleteFleetSpare(id: string): Promise<void> {
     return this.deleteSpare(id);
   }
 
@@ -5337,7 +5365,8 @@ export class PostgresStorage {
   }
 
   async createDefect(defect: InsertDefect): Promise<Defect> {
-    const db = await getDb();
+    const fileCommit = defectFileCommitContext.getStore();
+    const db = fileCommit?.tx ?? await getDb();
     
     // Generate semantic defect ID: D{VesselCode}-{YY}-{Seq}
     // Example: D019-26-0023 (19th vessel, 2026, 23rd defect)
@@ -5411,7 +5440,7 @@ export class PostgresStorage {
         result = await db.insert(defects).values({
           ...defect,
           id: formatDefectNumber(prefix, nextSeq),
-          duuid: randomUUID(),
+          duuid: fileCommit?.duuid ?? randomUUID(),
         }).returning();
         break;
       } catch (e: any) {
@@ -5431,13 +5460,15 @@ export class PostgresStorage {
     }
 
     // Sync field logging — INSERT
-    try { await logFieldChanges('defects', result[0].duuid, defect.vesselId || null, null, result[0], 'system'); } catch (e) { console.error('[FieldLogger] defect create:', e); }
+    if (fileCommit) await logFieldChanges('defects', result[0].duuid, defect.vesselId || null, null, result[0], fileCommit.actorUuid, db);
+    else try { await logFieldChanges('defects', result[0].duuid, defect.vesselId || null, null, result[0], 'system'); } catch (e) { console.error('[FieldLogger] defect create:', e); }
 
     return result[0];
   }
 
   async updateDefect(id: string, data: Partial<InsertDefect>): Promise<Defect> {
-    const db = await getDb();
+    const fileCommit = defectFileCommitContext.getStore();
+    const db = fileCommit?.tx ?? await getDb();
     // Fetch existing row for old values (needed for future sync field logging)
     const existingDefect = await this.getDefect(id);
     if (!existingDefect) {
@@ -5453,7 +5484,8 @@ export class PostgresStorage {
     }
 
     // Sync field logging — UPDATE
-    try { await logFieldChanges('defects', existingDefect.duuid, existingDefect.vesselId || null, existingDefect, result[0], 'system'); } catch (e) { console.error('[FieldLogger] defect update:', e); }
+    if (fileCommit) await logFieldChanges('defects', existingDefect.duuid, existingDefect.vesselId || null, existingDefect, result[0], fileCommit.actorUuid, db);
+    else try { await logFieldChanges('defects', existingDefect.duuid, existingDefect.vesselId || null, existingDefect, result[0], 'system'); } catch (e) { console.error('[FieldLogger] defect update:', e); }
 
     return result[0];
   }
@@ -7114,7 +7146,7 @@ export class PostgresStorage {
     const resolvedWouuid = beforeState.wouuid;
 
     // Filter out fields that shouldn't be updated directly
-    const safeUpdateData = { ...updateData };
+    const safeUpdateData = withoutWorkOrderObservation(updateData);
     delete safeUpdateData.id;
     delete safeUpdateData.createdAt;
     delete safeUpdateData.vesselId;
@@ -7918,8 +7950,8 @@ export class PostgresStorage {
 
   // ============= MODULE 17: AUDIT LOG =============
 
-  async createAuditLog(data: InsertAuditLog): Promise<AuditLog> {
-    const db = await getDb();
+  async createAuditLog(data: InsertAuditLog, tx?: FormsMasterTransaction): Promise<AuditLog> {
+    const db = tx ?? await getDb();
 
     // Audit identity (Phase 0). The request-context actor is AUTHORITATIVE for audit_log.user_id
     // (= "who acted"), regardless of any name/rank a controller injected into data.userId for its
@@ -8265,11 +8297,6 @@ export class PostgresStorage {
     return result[0] || null;
   }
 
-  async createWorkOrderExecution(data: InsertWorkOrderExecution): Promise<WorkOrderExecution> {
-    const db = await getDb();
-    const result = await db.insert(workOrderExecutions).values(data).returning();
-    return result[0];
-  }
 
   async updateWorkOrderExecution(id: string, data: Partial<InsertWorkOrderExecution>): Promise<WorkOrderExecution> {
     const db = await getDb();
@@ -8626,7 +8653,7 @@ export class PostgresStorage {
       if (!before) throw new Error(`Work order ${params.workOrderId} not found`);
 
       const updated = (await tx.update(workOrders)
-        .set({ ...params.woUpdates, updatedAt: new Date() })
+        .set({ ...withoutWorkOrderObservation(params.woUpdates), updatedAt: new Date() })
         .where(eq(workOrders.wouuid, before.wouuid))
         .returning())[0];
       // tx-JOINED field logs: commit or roll back WITH the writes (same contract as the CR applies).
@@ -8716,7 +8743,7 @@ export class PostgresStorage {
     // Internal service flag: set only after the authenticated Sail Admin role
     // has authorized a normal (non-meter-replacement) validation bypass.
     rhValidationBypassed?: boolean;
-  }): Promise<{ updatedComponents: number; auditsCreated: number; workOrdersGenerated: number; workOrders: any[] }> {
+  } & RhCascadeExecution): Promise<RhCascadeResult> {
     const db = await getDb();
     const { parentComponentId, mode, value, comments, userId, userUuid, meterReplaced, oldMeterFinal, newMeterStart, isRenewalReset, renewalActionType, renewalReason, renewalReference, renewalEvidenceUrls, rhValidationBypassed } = params;
     const now = new Date();
@@ -8832,8 +8859,19 @@ export class PostgresStorage {
       structuralDelta = mode === 'addDelta' ? value : (newRH - currentRH);
     };
 
+    let checkStoredParent: ((parent: Component) => void) | undefined;
     if (parentResult.length > 0) {
       const parent = parentResult[0];
+      // Reads stay outside the transaction; enforce the state-dependent checks
+      // only after the locked replay lookup for identified operations.
+      let winningDay: Date | undefined;
+      if (!rhValidationBypassed) {
+        const { selectWinningRhEvent } = await import('./modules/running-hours/rhEventComparator');
+        const { getPool } = await import('./db');
+        const winner = await selectWinningRhEvent(await getPool(), resolvedParentId);
+        winningDay = winner?.readingDay;
+      }
+      checkStoredParent = (parent: Component) => {
       currentRH = parseFloat(parent.currentCumulativeRH || parent.rhCurrentMaster || '0');
       const requestedRH = meterReplaced
         ? value
@@ -8853,14 +8891,10 @@ export class PostgresStorage {
         // Task #427: the date guard uses the SAME winner selection as every other
         // RH consumer (shared calendar-day parser + latest-reading-wins ranking).
         {
-          const { selectWinningRhEvent } = await import('./modules/running-hours/rhEventComparator');
-          const { getPool } = await import('./db');
-          const rhPool = await getPool();
-          const winner = await selectWinningRhEvent(rhPool, resolvedParentId);
-          if (winner) {
+          if (winningDay) {
             const newDay = parseReadingDayStrict(dateUpdated);
-            if (newDay && newDay.getTime() < winner.readingDay.getTime()) {
-              throw new Error(`Invalid date. You cannot add a Running Hours entry earlier than the latest saved entry date (${formatReadingDay(winner.readingDay)}).`);
+            if (newDay && newDay.getTime() < winningDay.getTime()) {
+              throw new Error(`Invalid date. You cannot add a Running Hours entry earlier than the latest saved entry date (${formatReadingDay(winningDay)}).`);
             }
           }
         }
@@ -8879,6 +8913,8 @@ export class PostgresStorage {
       // Compute all derived values from the Phase-1 read (recomputed inside the tx
       // after locking — see below).
       computeDerived(parent);
+      };
+      if (!params.requestIdentity) checkStoredParent(parent);
 
       // If parent is MASTER, fetch inherited components for cascade (read outside tx)
       if (parent.rhCounterType === 'MASTER') {
@@ -8907,9 +8943,23 @@ export class PostgresStorage {
     }
 
     // ── Phase 2: All writes in one transaction ──
-    const txResult = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx): Promise<RhCascadeResult> => {
       let updatedComponents = 0;
       let auditsCreated = 0;
+      let metadata: Pick<RhCascadeResult, 'noChange' | 'validation'> = {};
+      const finish = async (): Promise<RhCascadeResult> => {
+        const result = { updatedComponents, auditsCreated, workOrdersGenerated: 0, workOrders: [], ...metadata };
+        if (params.requestIdentity) await saveRhCascadeRequest(tx, params.requestIdentity, result, userUuid);
+        return result;
+      };
+
+      if (params.requestIdentity) {
+        // Request lock also serializes accidental reuse on DIFFERENT components.
+        // Always acquire it before the component lock to avoid lock-order cycles.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`rh-request:${params.requestIdentity.requestId}`}))`);
+        const replay = await findRhCascadeRequest(params.requestIdentity, tx);
+        if (replay) return replay;
+      }
 
       // Parent update + audit
       if (parentResult.length > 0) {
@@ -8926,6 +8976,14 @@ export class PostgresStorage {
           computeDerived(freshParentResult[0]);
         }
         const freshParent = freshParentResult[0] || parentResult[0];
+        if (params.validateFreshParent) {
+          metadata = params.validateFreshParent(freshParent);
+          if (metadata.noChange) return finish();
+        }
+        if (params.requestIdentity) checkStoredParent?.(freshParent);
+        // checkStoredParent used the pre-lock baseline only for legacy guards;
+        // restore all derived values from the locked, fresh component.
+        computeDerived(freshParent);
         const monotonicity = enforceFreshRHMonotonicity({
           currentRH,
           submittedRH: newRH,
@@ -8934,7 +8992,7 @@ export class PostgresStorage {
           approvedReset: !!meterReplaced || !!isRenewalReset,
         });
         if (monotonicity.reason === 'EQUAL_CURRENT_RH') {
-          return { updatedComponents: 0, auditsCreated: 0 };
+          return finish();
         }
 
         // Re-read the inherited children's VALUES inside the locked tx too: their
@@ -8951,7 +9009,7 @@ export class PostgresStorage {
 
         const parentAuditResult = await tx.insert(runningHoursAudit).values(parentAuditValues).returning();
         // Sync field logging — parent audit INSERT
-        try { await logFieldChanges('running_hours_audit', parentAuditResult[0].rhauuid, parentAuditResult[0].vesselId || null, null, parentAuditResult[0], userId || 'system'); } catch (e) { console.error('[FieldLogger] rha cascade parent:', e); }
+        await logFieldChanges('running_hours_audit', parentAuditResult[0].rhauuid, parentAuditResult[0].vesselId || null, null, parentAuditResult[0], userId || 'system', tx);
 
         // RH follows the Stamp: accrue the DELTA onto the parent's Installed rotational item
         // (Task #369). Skipped on meter replacement / renewal reset — those are baseline
@@ -8996,10 +9054,10 @@ export class PostgresStorage {
             actorLabel: getAuditActor().actorLabel, // Audit Phase 0: frozen human actor at write time
             updatedByUuid: userUuid || null,
             source: 'inherited_cascade',
-            comments: `Inherited delta ${inheritedDelta} from MASTER ${parentResult[0]?.componentCode || parentResult[0]?.name}`,
+            // Cascade description intentionally not persisted; mapping to notes requires a separate approved change.
           }).returning();
           // Sync field logging — inherited audit INSERT
-          try { await logFieldChanges('running_hours_audit', inheritedAuditResult[0].rhauuid, inherited.vesselId || null, null, inheritedAuditResult[0], userId || 'system'); } catch (e) { console.error('[FieldLogger] rha cascade inherited:', e); }
+          await logFieldChanges('running_hours_audit', inheritedAuditResult[0].rhauuid, inherited.vesselId || null, null, inheritedAuditResult[0], userId || 'system', tx);
 
           // RH follows the Stamp: accrue the DELTA onto the inherited child's Installed item (Task #369)
           if (!meterReplaced && !isRenewalReset) {
@@ -9084,10 +9142,10 @@ export class PostgresStorage {
           actorLabel: getAuditActor().actorLabel, // Audit Phase 0: frozen human actor at write time
           updatedByUuid: userUuid || null,
           source: 'cascade',
-          comments: comments,
+          // Cascade description intentionally not persisted; mapping to notes requires a separate approved change.
         }).returning();
         // Sync field logging — structural child audit INSERT
-        try { await logFieldChanges('running_hours_audit', childAuditResult[0].rhauuid, child.vesselId || null, null, childAuditResult[0], userId || 'system'); } catch (e) { console.error('[FieldLogger] rha cascade child:', e); }
+        await logFieldChanges('running_hours_audit', childAuditResult[0].rhauuid, child.vesselId || null, null, childAuditResult[0], userId || 'system', tx);
 
         // RH follows the Stamp: accrue the DELTA onto the structural child's Installed item (Task #369)
         if (!meterReplaced && !isRenewalReset) {
@@ -9098,25 +9156,20 @@ export class PostgresStorage {
         auditsCreated++;
       }
 
-      return { updatedComponents, auditsCreated };
+      return finish();
     });
 
-    return {
-      updatedComponents: txResult.updatedComponents,
-      auditsCreated: txResult.auditsCreated,
-      workOrdersGenerated: 0,
-      workOrders: []
-    };
+    return result;
   }
 
   async bulkCreateComponents(componentsData: InsertComponent[]): Promise<Component[]> {
     if (componentsData.length === 0) return [];
     const db = await getDb();
-    const result = await db.insert(components).values(componentsData).returning();
+    const result = await db.insert(components).values(componentsData.map(component => ({ id: sql`default`, ...component }))).returning();
     return result;
   }
 
-  async bulkUpdateComponents(updates: { id: string; data: Partial<Component> }[]): Promise<Component[]> {
+  async bulkUpdateComponents(updates: { id: string; cuuid: string; data: Partial<Component> }[]): Promise<Component[]> {
     const db = await getDb();
     const results: Component[] = [];
     
@@ -9134,29 +9187,6 @@ export class PostgresStorage {
     return results;
   }
 
-  async bulkUpsertComponents(componentsData: InsertComponent[]): Promise<{ created: number; updated: number }> {
-    const db = await getDb();
-    let created = 0;
-    let updated = 0;
-    
-    for (const comp of componentsData) {
-      const existing = await db.select().from(components)
-        .where(eq(components.cuuid, comp.cuuid))
-        .limit(1);
-      
-      if (existing.length > 0) {
-        await db.update(components)
-          .set(comp)
-          .where(eq(components.cuuid, comp.cuuid));
-        updated++;
-      } else {
-        await db.insert(components).values(comp);
-        created++;
-      }
-    }
-    
-    return { created, updated };
-  }
 
   async archiveComponentsByIds(ids: string[]): Promise<number> {
     if (ids.length === 0) return 0;
@@ -9256,7 +9286,7 @@ export class PostgresStorage {
       if (group.length >= 2) {
         for (const defect of group) {
           const [updated] = await db.update(defects)
-            .set({ isRecurring: true, updatedAt: new Date() })
+            .set({ updatedAt: new Date() })
             .where(eq(defects.duuid, defect.duuid))
             .returning();
           // Sync field logging — calculateAndUpdateRecurringDefects
@@ -9358,29 +9388,6 @@ export class PostgresStorage {
 
   // ============= FLEET VESSEL MAPPING (Rule #16) =============
   
-  async createFleetVesselMappings(data: {
-    fleetEntityType: 'component' | 'job' | 'spare';
-    fleetEntityIds: string[];
-    vesselId: string;
-    vesselEntityId?: string;
-    vesselEntityCode?: string;
-    mappedBy: string;
-  }): Promise<any[]> {
-    const db = await getDb();
-    const results: any[] = [];
-    
-    for (const fleetEntityId of data.fleetEntityIds) {
-      const result = await db.insert(fleetVesselMapping).values({
-        fleetEquipmentCode: fleetEntityId,
-        vesselCode: data.vesselId,
-        vesselComponentCode: data.vesselEntityCode,
-        createdBy: data.mappedBy,
-      }).returning();
-      if (result.length > 0) results.push(result[0]);
-    }
-    
-    return results;
-  }
 
   async deleteFleetVesselMapping(id: string): Promise<void> {
     const db = await getDb();
@@ -9420,22 +9427,7 @@ export class PostgresStorage {
       if (vesselId && wo.vesselId !== vesselId) continue;
       
       // Check if postponed date has passed
-      if (wo.postponedDate && wo.postponedDate <= todayStr) {
-        const result = await db.update(workOrders)
-          .set({
-            status: 'Pending',
-            postponedDate: null,
-            updatedAt: new Date()
-          })
-          .where(eq(workOrders.wouuid, wo.wouuid))
-          .returning();
-
-        if (result.length > 0) {
-          revertedWorkOrders.push(result[0]);
-          // Sync field logging — checkAndRevertPostponedWorkOrders
-          try { await logFieldChanges('work_orders', wo.wouuid, wo.vesselId || null, wo, result[0], 'system'); } catch (e) { console.error('[FieldLogger] WO revert postponed:', e); }
-        }
-      }
+      // Postponement expiry not implemented; stored dates use DD-Mon-YYYY, so a separate approved task must handle parsing before activating it.
     }
     
     return {
@@ -10118,7 +10110,7 @@ export class PostgresStorage {
     return result[0];
   }
 
-  async upsertSpareLocationStock(data: InsertSpareLocationStock, txConn?: any): Promise<SpareLocationStock> {
+  async upsertSpareLocationStock(data: Omit<InsertSpareLocationStock, 'spareUuid'> & { spareUuid?: string }, txConn?: any): Promise<SpareLocationStock> {
     const conn = txConn || await getDb();
 
     // Auto-resolve locationUuid from locations.luuid if not provided
@@ -10148,7 +10140,8 @@ export class PostgresStorage {
       try { await logFieldChanges('spare_location_stock', result[0].slsuuid, (result[0] as any).vesselId || (data as any).vesselId || null, existing, result[0], 'system'); } catch (e) { console.error('[FieldLogger] spare_location_stock update:', e); }
       return result[0];
     } else {
-      const result = await conn.insert(spareLocationStock).values(data).returning();
+      // New-row inserts without spareUuid still fail by design until a separate fix.
+      const result = await conn.insert(spareLocationStock).values({ spareUuid: sql`default`, ...data }).returning();
       // Sync field logging — INSERT
       try { await logFieldChanges('spare_location_stock', result[0].slsuuid, (result[0] as any).vesselId || (data as any).vesselId || null, null, result[0], 'system'); } catch (e) { console.error('[FieldLogger] spare_location_stock create:', e); }
       return result[0];

@@ -7,6 +7,9 @@ import { Card, CardHeader, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ComponentDateInput } from "@/components/pms/ComponentDateInput";
+import ClassRegulatorySection from "@/components/pms/ClassRegulatorySection";
+import { isClassComponent } from "@shared/classRegulatory";
+import { resolveSectionHComponent } from "@/lib/sectionHComponent";
 import { formatComponentDate } from "@/lib/componentDatePresentation";
 import { Textarea } from "@/components/ui/textarea";
 import StampSelect from "@/components/StampSelect";
@@ -27,6 +30,8 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback, hasCleanFileScan } from "@/lib/uploadScanFeedback";
 import { useVessel } from "@/contexts/VesselContext";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, invalidateByUrlPrefix } from "@/lib/queryClient";
@@ -70,6 +75,7 @@ function ComponentEditorSession({
   parentComponent,
 }: ComponentRegisterAddEditProps) {
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const [, setLocation] = useLocation();
   const { vesselId, setVesselId } = useVessel();
   const { data: vessels = [] } = useVessels();
@@ -206,17 +212,6 @@ function ComponentEditorSession({
   const [uploadingDocType, setUploadingDocType] = useState<string | null>(null);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   
-  const [classRegData, setClassRegData] = useState({
-    classificationSociety: "",
-    certificateNo: "",
-    lastClassSurvey: "",
-    nextClassSurvey: "",
-    surveyType: "",
-    classRequirements: "",
-    classCode: "",
-    information: "",
-  });
-
   const { data: components = EMPTY_ROWS, isLoading: isLoadingComponents, error: registerError } = useQuery<any[]>({
     queryKey: [`/technical/api/components/${vesselId}`],
   });
@@ -300,6 +295,13 @@ function ComponentEditorSession({
   });
 
   const activeComponentId = componentId || selectedComponentId;
+  // Section H follows the current tree selection, not the original route prop.
+  // The register is authoritative after refresh; the form's editable values are not.
+  const sectionHComponent = resolveSectionHComponent(
+    isLoadingComponents ? undefined : components,
+    treeLoadedDraftRef.current ? draftRecord : existingComponent,
+    vesselId,
+  );
 
   const { data: maintenanceHistory = [], error: historyError } = useQuery<any[]>({
     queryKey: ['/technical/api/component-maintenance-history', activeComponentId],
@@ -388,6 +390,7 @@ function ComponentEditorSession({
     }
 
     setUploadingDocType(docType);
+    const feedback = beginUploadScanFeedback(toast, isShip, file.name);
 
     try {
       const formData = new FormData();
@@ -412,7 +415,8 @@ function ComponentEditorSession({
         throw await componentResponseError(response);
       }
 
-      toast({
+      feedback.complete(response);
+      if (!hasCleanFileScan(response)) toast({
         title: "Document Uploaded",
         description: `${docType} has been uploaded successfully.`,
       });
@@ -425,6 +429,7 @@ function ComponentEditorSession({
         variant: "destructive",
       });
     } finally {
+      feedback.dismiss();
       setUploadingDocType(null);
       if (event.target) {
         event.target.value = '';
@@ -1066,6 +1071,8 @@ function ComponentEditorSession({
   const loadComponentDataFromTree = (comp: any) => {
     if (!comp || isMainCategory(comp.id)) {
       setSelectedComponentId(null);
+      setDraftRecord(null);
+      treeLoadedDraftRef.current = true;
       return;
     }
     
@@ -1259,16 +1266,6 @@ function ComponentEditorSession({
                 });
                 setWorkOrders([]);
                 setSpares([]);
-                setClassRegData({
-                  classificationSociety: "",
-                  certificateNo: "",
-                  lastClassSurvey: "",
-                  nextClassSurvey: "",
-                  surveyType: "",
-                  classRequirements: "",
-                  classCode: "",
-                  information: "",
-                });
                 toast({
                   title: "New Component",
                   description: selectedTreeNode ? `Form cleared. Component code auto-generated: ${nextCode}` : "Form cleared for adding a new component. Select a location in the tree first.",
@@ -1589,6 +1586,11 @@ function ComponentEditorSession({
                       data-testid="select-eqpt-system-dept"
                     >
                       <option value="">Select</option>
+                      {componentData.eqptSystemDept &&
+                        componentData.eqptSystemDept.toUpperCase() !== 'NULL' &&
+                        !departmentOptions.some(option => option.value === componentData.eqptSystemDept) && (
+                          <option value={componentData.eqptSystemDept}>{componentData.eqptSystemDept}</option>
+                        )}
                       {departmentOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}
@@ -2082,7 +2084,7 @@ function ComponentEditorSession({
                 )}
               </Card>
 
-              <Card className="rounded-sm border border-gray-200 shadow-none">
+              {isEditMode && isClassComponent(sectionHComponent?.classItem) && <Card className="rounded-sm border border-gray-200 shadow-none">
                 <CardHeader
                   className="py-3 px-4 cursor-pointer hover:bg-gray-50 flex-row items-center justify-between"
                   onClick={() => toggleSection('H')}
@@ -2093,83 +2095,10 @@ function ComponentEditorSession({
                 </CardHeader>
                 {!collapsedSections['H'] && (
                 <CardContent className="pt-4 pb-4 px-4 border-t border-gray-100">
-                  <div className="grid grid-cols-4 gap-4">
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Classification Society</label>
-                      <Input
-                        value={classRegData.classificationSociety}
-                        onChange={(e) => setClassRegData(prev => ({ ...prev, classificationSociety: e.target.value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-classification-society"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Certificate No.</label>
-                      <Input
-                        value={classRegData.certificateNo}
-                        onChange={(e) => setClassRegData(prev => ({ ...prev, certificateNo: e.target.value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-certificate-no"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Last Class Survey</label>
-                      <ComponentDateInput
-                        value={classRegData.lastClassSurvey}
-                        onChange={(value) => setClassRegData(prev => ({ ...prev, lastClassSurvey: value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-last-class-survey"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Next Class Survey</label>
-                      <ComponentDateInput
-                        value={classRegData.nextClassSurvey}
-                        onChange={(value) => setClassRegData(prev => ({ ...prev, nextClassSurvey: value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-next-class-survey"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Survey Type</label>
-                      <Input
-                        value={classRegData.surveyType}
-                        onChange={(e) => setClassRegData(prev => ({ ...prev, surveyType: e.target.value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-survey-type"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Class Requirements</label>
-                      <Input
-                        value={classRegData.classRequirements}
-                        onChange={(e) => setClassRegData(prev => ({ ...prev, classRequirements: e.target.value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-class-requirements"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Class Code</label>
-                      <Input
-                        value={classRegData.classCode}
-                        onChange={(e) => setClassRegData(prev => ({ ...prev, classCode: e.target.value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-class-code"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-gray-600 block mb-1">Information</label>
-                      <Input
-                        value={classRegData.information}
-                        onChange={(e) => setClassRegData(prev => ({ ...prev, information: e.target.value }))}
-                        className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3]"
-                        data-testid="input-class-information"
-                      />
-                    </div>
-                  </div>
+                  <ClassRegulatorySection componentId={sectionHComponent?.cuuid} classItem={true} />
                 </CardContent>
                 )}
-              </Card>
+              </Card>}
 
           </div>
         </div>

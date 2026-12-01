@@ -5,12 +5,21 @@ import * as certCtrl from './controllers/certificateController';
 import * as surveyCtrl from './controllers/surveyController';
 import * as certAdminCtrl from './controllers/certAdminController';
 import * as surveyAdminCtrl from './controllers/surveyAdminController';
+import * as attachmentCtrl from './controllers/attachmentController';
 
 // Initialize surveys lazily (deferred to avoid accessing storage before it's initialized)
 import { initializeSurveys } from './services/surveyService';
 setTimeout(() => initializeSurveys().catch(() => {}), 0);
 
 const router = Router();
+
+// Same permission behavior as existing operational PATCH; GETs follow existing reads.
+router.post('/certificates/:id/file-upload', requirePermission('cert-certificates', 'edit'),
+  attachmentCtrl.uploadBody, attachmentCtrl.upload('certificate'));
+router.post('/surveys/:id/file-upload', requirePermission('cert-surveys-page', 'edit'),
+  attachmentCtrl.uploadBody, attachmentCtrl.upload('survey'));
+router.get('/certificates/:id/files/:attachmentId', attachmentCtrl.content('certificate'));
+router.get('/surveys/:id/files/:attachmentId', attachmentCtrl.content('survey'));
 
 // ── Permission policy (requirePermission, per-endpoint) ──
 // Operational certificate/survey writes → cert-certificates / cert-surveys-page.

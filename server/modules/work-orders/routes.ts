@@ -3,8 +3,10 @@ import multer from 'multer';
 import { asyncHandler } from '../shared/middleware';
 import { requireRole, requireApproverOrRole } from '../../middleware/auth';
 import * as woCtrl from './controllers/workOrderController';
+import * as woPaging from './controllers/workOrderPagingController';
 import * as woDocCtrl from './controllers/woDocumentController';
 import * as jwiCtrl from '../jobs/controllers/jobWorkInstructionController';
+import { userUploadScan } from '../../services/uploadScanGate';
 
 const router = Router();
 
@@ -74,6 +76,13 @@ router.get('/approval-policy', asyncHandler(woCtrl.getApprovalPolicy));
 router.put('/approval-policy', asyncHandler(woCtrl.updateApprovalPolicy));
 
 // ── Core Work Order CRUD ──
+
+// Fixed paths must precede /work-orders/:id.
+router.get('/work-orders/paged', asyncHandler(woPaging.page));
+router.get('/work-orders/review-queue', asyncHandler(woPaging.queue));
+router.get('/work-orders/component-jobs-availability', asyncHandler(woPaging.componentJobsAvailability));
+router.post('/work-orders/exports', asyncHandler(woPaging.exportFile));
+router.get('/work-orders/exports/:token', asyncHandler(woPaging.downloadFile));
 
 // GET  /work-orders — list all (optional ?vesselId= filter)
 router.get('/work-orders', asyncHandler(woCtrl.listWorkOrders));
@@ -250,8 +259,6 @@ router.get('/work-order-executions/:componentId', asyncHandler(woCtrl.getExecuti
 // GET  /work-order-executions/details/:id — get single execution
 router.get('/work-order-executions/details/:id', asyncHandler(woCtrl.getExecution));
 
-// POST /work-order-executions — create execution
-router.post('/work-order-executions', asyncHandler(woCtrl.createExecution));
 
 // PATCH /work-order-executions/:id — update execution
 router.patch('/work-order-executions/:id', asyncHandler(woCtrl.updateExecution));
@@ -266,7 +273,7 @@ router.get('/work-orders/:workOrderId/work-instructions', asyncHandler(jwiCtrl.l
 router.get('/work-orders/:workOrderId/documents', asyncHandler(woDocCtrl.listDocuments));
 
 // POST /work-orders/:workOrderId/documents — upload a document
-router.post('/work-orders/:workOrderId/documents', upload.single('file'), asyncHandler(woDocCtrl.uploadDocument));
+router.post('/work-orders/:workOrderId/documents', upload.single('file'), userUploadScan('work-order-documents'), asyncHandler(woDocCtrl.uploadDocument));
 
 // GET  /work-order-documents/:documentId/download — download/view a document
 router.get('/work-order-documents/:documentId/download', asyncHandler(woDocCtrl.downloadDocument));

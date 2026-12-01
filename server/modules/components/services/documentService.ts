@@ -6,6 +6,7 @@ import { insertComponentDocumentSchema } from '@shared/schema';
 import { NotFoundError, ValidationError, ForbiddenError } from '../../shared/errors';
 import { FileSyncProcessor } from '../../sync/fileSyncProcessor';
 import { assertShipVesselAccess } from './shipVesselAccess';
+import { assertCleanUserUpload, type ScanSummary } from '../../../services/fileScanService';
 
 interface UserInfo {
   username: string;
@@ -57,7 +58,8 @@ export async function listDocuments(componentId: string, user: UserInfo) {
   });
 }
 
-export async function createDocument(body: any, file: Express.Multer.File, user: UserInfo) {
+export async function createDocument(body: any, file: Express.Multer.File, user: UserInfo,
+  onScanResult?: (summary: ScanSummary) => void) {
   assertShipVesselAccess(user);
   const component = await repo.findById(body.componentId);
   if (!component) throw new ValidationError('Invalid componentId - component not found');
@@ -71,6 +73,11 @@ export async function createDocument(body: any, file: Express.Multer.File, user:
     throw new ValidationError('vesselCode mismatch - does not match component\'s vessel');
   }
 
+  const scan = await assertCleanUserUpload({
+    buffer: file.buffer, fileName: file.originalname, mimeType: file.mimetype,
+    context: { module: 'components', route: 'component-documents' },
+  });
+  onScanResult?.(scan);
   const timestamp = Date.now();
   const safeFileName = file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
   const fileKey = `${component.componentCode}/${timestamp}_${safeFileName}`;

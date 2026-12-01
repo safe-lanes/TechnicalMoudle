@@ -61,7 +61,9 @@ export async function getGenericReport(
     'critical-components-list',
     'critical-equipment-schedule',
     'lsa-ffa-master-list',
-    'lsa-ffa-maintenance-schedule'
+    'lsa-ffa-maintenance-schedule',
+    'environmental-equipment-master-list',
+    'environmental-equipment-maintenance-schedule'
   ];
 
   if (dedicatedReportRoutes.includes(reportType)) {

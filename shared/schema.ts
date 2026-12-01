@@ -2,6 +2,8 @@ import { officeReviewerRoleRuidsSchema } from "./officeReviewer";
 
 import { pgTable, text, integer, boolean, timestamp, decimal, index, uniqueIndex, json, jsonb, numeric, primaryKey, unique, pgEnum, serial, check } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { DefectAttachment as DefectFormAttachment } from "./defectAttachments";
+import type { CertSurveyAttachment } from "./certSurveyAttachments";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { updatedAtColumn, updatedAtColumnTz } from "./schemaHelpers";
@@ -38,11 +40,18 @@ export type InsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof users.$inferSelect;
 export type UserRole = "Ship" | "Office" | "PMS Admin" | "Sail Admin" | "Super Admin" | "Vessel Admin" | "Vessel User" | "External 10";
 
-export type PublicUser = Omit<User, "password" | "role"> & {
+export type PublicUser = Omit<User, "password" | "role" | "isDeleted" | "createdByUuid" | "updatedByUuid" | "isSync" | "sortOrder" | "department"> & {
   role: UserRole;
   crewDesignation?: string;
   rankId?: string;
   rank_name?: string;
+  rankIsDefault?: boolean;
+  isDeleted?: User["isDeleted"];
+  createdByUuid?: User["createdByUuid"];
+  updatedByUuid?: User["updatedByUuid"];
+  isSync?: User["isSync"];
+  sortOrder?: User["sortOrder"];
+  department?: User["department"];
   userType?: "Office" | "Ship";
   userUuid?: string;
   firstname?: string;
@@ -488,6 +497,67 @@ export const insertRotationHistorySchema = createInsertSchema(rotationHistory).o
 
 export type InsertRotationHistory = z.infer<typeof insertRotationHistorySchema>;
 export type RotationHistory = typeof rotationHistory.$inferSelect;
+
+// Forms Master catalogue is intentionally separate from Form Builder.
+const formsMasterCommon = () => ({
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  seedKey: text("seed_key").unique(),
+  isDefault: boolean("is_default").notNull().default(false),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+});
+export const pmsFormGroups = pgTable("pms_form_groups", {
+  ...formsMasterCommon(),
+  fguuid: text("fguuid").notNull().unique(),
+  groupCode: text("group_code").notNull().unique(),
+  groupName: text("group_name").notNull(),
+  displayOrder: integer("display_order").notNull().default(0),
+}, t => ({
+  activeName: uniqueIndex("pms_form_groups_active_name").on(sql`lower(trim(${t.groupName}))`).where(sql`${t.isDeleted} = false`),
+  order: index("pms_form_groups_order").on(t.isDeleted, t.displayOrder),
+}));
+export const pmsFormCategories = pgTable("pms_form_categories", {
+  ...formsMasterCommon(),
+  fcuuid: text("fcuuid").notNull().unique(),
+  groupUuid: text("group_uuid").notNull().references(() => pmsFormGroups.fguuid),
+  categoryNo: integer("category_no").notNull(),
+  categoryName: text("category_name").notNull(),
+  displayOrder: integer("display_order").notNull().default(0),
+}, t => ({
+  allocatedNo: uniqueIndex("pms_form_categories_allocated_no").on(t.groupUuid, t.categoryNo),
+  activeName: uniqueIndex("pms_form_categories_active_name").on(t.groupUuid, sql`lower(trim(${t.categoryName}))`).where(sql`${t.isDeleted} = false`),
+  parentOrder: index("pms_form_categories_parent_order").on(t.groupUuid, t.isDeleted, t.displayOrder),
+}));
+export const pmsFormsMaster = pgTable("pms_forms_master", {
+  ...formsMasterCommon(),
+  fmuuid: text("fmuuid").notNull().unique(),
+  formId: text("form_id").notNull().unique(),
+  scope: text("scope").notNull(),
+  vesselId: text("vessel_id").references(() => vessels.vuuid),
+  groupUuid: text("group_uuid").notNull().references(() => pmsFormGroups.fguuid),
+  categoryUuid: text("category_uuid").notNull().references(() => pmsFormCategories.fcuuid),
+  formName: text("form_name").notNull(),
+  companyFormName: text("company_form_name").notNull(),
+  woPreApproval: boolean("wo_pre_approval").notNull().default(false),
+  woPostApproval: boolean("wo_post_approval").notNull().default(false),
+  // Logical UUID-string mapping follows the existing role schema declaration.
+  // Migration 192 matches the physical role-reference type (TEXT or native UUID)
+  // per installation. This feature must never use schema push to reconcile it.
+  approverRoleRuid: text("approver_role_ruid").references(() => admnRoleMaster.ruid),
+  approverRoleLabel: text("approver_role_label"),
+  whenToUse: text("when_to_use"),
+  responsible: text("responsible"),
+  typicalJobs: text("typical_jobs"),
+  suggestedApprover: text("suggested_approver"),
+}, t => ({
+  activeName: uniqueIndex("pms_forms_master_active_name").on(sql`lower(trim(regexp_replace(${t.formName}, '[ ' || chr(9) || chr(10) || chr(13) || chr(12) || chr(11) || ']+', ' ', 'g')))` ).where(sql`${t.isDeleted} = false`),
+  parents: index("pms_forms_master_parents").on(t.groupUuid, t.categoryUuid, t.isDeleted),
+  category: index("pms_forms_master_category").on(t.categoryUuid, t.isDeleted),
+  scope: index("pms_forms_master_scope").on(t.scope, t.vesselId, t.isDeleted),
+}));
 
 // Form Definitions Table
 export const formDefinitions = pgTable("form_definitions", {
@@ -1275,6 +1345,9 @@ export const workOrders = pgTable("work_orders", {
   assignedToRankId: text("assigned_to_rank_id"),
   dueDate: text("due_date"), // ISO date string, nullable for fleet jobs
   status: text("status").notNull().default("Active"), // 'Completed' | 'Due' | 'Due (Grace P)' | 'Overdue' | 'Postponed' | 'Pending Approval' | 'Active'
+  // Diagnostic snapshot only. Never workflow authority or a list/display input.
+  currentStatus: text("current_status"),
+  currentStatusAt: timestamp("current_status_at", { withTimezone: true }),
   dateCompleted: text("date_completed"),
   submittedDate: text("submitted_date"),
   formData: json("form_data"), // Form submission data
@@ -1472,6 +1545,8 @@ export const workOrders = pgTable("work_orders", {
 }));
 
 export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
+  currentStatus: true,
+  currentStatusAt: true,
   id: true,
   wouuid: true,
   createdAt: true,
@@ -1735,24 +1810,12 @@ export const defects = pgTable("defects", {
     electronicConfirmation?: string;
     requestedAt: string;
   }>>().default([]),
-  // Part A Attachments (stored inline for form wizard)
-  partAAttachments: json("part_a_attachments").$type<Array<{
-    id: string;
-    name: string;
-    size: number;
-    type: string;
-    data: string;
-    uploadedAt: string;
-  }>>().default([]),
-  // Attachments (stored inline for form wizard)
-  attachments: json("attachments").$type<Array<{
-    id: string;
-    name: string;
-    size: number;
-    type: string;
-    data: string;
-    uploadedAt: string;
-  }>>().default([]),
+  // Part A compatibility metadata: existing inline files and new private references.
+  partAAttachments: json("part_a_attachments").$type<DefectFormAttachment[]>().default([]),
+  // Part C1 documents are independent of Part B. No legacy backfill.
+  partCAttachments: json("part_c_attachments").$type<DefectFormAttachment[]>().default([]),
+  // Part B rectification documentation (existing inline content remains readable)
+  attachments: json("attachments").$type<DefectFormAttachment[]>().default([]),
   // Audit trail
   auditTrail: json("audit_trail").$type<Array<{
     action: string;
@@ -2061,6 +2124,10 @@ export const masterLists = pgTable("master_lists", {
   displayOrder: integer("display_order").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: updatedAtColumn(),
+  country: text("country"),
+  category: text("category"),
+  description: text("description"),
   isSync: boolean("is_sync").default(false),
   createdByUuid: text("created_by_uuid"),
   updatedByUuid: text("updated_by_uuid"),
@@ -2074,6 +2141,7 @@ export const masterLists = pgTable("master_lists", {
 export const insertMasterListSchema = createInsertSchema(masterLists).omit({
   id: true,
   createdAt: true,
+  updatedAt: true,
 });
 
 export type InsertMasterList = z.infer<typeof insertMasterListSchema>;
@@ -2312,6 +2380,12 @@ export type JobWorkInstructionLink = typeof jobWorkInstructionLinks.$inferSelect
 // Component Class Regulatory Table - Classification and regulatory survey data (multiple rows per component)
 export const componentClassRegulatory = pgTable("component_class_regulatory", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  // Nullable until shore/vessel historical identities have been reconciled.
+  ccruuid: text("ccruuid"),
+  classificationSocietyKey: text("classification_society_key"),
+  surveyTypeKey: text("survey_type_key"),
+  deletedByUuid: text("deleted_by_uuid"),
+  deletedAt: timestamp("deleted_at"),
   componentId: text("component_id").notNull().references(() => components.cuuid),
   componentCode: text("component_code").notNull(),
   vesselCode: text("vessel_code").notNull(),
@@ -2352,6 +2426,37 @@ export const insertComponentClassRegulatorySchema = createInsertSchema(component
 
 export type InsertComponentClassRegulatory = z.infer<typeof insertComponentClassRegulatorySchema>;
 export type ComponentClassRegulatory = typeof componentClassRegulatory.$inferSelect;
+
+export const componentClassRegulatoryAttachments = pgTable("component_class_regulatory_attachments", {
+  ccrauuid: text("ccrauuid").primaryKey(),
+  classRegulatoryUuid: text("class_regulatory_uuid").notNull().references(() => componentClassRegulatory.ccruuid),
+  componentId: text("component_id").notNull().references(() => components.cuuid),
+  vesselId: text("vessel_id").notNull().references(() => vessels.vuuid),
+  originalFilename: text("original_filename").notNull(),
+  fileKey: text("file_key").notNull().unique(),
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  storageBackend: text("storage_backend").notNull(),
+  uploadedByUuid: text("uploaded_by_uuid").notNull(),
+  uploadedBy: text("uploaded_by").notNull(),
+  uploadedAt: timestamp("uploaded_at").notNull().defaultNow(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: updatedAtColumn(),
+  createdBy: text("created_by").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  createdByUuid: text("created_by_uuid").notNull(),
+  updatedByUuid: text("updated_by_uuid").notNull(),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  deletedAt: timestamp("deleted_at"),
+  deletedByUuid: text("deleted_by_uuid"),
+  isSync: boolean("is_sync").notNull().default(false),
+  sortOrder: integer("sort_order").default(0),
+}, table => ({
+  parentIdx: index("idx_section_h_attachment_parent").on(table.classRegulatoryUuid, table.isDeleted),
+  vesselIdx: index("idx_section_h_attachment_vessel").on(table.vesselId, table.isDeleted),
+  updatedIdx: index("idx_section_h_attachment_updated").on(table.vesselId, table.updatedAt),
+}));
+export type SectionHAttachment = typeof componentClassRegulatoryAttachments.$inferSelect;
 
 // Component Maintenance History Table - Immutable maintenance records (NO EDITS/DELETES ALLOWED)
 export const componentMaintenanceHistory = pgTable("component_maintenance_history", {
@@ -3668,7 +3773,7 @@ export const vesselCertificateData = pgTable("vessel_certificate_data", {
   nextInterm: text("next_interm"), // Date of next intermediate survey
   endorsementDate: text("endorsement_date"), // Date of endorsement
   lastEditUpload: text("last_edit_upload"), // Date of last edit or file upload
-  attachments: jsonb("attachments").$type<Array<{ name: string; size: number; key: string; uploadedAt: string }>>().default([]),
+  attachments: jsonb("attachments").$type<CertSurveyAttachment[]>().default([]),
   sortOrder: integer("sort_order").default(0),
   createdByUuid: text("created_by_uuid"),
   updatedByUuid: text("updated_by_uuid"),
@@ -3817,7 +3922,7 @@ export const vesselSurveyData = pgTable("vessel_survey_data", {
   secondRangeDate: text("second_range_date"), // 2nd range date
   postponed: text("postponed"), // Postponed date
   lastEditUpload: text("last_edit_upload"), // Last edit/upload date
-  attachments: jsonb("attachments").$type<Array<{ name: string; size: number; key: string; uploadedAt: string }>>().default([]),
+  attachments: jsonb("attachments").$type<CertSurveyAttachment[]>().default([]),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: updatedAtColumn(),
   isSync: boolean("is_sync").default(false),

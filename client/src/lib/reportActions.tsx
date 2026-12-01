@@ -97,6 +97,10 @@ export const REPORT_ACTIONS: Record<string, ReportActionConfig> = {
   "lsa-ffa-master-list":          { entityKind: "component", menuName: "pms-components",  idFields: COMPONENT_ID_FIELDS,  route: (id) => `/pms/maintenance-records/${encodeURIComponent(id)}` },
   "lsa-ffa-maintenance-schedule": { entityKind: "workOrder", menuName: "pms-work-orders", idFields: WORK_ORDER_ID_FIELDS, route: (id) => `/pms/work-order/${encodeURIComponent(id)}` },
 
+  // Environmental Equipment
+  "environmental-equipment-master-list": { entityKind: "component", menuName: "pms-components", idFields: COMPONENT_ID_FIELDS, route: (id) => `/pms/maintenance-records/${encodeURIComponent(id)}` },
+  "environmental-equipment-maintenance-schedule": { entityKind: "workOrder", menuName: "pms-work-orders", idFields: WORK_ORDER_ID_FIELDS, route: (id) => `/pms/work-order/${encodeURIComponent(id)}` },
+
   // Class Items
   "class-items-master-list": { entityKind: "component", menuName: "pms-components",  idFields: COMPONENT_ID_FIELDS,  route: (id) => `/pms/maintenance-records/${encodeURIComponent(id)}` },
   "class-items-jobs-status": { entityKind: "workOrder", menuName: "pms-work-orders", idFields: WORK_ORDER_ID_FIELDS, route: (id) => `/pms/work-order/${encodeURIComponent(id)}` },

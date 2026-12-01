@@ -178,16 +178,13 @@ export class ComponentService {
   /**
    * Bulk update components
    */
-  async bulkUpdateComponents(components: Array<{ id: string; data: Partial<Component> }>): Promise<Component[]> {
+  async bulkUpdateComponents(components: Array<{ id: string; cuuid: string; data: Partial<Component> }>): Promise<Component[]> {
     return storage.bulkUpdateComponents(components);
   }
 
   /**
    * Bulk upsert components
    */
-  async bulkUpsertComponents(components: InsertComponent[]): Promise<{ created: number; updated: number }> {
-    return storage.bulkUpsertComponents(components);
-  }
 
   /**
    * Validate component data

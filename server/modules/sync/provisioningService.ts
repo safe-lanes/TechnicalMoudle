@@ -14,11 +14,14 @@
  */
 
 import * as crypto from 'crypto';
+import { formsMasterProvisioningWhere, requireFormsMasterReceiverSchema } from "../forms-master/services/formsMasterSyncPolicy";
 import { getPool } from '../../db';
 import { tenantConnectionManager } from '../../utils/tenantConnectionManager';
 import * as syncRepo from './repository';
-import { coerceArrayValue } from './oneWayApplier';
+import { coerceArrayValue, applyOneWayRows, getColumnMeta } from './oneWayApplier';
+import { CLASS_REGULATORY_CAPABILITY, CLASS_REGULATORY_REQUIRED_COLUMNS } from './classRegulatorySync';
 import {
+  isFormsMasterTable,
   getTablesByCategory,
   getTableSyncConfig,
   getSyncPhaseOrder,
@@ -38,6 +41,8 @@ export interface ProvisioningManifest {
   tables: { tableName: string; rowCount: number; category: string }[];
   totalRows: number;
   version: string;
+  requiredCapabilities?: string[];
+  sectionHFiles?: { count: number; bytes: number; delivery: "separate-file-sync" };
   // Phase 4a (optional, additive — absent in pre-4a bundles):
   // per-tenant sync key the ship seeds into its sync_settings on import (dormant until 4b).
   syncApiKey?: string;
@@ -55,7 +60,7 @@ export interface ProvisioningBundle {
 export async function generateProvisioningBundle(
   vesselId: string,
   generatedBy: string,
-  opts?: { domain?: string; persist?: boolean; blunt?: boolean }
+  opts?: { domain?: string; persist?: boolean; blunt?: boolean; receiverCapabilities?: string[] }
 ): Promise<ProvisioningBundle> {
   const pool = await getPool();
 
@@ -66,6 +71,21 @@ export async function generateProvisioningBundle(
   );
   const vesselName = vesselResult.rows[0]?.name || 'Unknown';
   const vesselCode = vesselResult.rows[0]?.code || '';
+  // Check before any provisioning keys/checkpoints or other persistence is touched.
+  const regulatory = await pool.query(
+    `SELECT ccruuid FROM component_class_regulatory WHERE vessel_code = ANY($1)
+     AND COALESCE(is_deleted, false) = false`, [[vesselId, vesselCode]]);
+  if (regulatory.rows.some(row => !row.ccruuid)) {
+    throw new Error("Section H historical UUIDs must be reconciled before provisioning.");
+  }
+  if (regulatory.rows.length && !opts?.receiverCapabilities?.includes(CLASS_REGULATORY_CAPABILITY)) {
+    throw new Error("Confirm the receiving vessel supports component_class_regulatory_uuid_v1 before provisioning Section H.");
+  }
+  const sectionHFiles = await pool.query(`SELECT count(*)::int AS count, COALESCE(sum(file_size),0)::bigint AS bytes
+    FROM component_class_regulatory_attachments WHERE vessel_id=$1`, [vesselId]);
+  const attachmentCount = Number(sectionHFiles.rows[0]?.count || 0);
+  if (attachmentCount && !opts?.receiverCapabilities?.includes('section_h_attachments_v1'))
+    throw new Error("Confirm migration 190 and section_h_attachments_v1 on the receiving vessel before provisioning attachments.");
 
   const bundle: ProvisioningBundle = {
     manifest: {
@@ -78,6 +98,11 @@ export async function generateProvisioningBundle(
       tables: [],
       totalRows: 0,
       version: '1.0',
+      requiredCapabilities: [
+        ...(regulatory.rows.length ? [CLASS_REGULATORY_CAPABILITY] : []),
+        ...(attachmentCount ? ['section_h_attachments_v1'] : []),
+      ],
+      sectionHFiles: { count: attachmentCount, bytes: Number(sectionHFiles.rows[0]?.bytes || 0), delivery: "separate-file-sync" },
     },
     data: [],
   };
@@ -116,7 +141,8 @@ export async function generateProvisioningBundle(
   // a FK to vessels.vuuid, so it must exist before anything else on import.
   try {
     const vesselRows = await pool.query(
-      'SELECT * FROM vessels WHERE vuuid = $1',
+      `SELECT * FROM vessels WHERE vuuid = $1 OR vuuid IN
+        (SELECT vessel_id FROM pms_forms_master WHERE vessel_id IS NOT NULL)`,
       [vesselId]
     );
     if (vesselRows.rows.length > 0) {
@@ -124,7 +150,7 @@ export async function generateProvisioningBundle(
       bundle.manifest.tables.push({
         tableName: 'vessels',
         rowCount: vesselRows.rows.length,
-        category: 'IDENTITY (vessel self)',
+        category: 'IDENTITY (vessel self and Forms Master applicability references)',
       });
       bundle.manifest.totalRows += vesselRows.rows.length;
     }
@@ -293,6 +319,7 @@ const PROVISION_FILE_TABLES: Array<{ table: string; idCol: string; keyCol: strin
   { table: 'work_order_documents', idCol: 'id', keyCol: 'file_key', nameCol: 'file_name', sizeCol: 'file_size', localUrlOnly: false },
   { table: 'component_documents', idCol: 'cduuid', keyCol: 'file_key', nameCol: 'file_name', sizeCol: 'file_size', localUrlOnly: false },
   { table: 'job_work_instruction_files', idCol: 'jwfuuid', keyCol: 'file_key', nameCol: 'file_name', sizeCol: 'file_size', localUrlOnly: false },
+  { table: 'component_class_regulatory_attachments', idCol: 'ccrauuid', keyCol: 'file_key', nameCol: 'original_filename', sizeCol: 'file_size', localUrlOnly: false },
   // base64 data URIs travel inside the row; only stored files (local:// / .private/) need a transfer
   { table: 'defect_attachments', idCol: 'datuuid', keyCol: 'url', nameCol: 'filename', sizeCol: null, localUrlOnly: true },
   { table: 'change_request_attachment', idCol: 'crauuid', keyCol: 'url', nameCol: 'filename', sizeCol: null, localUrlOnly: true },
@@ -366,7 +393,7 @@ export async function verifyBundleExportIntegrity(
     try {
       let dbCount: number;
       if (tc.isGlobal || !tc.vesselScopeColumn) {
-        const res = await pool.query(`SELECT count(*)::int AS c FROM "${tc.tableName}" WHERE COALESCE(is_deleted, false) = false`);
+        const res = await pool.query(`SELECT count(*)::int AS c FROM "${tc.tableName}" ${formsMasterProvisioningWhere(tc.tableName)}`);
         dbCount = res.rows[0]?.c ?? 0;
       } else {
         const scopeValues = vesselScopeValues(tc.vesselScopeColumn, vesselId, vesselCode);
@@ -447,6 +474,31 @@ export async function importProvisioningBundle(
   let tablesImported = 0;
   let rowsImported = 0;
   const errors: string[] = [];
+  if (bundle.data.some(item => isFormsMasterTable(item.tableName)))
+    await requireFormsMasterReceiverSchema(pool);
+  const regulatoryRows = bundle.data.find(item => item.tableName === 'component_class_regulatory')?.rows || [];
+  const attachmentRows = bundle.data.find(item => item.tableName === 'component_class_regulatory_attachments')?.rows || [];
+  if (attachmentRows.length) {
+    const { ATTACHMENT_COLUMNS } = await import('./sectionHAttachmentSync');
+    const meta = await getColumnMeta(pool, 'component_class_regulatory_attachments');
+    if (!bundle.manifest.requiredCapabilities?.includes('section_h_attachments_v1') ||
+        ATTACHMENT_COLUMNS.some(column => !meta.allCols.has(column)))
+      throw new Error("Provisioning Section H attachments requires migration 190 and section_h_attachments_v1.");
+    if (attachmentRows.some(row => row.vessel_id !== bundle.manifest.vesselId))
+      throw new Error("Provisioning Section H attachments have an inconsistent vessel scope.");
+  }
+  if (regulatoryRows.length) {
+    if (!bundle.manifest.requiredCapabilities?.includes(CLASS_REGULATORY_CAPABILITY) ||
+        regulatoryRows.some(row => !row.ccruuid)) {
+      throw new Error("Refusing legacy Section H provisioning data without the UUID contract. Regenerate after reconciliation.");
+    }
+    const meta = await getColumnMeta(pool, 'component_class_regulatory');
+    if (CLASS_REGULATORY_REQUIRED_COLUMNS.some(column => !meta.allCols.has(column))) {
+      throw new Error("Migrate the receiving Section H schema before importing. No provisioning cleanup has run.");
+    }
+    const unresolved = await pool.query('SELECT 1 FROM component_class_regulatory WHERE ccruuid IS NULL LIMIT 1');
+    if (unresolved.rows.length) throw new Error("Reconcile existing Section H identities before importing. No provisioning cleanup has run.");
+  }
 
   // ── Identity gate: refuse to provision a ship without a REAL instance id ──
   // Resolve via the same DB-first resolver the field-logger and sync engine
@@ -492,7 +544,14 @@ export async function importProvisioningBundle(
         'DELETE FROM adm_menumaster_ac WHERE parent_menu IS NOT NULL'
       );
       const deleted3 = await pool.query('DELETE FROM adm_menumaster_ac');
-      const deleted4 = await pool.query('DELETE FROM admn_role_master');
+      // A previously provisioned catalogue may reference these canonical roles.
+      // Preserve only those roles; all previous cleanup semantics remain intact
+      // when Forms Master is absent or has no selected Approvers.
+      const catalogueReady = await pool.query("SELECT to_regclass('pms_forms_master') AS forms");
+      const deleted4 = await pool.query(catalogueReady.rows[0]?.forms
+        ? `DELETE FROM admn_role_master r WHERE NOT EXISTS
+            (SELECT 1 FROM pms_forms_master f WHERE f.approver_role_ruid = r.ruid)`
+        : 'DELETE FROM admn_role_master');
       console.log(
         `[Provisioning] RBAC cleanup: deleted ${deleted1.rowCount} permissions, ` +
           `${(deleted2.rowCount || 0) + (deleted3.rowCount || 0)} menus, ${deleted4.rowCount} roles`
@@ -598,6 +657,15 @@ export async function importProvisioningBundle(
     if (tableData.rows.length === 0) continue;
 
     try {
+      if (tableData.tableName === 'component_class_regulatory' ||
+          tableData.tableName === 'component_class_regulatory_attachments' ||
+          isFormsMasterTable(tableData.tableName)) {
+        const applied = await applyOneWayRows(tableData.tableName, tableData.rows, bundle.manifest.vesselId);
+        if (applied.errors.length) throw new Error(applied.errors[0].error);
+        rowsImported += tableData.rows.length;
+        tablesImported++;
+        continue;
+      }
       const config = getTableSyncConfig(tableData.tableName);
       const identityCol = config?.identityColumn || null;
       let tableRowCount = 0;
@@ -1070,7 +1138,7 @@ async function exportAndAdd(
     } else {
       rows = await pool
         .query(
-          `SELECT * FROM "${tc.tableName}" WHERE COALESCE(is_deleted, false) = false ORDER BY COALESCE(created_at, NOW()) ASC`
+          `SELECT * FROM "${tc.tableName}" ${formsMasterProvisioningWhere(tc.tableName)} ORDER BY COALESCE(created_at, NOW()) ASC`
         )
         .then((r: any) => r.rows);
     }
