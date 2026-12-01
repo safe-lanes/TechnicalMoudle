@@ -815,7 +815,7 @@ export async function validateData(
       
       // Component Name validation:
       // 1. Mandatory — blank (or whitespace-only) is a blocking error; no auto-generation.
-      // 2. Allowed characters: letters, numbers, spaces, period, comma, hyphen, round brackets.
+      // 2. Allow English letters, numbers, spaces and the approved punctuation below.
       // 3. Unique within the import file (case-insensitive, trimmed).
       // 4. Trimmed before validation; trimmed value is what gets imported.
       // 5. Unique within the selected vessel (case-insensitive, trimmed).
@@ -824,8 +824,8 @@ export async function validateData(
         : String(row['Component Name']).trim();
       if (componentNameTrimmed === '') {
         errors.push(`Row ${rowNum}: Component Name is required and cannot be blank`);
-      } else if (!/^[A-Za-z0-9 .,()\-]+$/.test(componentNameTrimmed)) {
-        errors.push(`Row ${rowNum}: Component Name contains invalid characters. Only letters, numbers, spaces, periods (.), commas (,), hyphens (-), and brackets () are allowed.`);
+      } else if (!/^[A-Za-z0-9 .,()\/\\&_:;'"#+%\[\]{}-]+$/.test(componentNameTrimmed)) {
+        errors.push(`Row ${rowNum}: Component Name contains invalid characters. Only English letters, numbers, spaces and these special characters are allowed: . , - ( ) / \\ & _ : ; ' " # + % [ ] { }`);
       } else {
         normalized['Component Name'] = componentNameTrimmed;
         const nameUpperCase = componentNameTrimmed.toUpperCase();

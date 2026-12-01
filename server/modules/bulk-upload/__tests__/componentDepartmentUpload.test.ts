@@ -107,6 +107,35 @@ describe('component department template and dry-run handlers', () => {
     );
   });
 
+  it.each(['/', '\\', '&', '_', ':', ';', "'", '"', '#', '+', '%', '[', ']', '{', '}', '.', ',', '-', '(', ')'])(
+    'accepts %s in Component Name during the actual CSV dry run',
+    async character => {
+      const name = `Pump ${character} No. 1`;
+      const req = request('Environmental');
+      req.file.buffer = Buffer.from(
+        `Component Code,Component Name,Vessel Code,IS Active,Equipment / System Department\n6,"${name.replace(/"/g, '""')}",vessel-1,Yes,Environmental\n`,
+      );
+      const res = response();
+      await dryRun(req, res);
+      expect(res.body.summary.errors).toBe(0);
+      expect(res.body.rows[0].normalized['Component Name']).toBe(name);
+    },
+  );
+
+  it.each(['@', '*', '=', '`', '\t', 'é'])(
+    'continues rejecting unapproved character %s in Component Name',
+    async character => {
+      const req = request('Environmental');
+      req.file.buffer = Buffer.from(
+        `Component Code,Component Name,Vessel Code,IS Active,Equipment / System Department\n6,"Pump ${character} No. 1",vessel-1,Yes,Environmental\n`,
+      );
+      const res = response();
+      await dryRun(req, res);
+      expect(res.body.summary.errors).toBe(1);
+      expect(res.body.rows[0].errors.join(' ')).toContain('Component Name contains invalid characters');
+    },
+  );
+
   it.each(['eqptSystemDept', 'deptCategory', 'department'])(
     'uses existing vessel components to allow unchanged inactive %s during upsert',
     async field => {
