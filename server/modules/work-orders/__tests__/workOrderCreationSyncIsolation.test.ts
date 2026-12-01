@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { sql, SQL } from 'drizzle-orm';
 import * as schema from '@shared/schema';
+import { withoutWorkOrderObservation } from '@shared/workOrders/observationWriteGuard';
 import { sanitizeWorkOrderB3Fields } from '@shared/workOrderPayload';
 
 function extract(file: string, predicate: (node: ts.Node) => boolean) {
@@ -72,7 +73,7 @@ function storage(before: boolean) {
   if (before) source = source.replace('InsertWorkOrder & { id?: string }', 'InsertWorkOrder')
     .replace('workOrderNo: sql`default`,', '');
   const instance = evaluate(`class Storage { ${source} }\nnew Storage();`, {
-    getDb: async () => db, workOrders: schema.workOrders, sql,
+    getDb: async () => db, workOrders: schema.workOrders, sql, withoutWorkOrderObservation,
     randomUUID: () => 'generated-canonical-uuid',
   });
   return { instance, queries, values, returned };

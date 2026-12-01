@@ -70,6 +70,8 @@ const JOB_DOCS_DIR = path.resolve(process.cwd(), '.private', 'job-docs'); // Job
 /** Resolve table name to its local file storage directory */
 function getStorageDir(tableName: string): string {
   switch (tableName) {
+    case 'vessel_certificate_data': return path.resolve(process.cwd(), '.private', 'certificate-files');
+    case 'vessel_survey_data': return path.resolve(process.cwd(), '.private', 'survey-files');
     case 'component_documents': return COMPONENT_DOCS_DIR;
     case 'job_work_instruction_files': return JOB_DOCS_DIR;
     case 'component_class_regulatory_attachments': return path.resolve(process.cwd(), '.private', 'component-class-regulatory');

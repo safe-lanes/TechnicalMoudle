@@ -34,6 +34,10 @@ import {
 } from '../services/helpers';
 import { generateFleetMasterTemplate, generateWorkOrdersTemplate, generateJobsTemplate, generateSparesTemplate, generateWoHistoryTemplate, generateSpareHistoryTemplate, generateStoreHistoryTemplate } from '../services/templateService';
 import { validateData } from '../services/validationService';
+import {
+  addDepartmentDropdownToComponentTemplate,
+  loadActiveDepartmentKeys,
+} from '../services/componentDepartmentMaster';
 import { performImport, storeImportHistory } from '../services/importService';
 import { getImportHistory, getHistoryFile } from '../services/historyService';
 import { createRecordSnapshot } from '../services/undoService';
@@ -147,6 +151,18 @@ export async function getTemplate(req: Request, res: Response) {
   if (!['components', 'spares', 'stores', 'work-orders', 'jobs', 'makers', 'fleet-components', 'fleet-jobs', 'fleet-spares'].includes(type as string)) {
     return res.status(400).json({ error: 'Invalid template type. Valid types: components, spares, stores, work-orders, jobs, makers, fleet-components, fleet-jobs, fleet-spares, wo-history, spare-history, store-history' });
   }
+
+  let activeDepartmentKeys: string[] | undefined;
+  if (type === 'components') {
+    try {
+      activeDepartmentKeys = await captureTenantFromReq(req)(loadActiveDepartmentKeys);
+    } catch (error) {
+      console.error('Could not load the active Department Master List for the component template:', error);
+      return res.status(500).json({
+        error: 'Unable to load the active Department Master List. Please try again after checking the Master List.',
+      });
+    }
+  }
   
   // Default to V001 if no vesselId provided
   const defaultVesselId = (vesselId as string) || 'V001';
@@ -177,7 +193,7 @@ export async function getTemplate(req: Request, res: Response) {
         'Text (Manufacturer name)', 'Text (Maker ID from Maker List)', 'Text (Model name)', 'Text (Model code)', 'Text (Serial number)', 'Text (Drawing reference)',
         'Text (Physical location)', 'Yes/No', 'Yes/No',
         'DD-MMM-YYYY', 'DD-MMM-YYYY', 'Text (Capacity/specification)',
-        'Engine/Deck/Electrical', 'Yes/No', 'Yes/No',
+        'Active Department Master List values', 'Yes/No', 'Yes/No',
         'Text (e.g., V001)', 'Yes/No', 'Text (Additional notes)',
         'MASTER/INHERITED/NOT_RH_DRIVEN', 'Text (RH source)', 'Number >= 0', 'Text (Timestamp)',
         'Yes/No (defaults to No)', 'Text (Unique stamp — required when Rotational Item is Yes)'
@@ -688,7 +704,15 @@ export async function getTemplate(req: Request, res: Response) {
   XLSX.utils.book_append_sheet(workbook, metaSheet, 'Meta');
 
   // Send file
-  const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' });
+  let buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' });
+  if (type === 'components') {
+    try {
+      buffer = await addDepartmentDropdownToComponentTemplate(buffer, activeDepartmentKeys ?? []);
+    } catch (error) {
+      console.error('Could not add the Department Master List dropdown to the component template:', error);
+      return res.status(500).json({ error: 'Unable to generate the component template department dropdown.' });
+    }
+  }
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${type}_template.xlsx"`);
   res.send(buffer);
@@ -747,6 +771,18 @@ export async function dryRun(req: Request, res: Response) {
 
     if (!['add', 'update', 'upsert'].includes(mode)) {
       return res.status(400).json({ error: 'Invalid mode' });
+    }
+
+    let activeDepartmentKeys: string[] | undefined;
+    if (type === 'components') {
+      try {
+        activeDepartmentKeys = await captureTenantFromReq(req)(loadActiveDepartmentKeys);
+      } catch (error) {
+        console.error('Could not load the active Department Master List for component dry-run:', error);
+        return res.status(500).json({
+          error: 'Unable to load the active Department Master List for validation. Please try again after checking the Master List.',
+        });
+      }
     }
 
     // Parse file based on extension
@@ -825,7 +861,7 @@ export async function dryRun(req: Request, res: Response) {
     // getCurrentTenantContext() is undefined here; req.tenantTuid was stashed pre-multer).
     const results = await captureTenantFromReq(req)(() => {
       console.log('[TRACE-d2] dryRun inside re-entry (pre-validateData) tuid=' + (getCurrentTenantContext()?.tuid ?? 'NONE') + ' reqTuid=' + ((req as any).tenantTuid ?? 'NONE')); // TEMP-TRACE
-      return validateData(type, data, mode, vesselId);
+      return validateData(type, data, mode, vesselId, { activeDepartmentKeys });
     });
     console.log(`✅ Validation complete: ${results.summary.ok} valid, ${results.summary.errors} errors, ${results.rows.length} total rows`);
     

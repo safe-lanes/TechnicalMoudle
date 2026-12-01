@@ -1,4 +1,7 @@
+import { withoutWorkOrderObservation } from '@shared/workOrders/observationWriteGuard';
 import { randomUUID } from 'crypto';
+import type { RhCascadeExecution, RhCascadeResult } from './modules/running-hours/utils/rhCascadeOperation';
+import { findRhCascadeRequest, saveRhCascadeRequest } from './modules/running-hours/repositories/rhCascadeRequestRepository';
 import { defectFileCommitContext } from './modules/defects/services/defectFileContext';
 import { persistMaintenanceHistory, visibleMaintenanceHistory } from './modules/work-orders/utils/maintenanceHistoryPersistence';
 import {
@@ -3288,6 +3291,7 @@ export class PostgresStorage {
   }
 
   async createWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
+    wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
     const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(workOrders).values({
@@ -3317,7 +3321,7 @@ export class PostgresStorage {
     // filter keys off columnType, NOT dataType: Drizzle types PgNumeric as a *string* in JS to
     // preserve precision, so a `dataType === 'number'` test would have missed woCompletionRh —
     // the very field that broke. Computed once, then cached.
-    const sanitizedData = { ...data };
+    const sanitizedData = withoutWorkOrderObservation(data);
     for (const field of getWorkOrderNumericFields()) {
       if (field in sanitizedData && (sanitizedData as any)[field] === '') {
         (sanitizedData as any)[field] = null;
@@ -3348,7 +3352,7 @@ export class PostgresStorage {
       const id = wo.id || `WO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const result = await db.insert(workOrders).values({
         workOrderNo: sql`default`,
-        ...wo,
+        ...withoutWorkOrderObservation(wo),
         id,
         wouuid: randomUUID(),
         dataScope: wo.dataScope || 'vessel',
@@ -3403,6 +3407,7 @@ export class PostgresStorage {
   }
 
   async createFleetWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
+    wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
     const id = wo.id || `FWO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const result = await db.insert(workOrders).values({
@@ -7141,7 +7146,7 @@ export class PostgresStorage {
     const resolvedWouuid = beforeState.wouuid;
 
     // Filter out fields that shouldn't be updated directly
-    const safeUpdateData = { ...updateData };
+    const safeUpdateData = withoutWorkOrderObservation(updateData);
     delete safeUpdateData.id;
     delete safeUpdateData.createdAt;
     delete safeUpdateData.vesselId;
@@ -8648,7 +8653,7 @@ export class PostgresStorage {
       if (!before) throw new Error(`Work order ${params.workOrderId} not found`);
 
       const updated = (await tx.update(workOrders)
-        .set({ ...params.woUpdates, updatedAt: new Date() })
+        .set({ ...withoutWorkOrderObservation(params.woUpdates), updatedAt: new Date() })
         .where(eq(workOrders.wouuid, before.wouuid))
         .returning())[0];
       // tx-JOINED field logs: commit or roll back WITH the writes (same contract as the CR applies).
@@ -8738,7 +8743,7 @@ export class PostgresStorage {
     // Internal service flag: set only after the authenticated Sail Admin role
     // has authorized a normal (non-meter-replacement) validation bypass.
     rhValidationBypassed?: boolean;
-  }): Promise<{ updatedComponents: number; auditsCreated: number; workOrdersGenerated: number; workOrders: any[] }> {
+  } & RhCascadeExecution): Promise<RhCascadeResult> {
     const db = await getDb();
     const { parentComponentId, mode, value, comments, userId, userUuid, meterReplaced, oldMeterFinal, newMeterStart, isRenewalReset, renewalActionType, renewalReason, renewalReference, renewalEvidenceUrls, rhValidationBypassed } = params;
     const now = new Date();
@@ -8854,8 +8859,19 @@ export class PostgresStorage {
       structuralDelta = mode === 'addDelta' ? value : (newRH - currentRH);
     };
 
+    let checkStoredParent: ((parent: Component) => void) | undefined;
     if (parentResult.length > 0) {
       const parent = parentResult[0];
+      // Reads stay outside the transaction; enforce the state-dependent checks
+      // only after the locked replay lookup for identified operations.
+      let winningDay: Date | undefined;
+      if (!rhValidationBypassed) {
+        const { selectWinningRhEvent } = await import('./modules/running-hours/rhEventComparator');
+        const { getPool } = await import('./db');
+        const winner = await selectWinningRhEvent(await getPool(), resolvedParentId);
+        winningDay = winner?.readingDay;
+      }
+      checkStoredParent = (parent: Component) => {
       currentRH = parseFloat(parent.currentCumulativeRH || parent.rhCurrentMaster || '0');
       const requestedRH = meterReplaced
         ? value
@@ -8875,14 +8891,10 @@ export class PostgresStorage {
         // Task #427: the date guard uses the SAME winner selection as every other
         // RH consumer (shared calendar-day parser + latest-reading-wins ranking).
         {
-          const { selectWinningRhEvent } = await import('./modules/running-hours/rhEventComparator');
-          const { getPool } = await import('./db');
-          const rhPool = await getPool();
-          const winner = await selectWinningRhEvent(rhPool, resolvedParentId);
-          if (winner) {
+          if (winningDay) {
             const newDay = parseReadingDayStrict(dateUpdated);
-            if (newDay && newDay.getTime() < winner.readingDay.getTime()) {
-              throw new Error(`Invalid date. You cannot add a Running Hours entry earlier than the latest saved entry date (${formatReadingDay(winner.readingDay)}).`);
+            if (newDay && newDay.getTime() < winningDay.getTime()) {
+              throw new Error(`Invalid date. You cannot add a Running Hours entry earlier than the latest saved entry date (${formatReadingDay(winningDay)}).`);
             }
           }
         }
@@ -8901,6 +8913,8 @@ export class PostgresStorage {
       // Compute all derived values from the Phase-1 read (recomputed inside the tx
       // after locking — see below).
       computeDerived(parent);
+      };
+      if (!params.requestIdentity) checkStoredParent(parent);
 
       // If parent is MASTER, fetch inherited components for cascade (read outside tx)
       if (parent.rhCounterType === 'MASTER') {
@@ -8929,9 +8943,23 @@ export class PostgresStorage {
     }
 
     // ── Phase 2: All writes in one transaction ──
-    const txResult = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx): Promise<RhCascadeResult> => {
       let updatedComponents = 0;
       let auditsCreated = 0;
+      let metadata: Pick<RhCascadeResult, 'noChange' | 'validation'> = {};
+      const finish = async (): Promise<RhCascadeResult> => {
+        const result = { updatedComponents, auditsCreated, workOrdersGenerated: 0, workOrders: [], ...metadata };
+        if (params.requestIdentity) await saveRhCascadeRequest(tx, params.requestIdentity, result, userUuid);
+        return result;
+      };
+
+      if (params.requestIdentity) {
+        // Request lock also serializes accidental reuse on DIFFERENT components.
+        // Always acquire it before the component lock to avoid lock-order cycles.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`rh-request:${params.requestIdentity.requestId}`}))`);
+        const replay = await findRhCascadeRequest(params.requestIdentity, tx);
+        if (replay) return replay;
+      }
 
       // Parent update + audit
       if (parentResult.length > 0) {
@@ -8948,6 +8976,14 @@ export class PostgresStorage {
           computeDerived(freshParentResult[0]);
         }
         const freshParent = freshParentResult[0] || parentResult[0];
+        if (params.validateFreshParent) {
+          metadata = params.validateFreshParent(freshParent);
+          if (metadata.noChange) return finish();
+        }
+        if (params.requestIdentity) checkStoredParent?.(freshParent);
+        // checkStoredParent used the pre-lock baseline only for legacy guards;
+        // restore all derived values from the locked, fresh component.
+        computeDerived(freshParent);
         const monotonicity = enforceFreshRHMonotonicity({
           currentRH,
           submittedRH: newRH,
@@ -8956,7 +8992,7 @@ export class PostgresStorage {
           approvedReset: !!meterReplaced || !!isRenewalReset,
         });
         if (monotonicity.reason === 'EQUAL_CURRENT_RH') {
-          return { updatedComponents: 0, auditsCreated: 0 };
+          return finish();
         }
 
         // Re-read the inherited children's VALUES inside the locked tx too: their
@@ -8973,7 +9009,7 @@ export class PostgresStorage {
 
         const parentAuditResult = await tx.insert(runningHoursAudit).values(parentAuditValues).returning();
         // Sync field logging — parent audit INSERT
-        try { await logFieldChanges('running_hours_audit', parentAuditResult[0].rhauuid, parentAuditResult[0].vesselId || null, null, parentAuditResult[0], userId || 'system'); } catch (e) { console.error('[FieldLogger] rha cascade parent:', e); }
+        await logFieldChanges('running_hours_audit', parentAuditResult[0].rhauuid, parentAuditResult[0].vesselId || null, null, parentAuditResult[0], userId || 'system', tx);
 
         // RH follows the Stamp: accrue the DELTA onto the parent's Installed rotational item
         // (Task #369). Skipped on meter replacement / renewal reset — those are baseline
@@ -9021,7 +9057,7 @@ export class PostgresStorage {
             // Cascade description intentionally not persisted; mapping to notes requires a separate approved change.
           }).returning();
           // Sync field logging — inherited audit INSERT
-          try { await logFieldChanges('running_hours_audit', inheritedAuditResult[0].rhauuid, inherited.vesselId || null, null, inheritedAuditResult[0], userId || 'system'); } catch (e) { console.error('[FieldLogger] rha cascade inherited:', e); }
+          await logFieldChanges('running_hours_audit', inheritedAuditResult[0].rhauuid, inherited.vesselId || null, null, inheritedAuditResult[0], userId || 'system', tx);
 
           // RH follows the Stamp: accrue the DELTA onto the inherited child's Installed item (Task #369)
           if (!meterReplaced && !isRenewalReset) {
@@ -9109,7 +9145,7 @@ export class PostgresStorage {
           // Cascade description intentionally not persisted; mapping to notes requires a separate approved change.
         }).returning();
         // Sync field logging — structural child audit INSERT
-        try { await logFieldChanges('running_hours_audit', childAuditResult[0].rhauuid, child.vesselId || null, null, childAuditResult[0], userId || 'system'); } catch (e) { console.error('[FieldLogger] rha cascade child:', e); }
+        await logFieldChanges('running_hours_audit', childAuditResult[0].rhauuid, child.vesselId || null, null, childAuditResult[0], userId || 'system', tx);
 
         // RH follows the Stamp: accrue the DELTA onto the structural child's Installed item (Task #369)
         if (!meterReplaced && !isRenewalReset) {
@@ -9120,15 +9156,10 @@ export class PostgresStorage {
         auditsCreated++;
       }
 
-      return { updatedComponents, auditsCreated };
+      return finish();
     });
 
-    return {
-      updatedComponents: txResult.updatedComponents,
-      auditsCreated: txResult.auditsCreated,
-      workOrdersGenerated: 0,
-      workOrders: []
-    };
+    return result;
   }
 
   async bulkCreateComponents(componentsData: InsertComponent[]): Promise<Component[]> {

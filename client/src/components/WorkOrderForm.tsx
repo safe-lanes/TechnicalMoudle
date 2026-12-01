@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { uploadDocumentWithScanFeedback, documentScanSuccess } from '@/lib/documentUploadScan';
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY, formatWorkOrderDateDDMMYYYY, workOrderOverdueCompletionMessage } from "@shared/dateUtils";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, invalidateByUrlPrefix } from "@/lib/queryClient";
@@ -673,7 +674,7 @@ const WorkOrderForm: React.FC<WorkOrderFormProps> = ({
       formData.append('documentType', documentType);
 
       // Upload to backend
-      const response = await fetch('/technical/api/upload-document', {
+      const response = await uploadDocumentWithScanFeedback('/technical/api/upload-document', {
         method: 'POST',
         body: formData
       });
@@ -702,6 +703,7 @@ const WorkOrderForm: React.FC<WorkOrderFormProps> = ({
       toast({
         title: "Document uploaded successfully",
         description: `${file.name} has been uploaded.`,
+        ...documentScanSuccess(response),
       });
 
       // Reset file input
@@ -710,7 +712,7 @@ const WorkOrderForm: React.FC<WorkOrderFormProps> = ({
       console.error('Upload error:', error);
       toast({
         title: "Upload failed",
-        description: "Failed to upload document. Please try again.",
+        description: error instanceof Error ? error.message : "Failed to upload document. Please try again.",
         variant: "destructive"
       });
     }

@@ -5,6 +5,7 @@ import { requirePermission } from '../../middleware/permissions';
 import * as jobCtrl from './controllers/jobController';
 import * as jwiCtrl from './controllers/jobWorkInstructionController';
 import multer from 'multer';
+import { boundedPdfUpload } from './services/boundedPdfUpload';
 import { MAX_PDF_BYTES } from './services/jobWorkInstructionService';
 
 const router = Router();
@@ -23,6 +24,7 @@ router.get('/jobs', asyncHandler(jobCtrl.listJobs));
 // Writes = office only (the service refuses on a ship) + the Job-edit permission (D4). Reads open (vessel access
 // checked in the service). Registered BEFORE GET /jobs/:id; the sub-paths cannot collide with it.
 const pdfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_PDF_BYTES } });
+const pdfMultiUpload = boundedPdfUpload;
 const jwiWrite = requirePermission('pms-modify-pms', 'edit');
 router.get('/jobs/:id/work-instructions', asyncHandler(jwiCtrl.list));
 router.post('/jobs/:id/work-instructions/upload', jwiWrite, pdfUpload.single('file'), asyncHandler(jwiCtrl.upload));
@@ -32,12 +34,6 @@ router.delete('/jobs/:id/work-instructions/:jwluuid', jwiWrite, asyncHandler(jwi
 router.get('/vessels/:vesselId/work-instruction-files', asyncHandler(jwiCtrl.listVesselFiles));
 // Many PDFs for a vessel in one go (Bulk Upload screen). multer rejects the whole request on an oversize file, so
 // say which limit was hit instead of a bare 500.
-const pdfMultiUpload = (req: any, res: any, next: any) => pdfUpload.array('files', 100)(req, res, (err: any) => {
-  if (!err) return next();
-  if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: `One of the files is larger than ${Math.round(MAX_PDF_BYTES / 1024 / 1024)} MB. Remove it and upload again.` });
-  if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') return res.status(400).json({ error: 'Too many files in one upload (maximum 100). Upload in batches.' });
-  return next(err);
-});
 router.post('/vessels/:vesselId/work-instruction-files/upload', jwiWrite, pdfMultiUpload, asyncHandler(jwiCtrl.uploadVesselFiles));
 router.get('/work-instruction-files/:jwfuuid/download', asyncHandler(jwiCtrl.download));
 

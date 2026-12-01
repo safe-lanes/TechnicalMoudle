@@ -22,6 +22,7 @@ import { apiErrorMessage } from "@/lib/apiErrorMessage";
 import { downloadAuthedFile, viewAuthedDocument } from "@/lib/authedDownload";
 import { useToast } from "@/hooks/use-toast";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback, hasCleanFileScan } from "@/lib/uploadScanFeedback";
 import { removedToggleLabel, showRemovedToggle, splitWorkInstructionRows, workInstructionRowMeta, workInstructionsListUrl, type WorkInstructionLinkRow } from "./workInstructionsList";
 
 interface WorkInstructionsDialogProps {
@@ -106,11 +107,21 @@ const WorkInstructionsDialog: React.FC<WorkInstructionsDialogProps> = ({ isOpen,
     const body = new FormData();
     body.append("file", file);
     if (remarks.trim()) body.append("revisionRemarks", remarks.trim());
-    await run("upload", async () => {
+    setBusy("upload");
+    const feedback = beginUploadScanFeedback(toast, isShip, file.name);
+    try {
       const res = await fetch(`/technical/api/jobs/${encodeURIComponent(jobId)}/work-instructions/upload`, { method: "POST", body, credentials: "include" });
       if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
+      feedback.complete(res);
       setRemarks("");
-    }, `"${file.name}" uploaded and attached`, "Upload failed");
+      if (!hasCleanFileScan(res)) toast({ title: `"${file.name}" uploaded and attached` });
+      refresh();
+    } catch (error) {
+      toast({ title: "Upload failed", description: apiErrorMessage(error, "Please try again."), variant: "destructive" });
+    } finally {
+      feedback.dismiss();
+      setBusy(null);
+    }
   };
   const onAttach = (f: VesselFile) => run(`attach-${f.jwfuuid}`, () =>
     apiRequest("POST", `/technical/api/jobs/${encodeURIComponent(jobId!)}/work-instructions/attach`, { fileUuid: f.jwfuuid }),

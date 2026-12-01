@@ -11,6 +11,7 @@ import { isShipInstance, getEffectiveInstanceId } from "../../sync/syncRole";
 import { createDefaultDevelopmentUser } from "@shared/developmentUser";
 import { validateSectionHUpload } from "./sectionHAttachmentValidation";
 import * as storage from "./sectionHAttachmentStorage";
+import { assertCleanUserUpload, type ScanSummary } from "../../../services/fileScanService";
 
 type Db = Awaited<ReturnType<typeof getDb>>;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -35,7 +36,7 @@ function safeFile(row: SectionHAttachment, available: boolean) {
     deletedByUuid: row.deletedByUuid, availability: available ? "available" : "pending",
   };
 }
-async function quota(tx: Tx, entryUuid: string, size: number) {
+async function quota(tx: Db | Tx, entryUuid: string, size: number) {
   const active = await tx.select({ size: files.fileSize }).from(files)
     .where(and(eq(files.classRegulatoryUuid, entryUuid), eq(files.isDeleted, false)));
   try { assertAttachmentQuota(active.length, active.reduce((sum, f) => sum + f.size, 0), size); }
@@ -78,7 +79,8 @@ export async function list(entryUuid: string, actor: SectionHActor, includeDelet
     activeCount: active.length, activeBytes: active.reduce((sum, row) => sum + row.fileSize, 0),
   };
 }
-export async function upload(entryUuid: string, attachmentUuid: string, file: Express.Multer.File, actor: SectionHActor) {
+export async function upload(entryUuid: string, attachmentUuid: string, file: Express.Multer.File, actor: SectionHActor,
+  feedback?: { onScan?: (summary: ScanSummary) => void; onReplayed?: () => void; signal?: AbortSignal }) {
   await requireWrite(actor);
   if (!SECTION_H_UUID.test(attachmentUuid)) throw new ValidationError("A valid upload retry identity is required.");
   if (!file) throw new ValidationError("Choose a file to attach.");
@@ -86,18 +88,33 @@ export async function upload(entryUuid: string, attachmentUuid: string, file: Ex
   const db = await getDb();
   const actorLabel = await label(actor), instanceId = await getEffectiveInstanceId();
   const hash = createHash("sha256").update(file.buffer).digest("hex");
+  async function committed(database: Db | Tx, vesselId: string) {
+    const [existing] = await database.select().from(files).where(eq(files.ccrauuid, attachmentUuid));
+    if (!existing) return;
+    if (existing.classRegulatoryUuid !== entryUuid || existing.vesselId !== vesselId ||
+        existing.originalFilename !== name || existing.fileSize !== file.size || existing.isDeleted)
+      throw new ConflictError("This upload identity was already used for a different attachment.");
+    const bytes = await storage.readSectionHFile(existing.fileKey, existing.storageBackend);
+    if (createHash("sha256").update(bytes).digest("hex") !== hash)
+      throw new ConflictError("Upload retry content differs from the original file.");
+    feedback?.onReplayed?.();
+    return safeFile(existing, true);
+  }
+  const precheck = await owner(db, entryUuid, actor);
+  const replay = await committed(db, precheck.vessel.vuuid);
+  if (replay) return replay;
+  await quota(db, entryUuid, file.size);
+  const scan = await assertCleanUserUpload({
+    buffer: file.buffer, fileName: name, mimeType: contentType, signal: feedback?.signal,
+    context: { module: "components", route: "section-h-attachment-upload" },
+  });
+  feedback?.onScan?.(scan);
+  if (feedback?.signal?.aborted) throw new Error("Upload cancelled");
   let staged: { key: string; backend: string } | undefined;
   try { return await db.transaction(async tx => {
     const { component, vessel } = await owner(tx, entryUuid, actor, true);
-    const [existing] = await tx.select().from(files).where(eq(files.ccrauuid, attachmentUuid));
-    if (existing) {
-      if (existing.classRegulatoryUuid !== entryUuid || existing.vesselId !== vessel.vuuid ||
-          existing.originalFilename !== name || existing.fileSize !== file.size || existing.isDeleted)
-        throw new ConflictError("This upload identity was already used for a different attachment.");
-      const bytes = await storage.readSectionHFile(existing.fileKey, existing.storageBackend);
-      if (createHash("sha256").update(bytes).digest("hex") !== hash) throw new ConflictError("Upload retry content differs from the original file.");
-      return safeFile(existing, true);
-    }
+    const concurrentReplay = await committed(tx, vessel.vuuid);
+    if (concurrentReplay) return concurrentReplay;
     await quota(tx, entryUuid, file.size);
     const backend = storage.sectionHStorageBackend();
     const key = sectionHFileKey(vessel.vuuid, entryUuid, attachmentUuid, name);

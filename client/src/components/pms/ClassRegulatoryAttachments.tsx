@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/dialog";
 import { Download, FileText, Loader2, Paperclip, RotateCcw, Trash2, Upload, RefreshCw, Eye } from "lucide-react";
 import type { PublicUser } from "@shared/schema";
+import { useToast } from "@/hooks/use-toast";
+import { beginUploadScanFeedback, uploadScanErrorMessage } from "@/lib/uploadScanFeedback";
 
 const API_ROOT = "/technical/api/section-h-entries";
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -64,6 +66,8 @@ function dayMonthYear(value?: string | null) {
 }
 
 function messageFor(error: unknown) {
+  const scanMessage = uploadScanErrorMessage(error);
+  if (scanMessage) return scanMessage;
   const message = error instanceof Error ? error.message : "The attachment request could not be completed.";
   return message.replace(/^\d+:\s*/, "") || "The attachment request could not be completed.";
 }
@@ -72,6 +76,7 @@ export default function ClassRegulatoryAttachments({
   entryUuid, parentDeleted, componentId, securityScope, canEdit, canViewRemoved, currentUser,
   societyName, certificateNumber,
 }: Props) {
+  const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [showRemoved, setShowRemoved] = useState(false);
   const [selected, setSelected] = useState<File | null>(null);
@@ -144,10 +149,14 @@ export default function ClassRegulatoryAttachments({
       const formData = new FormData();
       formData.append("file", selected);
       formData.append("attachmentUuid", uploadUuid);
-      const response = await sectionHRequest(currentUser, "POST", url, formData);
-      return response.json();
+      const feedback = beginUploadScanFeedback(toast, false, selected.name, { pendingTitle: "Checking file / virus scan…" });
+      try {
+        const response = await sectionHRequest(currentUser, "POST", url, formData);
+        const attachment = await response.json();
+        return { attachment, response, feedback };
+      } finally { feedback.dismiss(); }
     },
-    onSuccess: async () => {
+    onSuccess: async ({ response, feedback }) => {
       if (!mounted.current || latestContext.current.entryUuid !== entryUuid ||
           latestContext.current.componentId !== componentId || latestContext.current.securityScope !== securityScope) return;
       setSelected(null);
@@ -155,11 +164,15 @@ export default function ClassRegulatoryAttachments({
       setLocalError("");
       if (fileInput.current) fileInput.current.value = "";
       await queryClient.invalidateQueries({ queryKey: [url, securityScope] });
+      // A race may have required a scan before discovering the existing file; honor that real verdict.
+      if (!feedback.complete(response) && response.headers.get("X-File-Upload-Replayed") === "true")
+        toast({ title: "Already saved", description: "This attachment was already saved. No new file or scan was created." });
     },
     onError: (error) => {
       if (mounted.current && latestContext.current.entryUuid === entryUuid &&
           latestContext.current.componentId === componentId && latestContext.current.securityScope === securityScope) {
         setLocalError(messageFor(error));
+        toast({ title: "Upload failed", description: messageFor(error), variant: "destructive" });
       }
     },
   });

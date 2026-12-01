@@ -4,6 +4,7 @@ import { asyncHandler } from '../shared/middleware';
 import { requirePermission } from '../../middleware/permissions';
 import * as ctrl from './controllers/bulkController';
 import classRegulatoryRoutes from './classRegulatoryRoutes';
+import { userUploadScan } from '../../services/uploadScanGate';
 
 const router = Router();
 router.use(classRegulatoryRoutes);
@@ -25,10 +26,10 @@ const upload = multer({
 
 // ── Templates & Sheets ──
 router.get('/bulk/template', asyncHandler(ctrl.getTemplate));
-router.post('/bulk/sheets', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), asyncHandler(ctrl.getSheets));
+router.post('/bulk/sheets', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), userUploadScan('bulk-import', /\.(xlsx|xls|csv)$/i), asyncHandler(ctrl.getSheets));
 
 // ── Dry-Run & Import ──
-router.post('/bulk/dry-run', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), asyncHandler(ctrl.dryRun));
+router.post('/bulk/dry-run', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), userUploadScan('bulk-import', /\.(xlsx|xls|csv)$/i), asyncHandler(ctrl.dryRun));
 router.post('/bulk/import', requirePermission('admin-masters', ['create', 'edit']), asyncHandler(ctrl.doImport));
 router.post('/bulk/import-stream', requirePermission('admin-masters', ['create', 'edit']), asyncHandler(ctrl.doImportStream));
 router.post('/bulk/export-summary', requirePermission('admin-masters', ['create', 'edit']), asyncHandler(ctrl.exportSummary));
@@ -62,12 +63,12 @@ router.post('/bulk/sfi-details/import', requirePermission('admin-masters', ['cre
 // ── Locations ──
 router.get('/bulk/locations/template', asyncHandler(ctrl.get_locations_template));
 router.post('/bulk/locations/import', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), asyncHandler(ctrl.post_locations_import));
-router.post('/bulk/locations/import-stream', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), asyncHandler(ctrl.doLocationsImportStream));
+router.post('/bulk/locations/import-stream', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), userUploadScan('locations-import'), asyncHandler(ctrl.doLocationsImportStream));
 router.get('/bulk/locations', asyncHandler(ctrl.get_locations));
 
 // Rotation Item Master bulk import (Task #366) — masters first, then component imports
 router.get('/bulk/rotational-items/template', asyncHandler(ctrl.get_rotational_items_template));
-router.post('/bulk/rotational-items/import-stream', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), asyncHandler(ctrl.doRotationalItemsImportStream));
+router.post('/bulk/rotational-items/import-stream', requirePermission('admin-masters', ['create', 'edit']), upload.single('file'), userUploadScan('rotational-items-import'), asyncHandler(ctrl.doRotationalItemsImportStream));
 router.put('/bulk/locations/:id', requirePermission('admin-masters', ['create', 'edit']), asyncHandler(ctrl.put_locationsByid));
 router.delete('/bulk/locations/:id', requirePermission('admin-masters', 'delete'), asyncHandler(ctrl.delete_locationsByid));
 

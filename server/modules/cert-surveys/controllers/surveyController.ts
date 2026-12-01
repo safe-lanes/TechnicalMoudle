@@ -47,6 +47,9 @@ export async function updateSurvey(req: Request, res: Response) {
     const result = await surveyService.updateSurvey(req.params.id, req.body);
     res.json(result);
   } catch (error: any) {
+    if (error.statusCode === 409) {
+      return res.status(409).json({ error: error.message, code: error.code });
+    }
     if (error.statusCode === 400) {
       return res.status(400).json({ error: error.message });
     }

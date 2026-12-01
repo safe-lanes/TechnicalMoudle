@@ -4,6 +4,9 @@ import type { Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import * as svc from '../services/jobWorkInstructionService';
 import * as woRepo from '../../work-orders/repositories/workOrderRepository';
+import { FileScanError } from '../../../services/fileScanService';
+import { setFileScanHeaders } from '../../../services/fileScanHeaders';
+import { withUploadCancellation } from '../../../services/uploadScanGate';
 
 function actor(req: Request): svc.Actor {
   const r = req as AuthenticatedRequest;
@@ -30,15 +33,24 @@ export async function listVesselFiles(req: Request, res: Response) {
 export async function upload(req: Request, res: Response) {
   const file = (req as Request & { file?: Express.Multer.File }).file;
   if (!file) return res.status(400).json({ error: 'No file received. Choose a PDF to upload.' });
-  const result = await svc.upload(req.params.id, file, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null);
-  res.status(201).json(result);
+  try {
+    const result = await svc.upload(req.params.id, file, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null,
+      summary => setFileScanHeaders(res, summary));
+    res.status(201).json(result);
+  } catch (error) {
+    if (!(error instanceof FileScanError)) throw error;
+    if (error.scan) setFileScanHeaders(res, error.scan);
+    res.status(error.statusCode).json({ error: error.message, code: error.code,
+      ...(error.scan ? { scanRef: error.scan.scanRef } : {}) });
+  }
 }
 
 // POST /vessels/:vesselId/work-instruction-files/upload  multipart "files" (many PDFs; no Job link)
 export async function uploadVesselFiles(req: Request, res: Response) {
   const files = (req as Request & { files?: Express.Multer.File[] }).files || [];
   if (!Array.isArray(files) || files.length === 0) return res.status(400).json({ error: 'No files received. Choose one or more PDFs to upload.' });
-  const result = await svc.uploadVesselFiles(req.params.vesselId, files, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null);
+  const result = await withUploadCancellation(req, res, signal =>
+    svc.uploadVesselFiles(req.params.vesselId, files, actor(req), typeof req.body?.revisionRemarks === 'string' ? req.body.revisionRemarks : null, signal));
   res.status(201).json(result);
 }
 

@@ -266,6 +266,7 @@ export function useImportStream() {
       onError: (message: string) => void;
       fetcher?: (url: string, options?: RequestInit) => Promise<Response>;
       statusUrl?: (historyId: string) => string;
+      onResponse?: (response: Response) => void;
     }
   ) => {
     const response = await (callbacks.fetcher ?? fetch)(url, options);
@@ -280,6 +281,7 @@ export function useImportStream() {
       return;
     }
 
+    callbacks.onResponse?.(response);
     const reader = response.body?.getReader();
     if (!reader) {
       callbacks.onError("Streaming not supported by the browser");

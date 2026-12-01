@@ -11,6 +11,8 @@ import * as repo from '../repositories/defectsRepository';
 import { listDefectPeerReports } from '../services/defectPeerReports';
 import { hasExternalDefectFiles } from '../services/defectFileCommit';
 import { requirePermission } from '../../../middleware/permissions';
+import { FileScanError } from '../../../services/fileScanService';
+import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
 export const fileHandler = (fn: (req: Request, res: Response) => Promise<void>): RequestHandler => async (req, res) => {
   try { await fn(req, res); }
@@ -50,9 +52,21 @@ export const stage = fileHandler(async (req, res) => {
   if (req.params.section === 'part-c1') await assertLocalC1UploadAvailable();
   const current = req.params.defectId ? await repo.getDefect(req.params.defectId) : undefined;
   if (req.params.defectId && !current) throw fileError('Defect not found.', 404);
-  res.status(201).json(await stageDefectFile(actor, {
-    vesselUuid: req.body.vesselUuid, sessionId: req.body.sessionId, section: req.params.section as DefectFileSection,
-  }, req.file!, current));
+  const controller = new AbortController();
+  const cancel = () => { if (!res.writableEnded) controller.abort(); };
+  res.once('close', cancel);
+  try {
+    res.status(201).json(await stageDefectFile(actor, {
+      vesselUuid: req.body.vesselUuid, sessionId: req.body.sessionId, section: req.params.section as DefectFileSection,
+      signal: controller.signal,
+      onScanResult: result => { setFileScanHeaders(res, result); },
+    }, req.file!, current));
+  } catch (error) {
+    // Scan diagnostics belong only to these staging routes, not the shared handler.
+    if (!(error instanceof FileScanError) || !error.scan) throw error;
+    setFileScanHeaders(res, error.scan);
+    res.status(error.statusCode).json({ error: error.message, code: error.code, scanRef: error.scan.scanRef });
+  } finally { res.removeListener('close', cancel); }
 });
 export const readiness = fileHandler(async (req, res) => {
   const actor = await defectFileActor(req);

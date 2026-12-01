@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import * as componentService from '../services/componentService';
 import { NotFoundError, ValidationError } from '../../shared/errors';
 import { getRbacIdentity, type AuthenticatedRequest } from '../../../middleware/auth';
+import { DepartmentMasterListUnavailableError } from '../services/departmentValidation';
 
 type ComponentLifecycleValidationError = ValidationError & {
   code?: string;
@@ -83,6 +84,9 @@ export async function create(req: Request, res: Response) {
     if (error instanceof ValidationError) {
       return res.status(400).json({ error: error.message });
     }
+    if (error instanceof DepartmentMasterListUnavailableError) {
+      return res.status(503).json({ error: error.message });
+    }
     if (error.code === '23505' && (error.detail?.includes('component_code') || error.constraint?.includes('component_code'))) {
       return res.status(400).json({ error: 'Component Code already exists for this vessel. Please use a unique code.' });
     }
@@ -99,6 +103,9 @@ export async function update(req: Request, res: Response) {
   } catch (error: any) {
     if (error instanceof ValidationError) {
       return res.status(400).json({ error: error.message });
+    }
+    if (error instanceof DepartmentMasterListUnavailableError) {
+      return res.status(503).json({ error: error.message });
     }
     if (error instanceof NotFoundError) {
       return res.status(404).json({ error: error.message });

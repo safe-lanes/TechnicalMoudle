@@ -446,9 +446,16 @@ const WorkOrders: React.FC = () => {
     },
     onSuccess: (result: any) => {
       invalidateByUrlPrefix(['/technical/api/work-orders', '/technical/api/jobs']);
+      const statusRefreshMessage = result?.statusRefresh?.outcome === 'completed'
+        ? `Status check completed: checked ${result.statusRefresh.scanned}, updated ${result.statusRefresh.changed}.`
+        : result?.statusRefresh?.outcome === 'skipped'
+          ? 'Status refresh was skipped. Run Generate Now again to retry.'
+          : result?.statusRefresh?.outcome === 'failed'
+            ? 'Status refresh failed. Run Generate Now again to retry.'
+            : '';
       toast({
         title: result?.generated > 0 ? "Work orders generated" : "No work orders due",
-        description: result?.message || "Generation complete.",
+        description: [result?.message || "Generation complete.", statusRefreshMessage].filter(Boolean).join(' '),
       });
     },
     onError: (error: any) => {

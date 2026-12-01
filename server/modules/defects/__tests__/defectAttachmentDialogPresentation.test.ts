@@ -19,14 +19,20 @@ const external = {
   fileKey: 'vessel/defect/part-c1/file.pdf', backend: 'local' as const,
   sha256: 'fixture-hash', uploadedByUuid: 'test-user',
 };
-function renderDialog(overrides: Record<string, any> = {}, state = { busy: false, error: '' }) {
+function renderDialog(overrides: Record<string, any> = {}, state: { busy: boolean; error: string } = { busy: false, error: '' }) {
   let stateIndex = 0;
   const states = [state.busy, state.error];
+  const setters = states.map(() => vi.fn());
+  const dismissToast = vi.fn();
+  const toast = vi.fn(() => ({ dismiss: dismissToast }));
   const refs: any[] = [];
   const primitive = (tag: string) => ({ children, ...props }: any) => React.createElement(tag, props, children);
   const module = { exports: {} as any };
   const require = (name: string): any => {
-    if (name === 'react') return { ...React, useState: () => [states[stateIndex++], vi.fn()], useRef: (value: any) => {
+    if (name === 'react') return { ...React, useState: () => {
+      const index = stateIndex++;
+      return [states[index], setters[index]];
+    }, useRef: (value: any) => {
       const ref = { current: value }; refs.push(ref); return ref;
     } };
     if (name === '@/components/ui/dialog') return {
@@ -37,6 +43,8 @@ function renderDialog(overrides: Record<string, any> = {}, state = { busy: false
     if (name === '@/components/ui/button') return { Button: ({ children, variant, size, ...props }: any) => React.createElement('button', props, children) };
     if (name === '@/components/FileAttachmentDialog') return { FileAttachmentDialog: () => React.createElement('div', { 'data-legacy-dialog': true }) };
     if (name === '@/lib/authToken') return { getAccessToken: () => null };
+    if (name === '@/hooks/use-toast') return { useToast: () => ({ toast }) };
+    if (name === '@/hooks/useSyncInstanceInfo') return { useSyncInstanceInfo: () => ({ isShip: overrides.isShip ?? false }) };
     if (name === '@shared/defectAttachments') return attachmentTypes;
     return nativeRequire(name);
   };
@@ -46,13 +54,90 @@ function renderDialog(overrides: Record<string, any> = {}, state = { busy: false
     vesselUuid: 'test-vessel', sessionId: 'test-session', defectId: 'test-defect', user: { userUuid: 'test-user' },
     ...overrides };
   const tree = module.exports.DefectAttachmentDialog(props);
-  return { tree, props, refs, html: renderToStaticMarkup(tree) };
+  return { tree, props, refs, setters, toast, dismissToast, html: renderToStaticMarkup(tree) };
 }
 function elements(tree: any): any[] {
   if (!tree || typeof tree !== 'object') return [];
   return [tree, ...React.Children.toArray(tree.props?.children).flatMap(elements)];
 }
 afterEach(() => vi.unstubAllGlobals());
+
+describe('scan success confirmation', () => {
+  it.each(['part-a', 'part-b', 'part-c1'])('%s confirms only a server-reported clean scan', async section => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'X-File-Scan': 'clean' }),
+      json: async () => ({ ...external, stagedRef: 'fixture-stage' }),
+    }));
+    const { tree, setters, toast, dismissToast } = renderDialog({ section });
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    expect(toast.mock.calls[0][0]).toMatchObject({ title: 'Virus scanning…', description: 'proof.pdf', duration: Infinity });
+    expect(toast.mock.calls[1][0]).toMatchObject({ title: 'Scan successful', description: 'proof.pdf',
+      className: 'border-green-600 bg-green-600 text-white', duration: 5000 });
+    expect(dismissToast).toHaveBeenCalledOnce();
+  });
+  it.each(['skipped', null])('does not claim a scan when header is %s', async status => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers(status ? { 'X-File-Scan': status } : {}),
+      json: async () => ({ ...external, stagedRef: 'fixture-stage' }),
+    }));
+    const { tree, setters, props, toast } = renderDialog();
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(props.onAttachmentsChange).toHaveBeenCalledOnce());
+    expect(toast.mock.calls.map(([call]) => call.title)).not.toContain('Scan successful');
+  });
+  it('does not confirm rejected uploads even if a response has a clean header', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false, headers: new Headers({ 'X-File-Scan': 'clean' }),
+      json: async () => ({ error: 'File safety check is temporarily unavailable. Please try again later.' }),
+    }));
+    const { tree, setters, props, toast, dismissToast } = renderDialog();
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(setters[1]).toHaveBeenCalledWith(expect.stringContaining('temporarily unavailable')));
+    expect(props.onAttachmentsChange).not.toHaveBeenCalled();
+    expect(toast.mock.calls.map(([call]) => call.title)).toEqual(['Virus scanning…', 'Upload failed']);
+    expect(dismissToast).toHaveBeenCalledOnce();
+  });
+  it('keeps the scanning toast pending until the server replies', async () => {
+    let finish!: (response: any) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { finish = resolve; })));
+    const { tree, toast, dismissToast } = renderDialog();
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    expect(toast).toHaveBeenCalledOnce();
+    expect(toast.mock.calls[0][0].title).toBe('Virus scanning…');
+    expect(dismissToast).not.toHaveBeenCalled();
+    finish({ ok: true, headers: new Headers({ 'X-File-Scan': 'clean' }),
+      json: async () => ({ ...external, stagedRef: 'fixture-stage' }) });
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    expect(toast.mock.calls[1][0].title).toBe('Scan successful');
+    expect(dismissToast).toHaveBeenCalledOnce();
+  });
+  it('does not show virus-scanning claims on a confirmed ship', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, headers: new Headers({ 'X-File-Scan': 'skipped' }),
+      json: async () => ({ ...external, stagedRef: 'fixture-stage' }),
+    }));
+    const { tree, toast, props } = renderDialog({ isShip: true });
+    elements(tree).find(el => el.type === 'input').props.onChange({ target: {
+      files: [new File(['%PDF-1.4'], 'proof.pdf', { type: 'application/pdf' })], value: 'chosen',
+    } });
+    await vi.waitFor(() => expect(props.onAttachmentsChange).toHaveBeenCalledOnce());
+    expect(toast.mock.calls.map(([call]) => call.title)).toEqual(['Uploading…', 'Upload successful']);
+  });
+  it('does not render a duplicate inline scan confirmation', () => {
+    const { html } = renderDialog({ attachments: [external] });
+    expect(html).not.toContain('Scan successful');
+    expect(html).not.toContain('text-green-700');
+  });
+});
 
 describe.each([
   {

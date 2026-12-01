@@ -16,6 +16,7 @@ import { commitSectionHImport, importMode, importVessel, previewErrorRows, previ
 import { classRegulatoryErrorWorkbook, classRegulatoryTemplate } from "./services/classRegulatoryTemplate";
 import { SECTION_H_IMPORT_TYPE } from "./services/classRegulatoryWorkbook";
 import { storeUploadedFile } from "./controllers/bulkController";
+import { scanMultipartFile, sendUploadScanError } from "../../services/uploadScanGate";
 
 const router = Router();
 const prefix = "/bulk/class-regulatory";
@@ -24,6 +25,12 @@ router.use(prefix, requireSectionHIdentity, requireSectionHOffice);
 const run = (handler: (req: SectionHRequest, res: Response) => Promise<unknown>) =>
   asyncHandler((req: Request, res: Response) => captureTenantFromReq(req)(() => handler(req as SectionHRequest, res)));
 const actor = (req: SectionHRequest) => req.sectionHActor!;
+async function scanWorkbook(req: SectionHRequest, res: Response) {
+  try {
+    await scanMultipartFile(req, res, { module: "class-regulatory-import", route: req.route.path });
+    return !res.destroyed;
+  } catch (error) { if (!sendUploadScanError(res, error)) throw error; return false; }
+}
 const xlsx = (res: Response, buffer: Buffer, name: string) => {
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
@@ -35,12 +42,16 @@ router.get(`${prefix}/template`, run(async (req, res) =>
 router.post(`${prefix}/sheets`, upload.single("file"), run(async (req, res) => {
   await importVessel(await getDb(), req.body.vesselId);
   if (!req.file || !/\.(xlsx|xls)$/i.test(req.file.originalname)) throw new ValidationError("Upload an Excel workbook.");
+  if (!await scanWorkbook(req, res)) return;
   const workbook = XLSX.read(req.file.buffer, { type: "buffer", bookSheets: true });
   return res.json({ sheets: workbook.SheetNames });
 }));
 router.post(`${prefix}/dry-run`, upload.single("file"), run(async (req, res) => {
   if (!req.file) throw new ValidationError("Select an Excel workbook.");
   if (req.body.type !== SECTION_H_IMPORT_TYPE) throw new ValidationError("Invalid import type.");
+  await importVessel(await getDb(), req.body.vesselId);
+  if (!/\.(xlsx|xls)$/i.test(req.file.originalname)) throw new ValidationError("Upload an Excel workbook.");
+  if (!await scanWorkbook(req, res)) return;
   return res.json(await previewSectionHImport(actor(req), req.body.vesselId, importMode(req.body.mode),
     req.file.buffer, req.file.originalname, req.body.sheetName));
 }));

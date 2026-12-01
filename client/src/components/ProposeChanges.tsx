@@ -41,6 +41,15 @@ import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
 import { CalendarIcon, ChevronRight, ChevronDown, Package, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  EMPTY_DEPARTMENT_SELECTION,
+  getDepartmentItemSelectionValue,
+  getDepartmentListMessage,
+  getDepartmentSelectionValue,
+  getDepartmentValueFromSelection,
+  includeCurrentDepartmentOption,
+  useDepartmentOptions,
+} from "@/hooks/useDepartments";
 
 interface Change {
   path: string;
@@ -212,6 +221,11 @@ export function ProposeChanges({
   const [showReviewDialog, setShowReviewDialog] = useState(false);
   const [showTreeSelector, setShowTreeSelector] = useState(false);
   const [pendingChanges, setPendingChanges] = useState<Change[]>([]);
+  const {
+    options: departmentOptions,
+    isLoading: departmentsLoading,
+    error: departmentsError,
+  } = useDepartmentOptions(targetType === 'component');
 
   // Initialize from existing proposed changes
   useEffect(() => {
@@ -237,6 +251,24 @@ export function ProposeChanges({
     return null;
   }
 
+  const componentFields = snapshotData.fields || {};
+  const currentDepartmentValue = Object.prototype.hasOwnProperty.call(fieldValues, 'deptCategory')
+    ? String(fieldValues.deptCategory ?? '')
+    : String(componentFields.deptCategory ?? '');
+  const departmentSelectOptions = includeCurrentDepartmentOption(
+    departmentOptions,
+    currentDepartmentValue,
+  );
+  const departmentSelectionValue = getDepartmentSelectionValue(
+    currentDepartmentValue,
+    departmentOptions,
+  );
+  const departmentListMessage = getDepartmentListMessage(
+    departmentOptions,
+    departmentsLoading,
+    departmentsError,
+  );
+
   const handleToggleField = (path: string, enabled: boolean) => {
     setProposedFields(prev => ({ ...prev, [path]: enabled }));
     if (!enabled) {
@@ -251,6 +283,14 @@ export function ProposeChanges({
 
   const handleFieldChange = (path: string, value: any) => {
     setFieldValues(prev => ({ ...prev, [path]: value }));
+  };
+
+  const handleDepartmentSelection = (selection: string) => {
+    const value = getDepartmentValueFromSelection(selection, departmentOptions);
+    if (value === undefined) return;
+
+    handleFieldChange('deptCategory', value);
+    handleToggleField('deptCategory', true);
   };
 
   const buildChanges = (): Change[] => {
@@ -658,12 +698,32 @@ export function ProposeChanges({
             />
           </div>
           <div className="col-span-4">
-            <Input
-              value={fieldValues['deptCategory'] || fields.deptCategory || ''}
-              onChange={(e) => handleFieldChange('deptCategory', e.target.value)}
+            <Select
+              value={departmentSelectionValue}
+              onValueChange={handleDepartmentSelection}
               disabled={!proposedFields['deptCategory'] || disabled}
-              placeholder="Enter department"
-            />
+            >
+              <SelectTrigger aria-label="Proposed department">
+                <SelectValue placeholder="Select department" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={EMPTY_DEPARTMENT_SELECTION}>No department</SelectItem>
+                {departmentSelectOptions.map(option => (
+                  <SelectItem
+                    key={`${option.currentOnly ? 'current' : 'active'}-${option.value}`}
+                    value={getDepartmentItemSelectionValue(option)}
+                    disabled={option.currentOnly}
+                  >
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {departmentListMessage && (
+              <p className="mt-1 text-xs text-muted-foreground" role="status">
+                {departmentListMessage}
+              </p>
+            )}
           </div>
         </div>
 

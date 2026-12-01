@@ -3,6 +3,7 @@ import { officeReviewerRoleRuidsSchema } from "./officeReviewer";
 import { pgTable, text, integer, boolean, timestamp, decimal, index, uniqueIndex, json, jsonb, numeric, primaryKey, unique, pgEnum, serial, check } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { DefectAttachment as DefectFormAttachment } from "./defectAttachments";
+import type { CertSurveyAttachment } from "./certSurveyAttachments";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { updatedAtColumn, updatedAtColumnTz } from "./schemaHelpers";
@@ -1344,6 +1345,9 @@ export const workOrders = pgTable("work_orders", {
   assignedToRankId: text("assigned_to_rank_id"),
   dueDate: text("due_date"), // ISO date string, nullable for fleet jobs
   status: text("status").notNull().default("Active"), // 'Completed' | 'Due' | 'Due (Grace P)' | 'Overdue' | 'Postponed' | 'Pending Approval' | 'Active'
+  // Diagnostic snapshot only. Never workflow authority or a list/display input.
+  currentStatus: text("current_status"),
+  currentStatusAt: timestamp("current_status_at", { withTimezone: true }),
   dateCompleted: text("date_completed"),
   submittedDate: text("submitted_date"),
   formData: json("form_data"), // Form submission data
@@ -1541,6 +1545,8 @@ export const workOrders = pgTable("work_orders", {
 }));
 
 export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
+  currentStatus: true,
+  currentStatusAt: true,
   id: true,
   wouuid: true,
   createdAt: true,
@@ -3767,7 +3773,7 @@ export const vesselCertificateData = pgTable("vessel_certificate_data", {
   nextInterm: text("next_interm"), // Date of next intermediate survey
   endorsementDate: text("endorsement_date"), // Date of endorsement
   lastEditUpload: text("last_edit_upload"), // Date of last edit or file upload
-  attachments: jsonb("attachments").$type<Array<{ name: string; size: number; key: string; uploadedAt: string }>>().default([]),
+  attachments: jsonb("attachments").$type<CertSurveyAttachment[]>().default([]),
   sortOrder: integer("sort_order").default(0),
   createdByUuid: text("created_by_uuid"),
   updatedByUuid: text("updated_by_uuid"),
@@ -3916,7 +3922,7 @@ export const vesselSurveyData = pgTable("vessel_survey_data", {
   secondRangeDate: text("second_range_date"), // 2nd range date
   postponed: text("postponed"), // Postponed date
   lastEditUpload: text("last_edit_upload"), // Last edit/upload date
-  attachments: jsonb("attachments").$type<Array<{ name: string; size: number; key: string; uploadedAt: string }>>().default([]),
+  attachments: jsonb("attachments").$type<CertSurveyAttachment[]>().default([]),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: updatedAtColumn(),
   isSync: boolean("is_sync").default(false),

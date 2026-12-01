@@ -9,6 +9,9 @@ import * as attachments from "../services/sectionHAttachmentService";
 const fixture = vi.hoisted(() => ({ db: null as any, scope: null as any, bytes: new Map<string, Buffer>() }));
 vi.mock("../../../db", () => ({ getDb: async () => fixture.scope?.getStore() || fixture.db }));
 vi.mock("../../../storage", () => ({ storage: {} }));
+vi.mock("../../../services/fileScanService", () => ({
+  assertCleanUserUpload: async () => ({ result: "clean", scanRef: "scn_fixture", durationMs: 0 }),
+}));
 vi.mock("../../sync/syncRole", () => ({ isShipInstance: async () => false, getEffectiveInstanceId: async () => "SHORE-TEST" }));
 vi.mock("../services/sectionHAttachmentStorage", () => ({
   sectionHStorageBackend: () => "local",

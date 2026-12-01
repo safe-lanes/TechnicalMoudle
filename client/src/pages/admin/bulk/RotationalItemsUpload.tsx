@@ -6,6 +6,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback } from "@/lib/uploadScanFeedback";
 import { Download, Upload, CheckCircle, AlertTriangle, AlertCircle, FileSpreadsheet, Stamp } from "lucide-react";
 import ImportProgressOverlay, { useImportStream, type ImportProgressData, type ImportCompleteData } from "@/components/admin/ImportProgressOverlay";
 
@@ -37,6 +39,7 @@ export default function RotationalItemsUpload({ vesselId }: { vesselId: string }
   const [sseError, setSseError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const { consumeStream } = useImportStream();
 
   const handleCloseOverlay = useCallback(() => {
@@ -92,14 +95,18 @@ export default function RotationalItemsUpload({ vesselId }: { vesselId: string }
 
     const formData = new FormData();
     formData.append("file", selectedFile);
+    const feedback = beginUploadScanFeedback(toast, isShip, selectedFile.name);
+    let scanResponse: Response | undefined;
 
     try {
       await consumeStream(
         `/technical/api/bulk/rotational-items/import-stream?vesselId=${encodeURIComponent(vesselId)}`,
         { method: "POST", body: formData },
         {
+          onResponse: response => { scanResponse = response; feedback.complete(response); feedback.dismiss(); },
           onProgress: (data) => setSseProgress(data),
           onComplete: (result) => {
+            feedback.dismiss();
             setSseComplete(result);
             const r: ImportResult = {
               created: result.created || 0,
@@ -110,6 +117,7 @@ export default function RotationalItemsUpload({ vesselId }: { vesselId: string }
             setImportResult(r);
             if (r.errors.length === 0) {
               toast({ title: "Import Successful", description: `${r.created} rotation item(s) created.` });
+              if (scanResponse) feedback.complete(scanResponse);
             } else {
               toast({
                 title: "Import Completed with Issues",
@@ -122,6 +130,7 @@ export default function RotationalItemsUpload({ vesselId }: { vesselId: string }
             setIsUploading(false);
           },
           onError: (message) => {
+            feedback.dismiss();
             setSseError(message);
             toast({ title: "Import Failed", description: message || "An error occurred during import.", variant: "destructive" });
             setIsUploading(false);
@@ -129,6 +138,7 @@ export default function RotationalItemsUpload({ vesselId }: { vesselId: string }
         }
       );
     } catch (error: any) {
+      feedback.dismiss();
       setSseError(error.message || "An error occurred during import.");
       toast({ title: "Import Failed", description: error.message || "An error occurred during import.", variant: "destructive" });
       setIsUploading(false);
