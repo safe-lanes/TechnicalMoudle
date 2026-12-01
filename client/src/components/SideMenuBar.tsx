@@ -42,6 +42,7 @@ import {
 } from "lucide-react";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 
+import { FORMS_MASTER_VISIBLE } from "@/lib/formsMasterVisibility";
 interface SideMenuBarProps {
   selectedItem?: string;
   onItemSelect?: (itemId: string) => void;
@@ -152,7 +153,7 @@ export const SideMenuBar: React.FC<SideMenuBarProps> = ({
   const menuItems = allMenuItems.filter((item) => {
     // Catalogue reads have no admin-masters grant requirement. Its own API
     // authenticates every read and independently authorizes every mutation.
-    if (subModule === "pms" && item.id === "forms-master") return true;
+    if (subModule === "pms" && item.id === "forms-master") return FORMS_MASTER_VISIBLE;
     if (item.id === "access-control") return isSailAdmin;
     if (item.id === "audit-trail") return isSailAdmin;
     if (item.id === "retention-settings") return isSailAdmin;

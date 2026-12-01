@@ -9,12 +9,13 @@ import { useUIRole } from "@/contexts/UIRoleContext";
 import { cn } from "@/lib/utils";
 import { useAdminUrlState } from "@/hooks/useAdminUrlState";
 
+import { FORMS_MASTER_VISIBLE } from "@/lib/formsMasterVisibility";
 export default function PMSAdmin() {
   const { uiRole, isSailAdmin, isClientAdmin, isExternal } = useUIRole();
   const showBulkDataImp = isSailAdmin || isClientAdmin || isExternal;
   const showFormsTab = false;
   // Non-admin users get only the Forms Master catalogue, not the existing masters.
-  const showMasterData = !isExternal;
+  const showMasterData = FORMS_MASTER_VISIBLE ? !isExternal : isSailAdmin;
   const [requestedTab, setActiveTab] = useAdminUrlState<string>(
     "tab", "", ["", "bulk-data-imp", "alerts", "forms", "admin-4"], true,
   );
@@ -133,7 +134,7 @@ export default function PMSAdmin() {
 
         {showMasterData && (
           <TabsContent value="admin-4" className={hideHeader ? "mt-0" : "mt-6"}>
-            <Admin4Dashboard onSubViewChange={handleSubViewChange} formsMasterOnly={!isSailAdmin} />
+            <Admin4Dashboard onSubViewChange={handleSubViewChange} formsMasterOnly={FORMS_MASTER_VISIBLE && !isSailAdmin} />
           </TabsContent>
         )}
       </Tabs>

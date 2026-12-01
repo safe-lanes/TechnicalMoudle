@@ -17,6 +17,7 @@ import LocationManagement from "./LocationManagement";
 import RotationItemMasterList from "./RotationItemMasterList";
 import FormsMasterManagement from "./FormsMasterManagement";
 
+import { FORMS_MASTER_VISIBLE } from "@/lib/formsMasterVisibility";
 type ViewType = 'dashboard' | 'makers' | 'master-lists' | 'master-data' | 'master-data-table' | 'components' | 'jobs' | 'spares' | 'vessel-mapping' | 'pms-settings' | 'equipment-tree' | 'fleet-vessel-manager' | 'fleet-data' | 'locations' | 'rotation-items' | 'forms-master';
 
 export default function Admin4Dashboard({ onSubViewChange, formsMasterOnly = false }: { onSubViewChange?: (isSubView: boolean) => void; formsMasterOnly?: boolean }) {
@@ -192,6 +193,7 @@ export default function Admin4Dashboard({ onSubViewChange, formsMasterOnly = fal
           colorChevron="group-hover:text-indigo-400"
           testId="card-master-data"
         />
+        {FORMS_MASTER_VISIBLE && (
         <Card1
           view="forms-master" icon={FileText} label="Forms Master"
           description="Maintain the fleet and vessel forms catalogue."
@@ -199,6 +201,7 @@ export default function Admin4Dashboard({ onSubViewChange, formsMasterOnly = fal
           colorChevron="group-hover:text-cyan-600"
           testId="card-forms-master"
         />
+        )}
       </div>
 
       {/* ── Section 2: Configuration & Mapping ── */}
