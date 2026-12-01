@@ -158,6 +158,8 @@ export async function generateFleetMasterTemplate(): Promise<Buffer> {
   
   // Headers only - no sample data
   vesselComponentSheet.getRow(1).font = { bold: true };
+  vesselComponentSheet.getCell('AB1').note =
+    'Last Updated accepts Excel dates or date text (14-07-2006, 14/07/2006, 2006-07-14, 14-Jul-2006, ISO datetime). Ambiguous numeric dates are day-first. Saved/displayed as DD-MM-YYYY.';
   
   // =====================================================
   // SHEET 6: Fleet_Job (21 columns - EXACT HEADERS with dual frequency)

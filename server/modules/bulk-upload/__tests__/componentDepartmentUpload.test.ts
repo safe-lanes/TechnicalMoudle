@@ -98,6 +98,46 @@ describe('component department template and dry-run handlers', () => {
     expect(mocks.getComponents).toHaveBeenCalledWith('vessel-1');
   });
 
+  it.each([false, true])('normalizes actual Excel date cells with date1904=%s into the import cache', async date1904 => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.properties.date1904 = date1904;
+    const sheet = workbook.addWorksheet('Data');
+    sheet.addRow(['Component Code', 'Component Name', 'Vessel Code', 'IS Active', 'Equipment / System Department', 'Last Updated']);
+    sheet.addRow(['6', 'Pump', 'vessel-1', 'Yes', 'Environmental', new Date('2006-07-14T00:00:00Z')]);
+    sheet.getCell('F2').numFmt = 'dd-mm-yyyy';
+    const req = request('Environmental');
+    req.file.originalname = 'components.xlsx';
+    req.file.buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const res = response();
+    await dryRun(req, res);
+    expect(res.body.summary.errors).toBe(0);
+    expect(res.body.rows[0].normalized['Last Updated']).toBe('14-07-2006');
+    const cached = [...dryRunCache.values()][0];
+    expect(cached.normalizedData[0]['Last Updated']).toBe('14-07-2006');
+  });
+
+  it.each(['14-07-2006', '14/7/2006', '2006-07-14', '14 July 2006', '07/14/2006', '07/08/2006'])(
+    'normalizes CSV Last Updated %s during dry-run',
+    async date => {
+      const req = request('Environmental');
+      req.file.buffer = Buffer.from(req.file.buffer.toString().replace('Department\n', 'Department,Last Updated\n').replace('Environmental\n', `Environmental,${date}\n`));
+      const res = response();
+      await dryRun(req, res);
+      expect(res.body.summary.errors).toBe(0);
+      expect(res.body.rows[0].normalized['Last Updated']).toBe(date === '07/08/2006' ? '07-08-2006' : '14-07-2006');
+    },
+  );
+
+  it('returns a row error for invalid dates and keeps Installation Date rules unchanged', async () => {
+    const req = request('Environmental');
+    req.file.buffer = Buffer.from(req.file.buffer.toString().replace('Department\n', 'Department,Last Updated,Installation Date\n').replace('Environmental\n', 'Environmental,31-02-2006,14/07/2006\n'));
+    const res = response();
+    await dryRun(req, res);
+    expect(res.body.rows[0].errors.join(' ')).toContain('Last Updated must be a valid calendar date');
+    expect(res.body.rows[0].errors.join(' ')).toContain('Installation Date must be a valid date in DD-MM-YYYY');
+    expect([...dryRunCache.values()][0].normalizedData).toHaveLength(0);
+  });
+
   it('returns a row-specific error for a new inactive/unknown value', async () => {
     const res = response();
     await dryRun(request('Inactive'), res);

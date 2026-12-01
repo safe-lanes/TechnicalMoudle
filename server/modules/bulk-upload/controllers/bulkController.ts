@@ -34,6 +34,7 @@ import {
 } from '../services/helpers';
 import { generateFleetMasterTemplate, generateWorkOrdersTemplate, generateJobsTemplate, generateSparesTemplate, generateWoHistoryTemplate, generateSpareHistoryTemplate, generateStoreHistoryTemplate } from '../services/templateService';
 import { validateData } from '../services/validationService';
+import { COMPONENT_LAST_UPDATED_GUIDE } from '../services/componentImportDate';
 import {
   addDepartmentDropdownToComponentTemplate,
   loadActiveDepartmentKeys,
@@ -202,7 +203,7 @@ export async function getTemplate(req: Request, res: Response) {
         'DD-MMM-YYYY', 'DD-MMM-YYYY', 'Text (Capacity/specification)',
         'Active Department Master List values', 'Yes/No', 'Yes/No',
         'Text (e.g., V001)', 'Yes/No', 'Text (Additional notes)',
-        'MASTER/INHERITED/NOT_RH_DRIVEN', 'Text (RH source)', 'Number >= 0', 'Text (Timestamp)',
+        'MASTER/INHERITED/NOT_RH_DRIVEN', 'Text (RH source)', 'Number >= 0', COMPONENT_LAST_UPDATED_GUIDE,
         'Yes/No (defaults to No)', 'Text (Unique stamp — required when Rotational Item is Yes)'
       ];
 
@@ -795,6 +796,7 @@ export async function dryRun(req: Request, res: Response) {
     // Parse file based on extension
     let data: any[] = [];
     const ext = path.extname(file.originalname).toLowerCase();
+    let date1904 = false;
 
     if (ext === '.csv') {
       const csvText = file.buffer.toString('utf-8');
@@ -802,6 +804,7 @@ export async function dryRun(req: Request, res: Response) {
       data = parsed.data;
     } else if (['.xlsx', '.xls'].includes(ext)) {
       const workbook = XLSX.read(file.buffer);
+      date1904 = !!workbook.Workbook?.WBProps?.date1904;
       
       // Use specified sheet name or default to first sheet
       const targetSheetName = sheetName || workbook.SheetNames[0];
@@ -868,7 +871,7 @@ export async function dryRun(req: Request, res: Response) {
     // getCurrentTenantContext() is undefined here; req.tenantTuid was stashed pre-multer).
     const results = await captureTenantFromReq(req)(() => {
       console.log('[TRACE-d2] dryRun inside re-entry (pre-validateData) tuid=' + (getCurrentTenantContext()?.tuid ?? 'NONE') + ' reqTuid=' + ((req as any).tenantTuid ?? 'NONE')); // TEMP-TRACE
-      return validateData(type, data, mode, vesselId, { activeDepartmentKeys });
+      return validateData(type, data, mode, vesselId, { activeDepartmentKeys, date1904 });
     });
     console.log(`✅ Validation complete: ${results.summary.ok} valid, ${results.summary.errors} errors, ${results.rows.length} total rows`);
     

@@ -1,4 +1,5 @@
 import { storage } from '../../../storage';
+import { parseComponentImportDate, COMPONENT_LAST_UPDATED_GUIDE } from './componentImportDate';
 import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage'; // TEMP-TRACE
 import { getSFIName } from '../../../utils/sfiLookup';
 import {
@@ -133,7 +134,7 @@ export async function validateData(
   data: any[],
   mode: string,
   vesselId?: string,
-  options: { activeDepartmentKeys?: readonly string[] } = {},
+  options: { activeDepartmentKeys?: readonly string[]; date1904?: boolean } = {},
 ) {
   const results: {
     columns: string[];
@@ -947,7 +948,7 @@ export async function validateData(
       }
 
       // Validate date fields - strict DD-MM-YYYY only (no Excel serials, no letters/symbols)
-      ['Installation Date', 'Commissioned Date', 'Last Updated'].forEach(field => {
+      ['Installation Date', 'Commissioned Date'].forEach(field => {
         const { error, normalized: normDate } = validateDateDDMMYYYY(row[field], field, rowNum);
         if (error) {
           errors.push(error);
@@ -955,6 +956,13 @@ export async function validateData(
           normalized[field] = normDate;
         }
       });
+
+      try {
+        const date = parseComponentImportDate(row['Last Updated'], options.date1904);
+        if (date) normalized['Last Updated'] = date.text;
+      } catch {
+        errors.push(`Row ${rowNum}: Last Updated must be a valid calendar date. ${COMPONENT_LAST_UPDATED_GUIDE}`);
+      }
 
       // Validate Yes/No reference fields that were previously copied as free text.
       // Criticality is validated here for the plain 'Criticality' template header
