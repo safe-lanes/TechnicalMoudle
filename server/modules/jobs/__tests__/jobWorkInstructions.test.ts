@@ -8,6 +8,10 @@ import * as path from 'path';
 // is exercised for real. Ship/office is mocked through syncRole.
 const role = vi.hoisted(() => ({ ship: false }));
 vi.mock('../../sync/syncRole', () => ({ isShipInstance: async () => role.ship }));
+vi.mock('../../../services/fileScanService', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../services/fileScanService')>(),
+  assertCleanUserUpload: vi.fn(async () => ({ result: 'clean', scanRef: 'scn_fixture', durationMs: 0 })),
+}));
 vi.mock('../../sync/fileSyncProcessor', () => ({ FileSyncProcessor: { queueFileForSync: vi.fn(async () => undefined) } }));
 const repo = vi.hoisted(() => ({
   findJob: vi.fn(), listVesselFiles: vi.fn(), findFile: vi.fn(), findFileByName: vi.fn(), createFile: vi.fn(),
@@ -190,8 +194,13 @@ describe('multi-file upload for a vessel (Bulk Upload screen; files stored witho
     await expect(uploadVesselFiles(V, [pdf()], { ...shipUser, vesselId: 'vessel-B' })).rejects.toMatchObject({ statusCode: 403 });
     expect(repo.createFile).not.toHaveBeenCalled();
   });
-  it('a database failure is not swallowed as "refused"', async () => {
+  it('a database failure is logged and reported without losing batch outcomes', async () => {
     repo.createFile.mockRejectedValue(new Error('db down'));
-    await expect(uploadVesselFiles(V, [pdf()], office)).rejects.toThrow('db down');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const out = await uploadVesselFiles(V, [pdf()], office);
+    expect(out.uploaded).toEqual([]);
+    expect(out.refused).toEqual([{ fileName: pdf().originalname, reason: expect.stringMatching(/interrupted/) }]);
+    expect(log).toHaveBeenCalledOnce();
+    log.mockRestore();
   });
 });

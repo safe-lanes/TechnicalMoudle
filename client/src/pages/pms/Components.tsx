@@ -27,8 +27,20 @@ import StampSelect from "@/components/StampSelect";
 import { useChangeRequest } from "@/contexts/ChangeRequestContext";
 import { useChangeMode } from "@/contexts/ChangeModeContext";
 import { useLocation } from "wouter";
-import { useMasterListOptions } from "@/hooks/useDepartments";
+import {
+  EMPTY_DEPARTMENT_SELECTION,
+  getDepartmentItemSelectionValue,
+  getDepartmentListMessage,
+  getDepartmentSelectionValue,
+  getDepartmentValueFromSelection,
+  includeCurrentDepartmentOption,
+  useDepartmentOptions,
+  useMasterListOptions,
+} from "@/hooks/useDepartments";
+import { filterComponentTree, getEffectiveComponentDepartment } from "@/lib/componentTreeFilters";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback, hasCleanFileScan } from "@/lib/uploadScanFeedback";
 import { useModifyMode } from "@/hooks/useModifyMode";
 import { FEATURES } from '@/config/features';
 import { useQuery, useMutation } from '@tanstack/react-query';
@@ -39,6 +51,8 @@ import { useVessels } from "@/hooks/useVessels";
 import { parseDate } from "@/lib/dateUtils";
 import { formatComponentDate, formatComponentChangeValue } from "@/lib/componentDatePresentation";
 import { ComponentDateInput } from "@/components/pms/ComponentDateInput";
+import ClassRegulatorySection from "@/components/pms/ClassRegulatorySection";
+import { isClassComponent } from "@shared/classRegulatory";
 import {
   Select,
   SelectContent,
@@ -85,6 +99,7 @@ interface ComponentViewState {
   expandedSectionIds: string[];
   searchTerm: string;
   criticalFilter: string;
+  departmentFilter?: string;
   treeScrollTop?: number;
 }
 
@@ -119,6 +134,11 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
   const { isChangeMode: contextChangeMode, collectDiff } = useChangeMode();
   const { isSailAdmin, isExternal } = useUIRole();
   const { vessels } = useVessel();
+  const {
+    options: departmentOptions,
+    isLoading: departmentsLoading,
+    error: departmentsError,
+  } = useDepartmentOptions(isModifyMode);
   // isModifyMode prop controls inline editing behavior
   // contextChangeMode (from useChangeMode) is the secure way to enable non-admin visibility
   // For visibility gates, use contextChangeMode; for edit behavior, use isModifyMode
@@ -191,6 +211,19 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
     noOfUnits: "",
     dimensionsSize: ""
   });
+  const departmentSelectOptions = includeCurrentDepartmentOption(
+    departmentOptions,
+    componentData.eqptSystemDept,
+  );
+  const departmentSelectionValue = getDepartmentSelectionValue(
+    componentData.eqptSystemDept,
+    departmentOptions,
+  );
+  const departmentListMessage = getDepartmentListMessage(
+    departmentOptions,
+    departmentsLoading,
+    departmentsError,
+  );
   const vesselName = vessels.find(v => v.id === componentData.vesselCode || v.code === componentData.vesselCode)?.name || "";
   
   // Track original component data for modify mode
@@ -326,6 +359,13 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
     // Notify parent component of changes
     if (onDataChange) {
       onDataChange({ ...componentData, [fieldName]: value });
+    }
+  };
+
+  const handleDepartmentSelection = (selection: string) => {
+    const value = getDepartmentValueFromSelection(selection, departmentOptions);
+    if (value !== undefined) {
+      handleFieldChange('eqptSystemDept', value);
     }
   };
 
@@ -637,19 +677,40 @@ const ComponentInformationSection: React.FC<{ isExpanded: boolean; selectedCompo
         <div>
           <label className={`text-xs font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'} block mb-1`} data-testid="B7.A.37"><Marker id="B7.A.37" /> Equipment / System Department</label>
           {isChangeMode ? (
-            <input
-              type="text"
-              value={componentData.eqptSystemDept}
-              onChange={(e) => handleFieldChange('eqptSystemDept', e.target.value)}
-              className={`text-sm w-full px-2 py-1 border rounded ${
+            <Select
+              value={departmentSelectionValue}
+              onValueChange={handleDepartmentSelection}
+            >
+              <SelectTrigger
+                className={`h-9 w-full ${
                 changedFields.has('eqptSystemDept') ? 'text-red-600 border-red-300' : 'text-[#52BAF3] border-[#52BAF3]'
-              }`}
-              data-testid="B7.A.38"
-            />
+                }`}
+                data-testid="B7.A.38"
+              >
+                <SelectValue placeholder="Select department" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={EMPTY_DEPARTMENT_SELECTION}>No department</SelectItem>
+                {departmentSelectOptions.map(option => (
+                  <SelectItem
+                    key={`${option.currentOnly ? 'current' : 'active'}-${option.value}`}
+                    value={getDepartmentItemSelectionValue(option)}
+                    disabled={option.currentOnly}
+                  >
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : (
             <div className="text-sm text-gray-900" data-testid="B7.A.38">
               <Marker id="B7.A.38" /> {componentData.eqptSystemDept}
             </div>
+          )}
+          {isChangeMode && departmentListMessage && (
+            <p className="mt-1 text-xs text-muted-foreground" role="status">
+              {departmentListMessage}
+            </p>
           )}
         </div>
         <div>
@@ -2206,6 +2267,7 @@ const SparesSection: React.FC<{ selectedComponent: ComponentNode | null }> = ({ 
 const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | null }> = ({ selectedComponent }) => {
   const { canViewDocument, canDownloadDocument } = useAuth();
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const { canEdit } = usePermissions();
   const canUpload = canEdit("pms-components");
 
@@ -2333,8 +2395,10 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
     setUploadingDocType(docType);
     let successCount = 0;
     let failCount = 0;
+    let cleanCount = 0;
     try {
       for (const file of filesToUpload) {
+        const feedback = beginUploadScanFeedback(toast, isShip, file.name);
         try {
           const formData = new FormData();
           formData.append('file', file);
@@ -2357,6 +2421,8 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
           if (!response.ok) {
             throw await componentResponseError(response);
           }
+          feedback.complete(response);
+          if (hasCleanFileScan(response)) cleanCount++;
           successCount++;
         } catch (err: any) {
           failCount++;
@@ -2365,11 +2431,11 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
             description: `"${file.name}": ${componentErrorDescription(err, "The document could not be uploaded. Try again.")}`,
             variant: "destructive",
           });
-        }
+        } finally { feedback.dismiss(); }
       }
 
       if (successCount > 0) {
-        toast({
+        if (cleanCount !== successCount) toast({
           title: "Documents Uploaded",
           description: `${successCount} file(s) uploaded successfully for ${docType}.`,
         });
@@ -2506,102 +2572,6 @@ const DrawingsAndManualsSection: React.FC<{ selectedComponent: ComponentNode | n
   );
 };
 
-const ClassificationRegulatorySection: React.FC<{ selectedComponent: ComponentNode | null }> = ({ selectedComponent }) => {
-  // Fetch class regulatory data for the selected component
-  const { data: classRegData = [], isLoading, error: classLoadError } = useQuery<any[]>({
-    queryKey: [`/technical/api/component-class-regulatory/${selectedComponent?.id}`],
-    enabled: !!selectedComponent?.id,
-  });
-  
-  if (!selectedComponent) {
-    return <div className="text-sm text-gray-500">Select a component to view classification & regulatory data</div>;
-  }
-  
-  if (isLoading) {
-    return <div className="text-sm text-gray-500">Loading classification & regulatory data...</div>;
-  }
-  if (classLoadError) return <ComponentLoadErrors failures={[["Classification Data", classLoadError]]} />;
-  
-  const record = classRegData[0] || {};
-
-  return (
-    <div className="grid grid-cols-4 gap-4">
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Classification Society</label>
-        <Input
-          readOnly
-          value={record.classificationSociety || ""}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-classification-society"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Certificate No.</label>
-        <Input
-          readOnly
-          value={record.certificateNo || record.certificateNumber || ""}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-certificate-no"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Last Class Survey</label>
-        <Input
-          readOnly
-          value={formatComponentDate(record.lastClassSurvey, "")}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-last-class-survey"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Next Class Survey</label>
-        <Input
-          readOnly
-          value={formatComponentDate(record.nextClassSurvey || record.nextSurveyDue, "")}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-next-class-survey"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Survey Type</label>
-        <Input
-          readOnly
-          value={record.surveyType || ""}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-survey-type"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Class Requirements</label>
-        <Input
-          readOnly
-          value={record.classRequirements || ""}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-class-requirements"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Class Code</label>
-        <Input
-          readOnly
-          value={record.classCode || ""}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-class-code"
-        />
-      </div>
-      <div>
-        <label className="text-xs font-medium text-gray-600 block mb-1">Information</label>
-        <Input
-          readOnly
-          value={record.information || ""}
-          className="h-8 text-sm border-[#52baf3] border-2 focus:border-[#52baf3] bg-gray-50"
-          data-testid="view-class-information"
-        />
-      </div>
-    </div>
-  );
-};
-
 const RequisitionsSection: React.FC<{ selectedComponent: ComponentNode | null }> = ({ selectedComponent }) => {
   // Fetch requisitions for the selected component
   const { data: requisitions = [], isLoading, error: requisitionsLoadError } = useQuery<any[]>({
@@ -2684,6 +2654,7 @@ const RequisitionsSection: React.FC<{ selectedComponent: ComponentNode | null }>
 const Components: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [criticalFilter, setCriticalFilter] = useState("all");
+  const [departmentFilter, setDepartmentFilter] = useState("all");
   const [selectedComponent, setSelectedComponent] = useState<ComponentNode | null>(null);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
   const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I"]));
@@ -2713,6 +2684,7 @@ const Components: React.FC = () => {
   const { toast } = useToast();
   const { vesselId, setVesselId, pickerVessels, myVesselsEmpty } = useVessel();
   const { data: vessels = [] } = useVessels();
+  const { options: departmentMasterOptions, items: departmentMasterItems } = useMasterListOptions('department');
   const { isSailAdmin, isClientAdmin, isVessel, isHeadOfDept, isExternal } = useUIRole();
   const { isOfficeUser } = useAuth();
   const { resolvedUserName } = useResolvedUserName();
@@ -2738,6 +2710,7 @@ const Components: React.FC = () => {
       setExpandedSections(new Set(DEFAULT_COMPONENT_SECTIONS));
       setSearchTerm("");
       setCriticalFilter("all");
+      setDepartmentFilter("all");
       setEditingComponentId(null);
       setEditingComponentCode(null);
       setShowAddEditFullPage(false);
@@ -3029,52 +3002,33 @@ const Components: React.FC = () => {
     return mainCategories;
   }, [fetchedComponents]);
 
-  // Filter component tree based on search term and critical filter
-  const filteredComponentTree = React.useMemo(() => {
-    const filterTree = (nodes: ComponentNode[]): ComponentNode[] => {
-      const filtered: ComponentNode[] = [];
-      
-      for (const node of nodes) {
-        const isInactive = (node as any).isActive === false;
-        const hideInactive = (isVessel || isHeadOfDept) && !isExternal && isInactive;
-        if (hideInactive) continue;
+  const departmentFilterOptions = React.useMemo(() => {
+    const options = [...departmentMasterOptions];
+    const knownValues = new Set(options.map(option => option.value));
 
-        // First, recursively filter children
-        const filteredChildren = node.children ? filterTree(node.children) : [];
-        
-        // Check if this node matches the filters - smart search across multiple fields
-        const searchLower = searchTerm.toLowerCase();
-        const matchesSearch = !searchTerm || 
-          node.name.toLowerCase().includes(searchLower) ||
-          node.code.toLowerCase().includes(searchLower) ||
-          ((node as any).fleetEquipmentCode ?? "").toLowerCase().includes(searchLower) ||
-          ((node as any).maker ?? "").toLowerCase().includes(searchLower) ||
-          ((node as any).serialNo ?? "").toLowerCase().includes(searchLower);
-        
-        const matchesCritical = 
-          criticalFilter === 'all' ||
-          (criticalFilter === 'critical' && node.critical === true) ||
-          (criticalFilter === 'non-critical' && node.critical !== true);
-        
-        // Include node if:
-        // 1. It matches both filters, OR
-        // 2. Any of its children were included (parent visibility)
-        const nodeMatches = matchesSearch && matchesCritical;
-        const hasMatchingChildren = filteredChildren.length > 0;
-        
-        if (nodeMatches || hasMatchingChildren) {
-          filtered.push({
-            ...node,
-            children: filteredChildren
-          });
-        }
-      }
-      
-      return filtered;
-    };
-    
-    return filterTree(componentTreeData);
-  }, [componentTreeData, searchTerm, criticalFilter, isVessel, isHeadOfDept, isExternal]);
+    for (const component of fetchedComponents) {
+      const value = getEffectiveComponentDepartment(component);
+      if (!value || knownValues.has(value)) continue;
+      const masterListItem = departmentMasterItems.find(item => item.listKey === value);
+      options.push({
+        value,
+        label: masterListItem?.listValue || value,
+      });
+      knownValues.add(value);
+    }
+
+    return options;
+  }, [departmentMasterOptions, departmentMasterItems, fetchedComponents]);
+
+  // Filter the browsing tree; edit mode still starts from the complete hierarchy.
+  const filteredComponentTree = React.useMemo(() => {
+    return filterComponentTree(componentTreeData, {
+      searchTerm,
+      criticalFilter,
+      departmentFilter,
+      hideInactive: (isVessel || isHeadOfDept) && !isExternal,
+    });
+  }, [componentTreeData, searchTerm, criticalFilter, departmentFilter, isVessel, isHeadOfDept, isExternal]);
 
   const persistComponentViewState = useCallback(() => {
     if (
@@ -3094,6 +3048,7 @@ const Components: React.FC = () => {
       expandedSectionIds: Array.from(expandedSections),
       searchTerm,
       criticalFilter,
+      departmentFilter,
       treeScrollTop: componentTreeScrollRef.current?.scrollTop || 0,
     };
 
@@ -3112,6 +3067,7 @@ const Components: React.FC = () => {
     expandedSections,
     searchTerm,
     criticalFilter,
+    departmentFilter,
   ]);
 
   // Restore the last Component Register view after fresh vessel data is available.
@@ -3154,7 +3110,8 @@ const Components: React.FC = () => {
           Array.isArray(parsed.expandedNodeIds) &&
           Array.isArray(parsed.expandedSectionIds) &&
           typeof parsed.searchTerm === "string" &&
-          typeof parsed.criticalFilter === "string"
+          typeof parsed.criticalFilter === "string" &&
+          (parsed.departmentFilter === undefined || typeof parsed.departmentFilter === "string")
         ) {
           savedState = parsed as ComponentViewState;
         }
@@ -3182,6 +3139,7 @@ const Components: React.FC = () => {
 
     setSearchTerm(savedState.searchTerm);
     setCriticalFilter(savedState.criticalFilter);
+    setDepartmentFilter(savedState.departmentFilter || "all");
     setExpandedNodes(new Set(validExpandedNodeIds));
     setExpandedSections(new Set(savedState.expandedSectionIds.filter(section =>
       typeof section === "string" && /^[A-H]$/.test(section),
@@ -3193,6 +3151,16 @@ const Components: React.FC = () => {
     }
     hydratedViewStateVesselRef.current = vesselId;
   }, [vesselId, isLoadingComponents, componentTreeData]);
+
+  // Rebind the selection to refreshed saved data (including approved Class Item changes).
+  useEffect(() => {
+    if (isLoadingComponents) return;
+    setSelectedComponent(previous => {
+      if (!previous) return previous;
+      return findComponentNode(componentTreeData, node =>
+        previous.actualId ? node.actualId === previous.actualId : node.id === previous.id);
+    });
+  }, [componentTreeData, isLoadingComponents]);
 
   // Persist after each view change, once the current vessel has been hydrated.
   useEffect(() => {
@@ -3217,7 +3185,7 @@ const Components: React.FC = () => {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [vesselId, searchTerm, criticalFilter, expandedNodes, selectedComponent, filteredComponentTree]);
+  }, [vesselId, searchTerm, criticalFilter, departmentFilter, expandedNodes, selectedComponent, filteredComponentTree]);
 
   // Helper function to find component by ID
   const findComponentById = (id: string): ComponentNode | null => {
@@ -3532,7 +3500,7 @@ const Components: React.FC = () => {
   };
 
   const handleEnterEditMode = () => {
-    setEditTreeData(deepCloneTree(filteredComponentTree));
+    setEditTreeData(deepCloneTree(componentTreeData));
     setIsEditMode(true);
   };
 
@@ -3750,7 +3718,7 @@ const Components: React.FC = () => {
     setIsSavingSortOrder(true);
     try {
       const updates = collectSortUpdates(editTreeData);
-      const reparents = collectReparents(editTreeData, filteredComponentTree);
+      const reparents = collectReparents(editTreeData, componentTreeData);
       await apiRequest("POST", "/technical/api/components/sort-order", { updates, reparents });
       queryClient.invalidateQueries({ queryKey: [`/technical/api/components/${vesselId}`] });
       setIsEditMode(false);
@@ -3859,7 +3827,7 @@ const Components: React.FC = () => {
     });
   };
 
-  const isClassItem = selectedComponent?.classItem === true || selectedComponent?.classItem === "Yes";
+  const isClassItem = isClassComponent(selectedComponent?.classItem);
 
   const formSections = [
     { id: "A", title: "Component Information", marker: "B7.A" },
@@ -3869,9 +3837,9 @@ const Components: React.FC = () => {
     { id: "E", title: "Maintenance History", marker: "B7.E" },
     { id: "F", title: "Spares", marker: "B7.F.1" },
     { id: "G", title: "Drawings & Manuals", marker: "B7.G" },
-    ...(isClassItem ? [{ id: "H", title: "Classification & Regulatory Data", marker: "B7.H" }] : []),
+    { id: "H", title: "Classification & Regulatory Data", marker: "B7.H" },
     { id: "I", title: "Requisitions", marker: "B7.I" }
-  ];
+  ].filter(section => section.id !== "H" || isClassItem);
 
   // Build proposed changes from tracked modifications
   const buildProposedChanges = () => {
@@ -4168,12 +4136,27 @@ const Components: React.FC = () => {
               </SelectContent>
             </Select>
           </div>
+          <div className="flex items-center gap-2" data-testid="component-department-filter">
+            <span className={`text-sm font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'}`}>Department:</span>
+            <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+              <SelectTrigger className={`w-[170px] ${isChangeRequestMode ? 'border-white bg-white/10 text-white' : ''}`}>
+                <SelectValue placeholder="All Departments" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Departments</SelectItem>
+                {departmentFilterOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <Button
             variant="outline"
             className="text-gray-600"
             onClick={() => {
               setSearchTerm("");
               setCriticalFilter("all");
+              setDepartmentFilter("all");
             }}
             data-testid="button-clear-filters-components"
           >
@@ -4397,7 +4380,10 @@ const Components: React.FC = () => {
                           ) : section.id === "G" ? (
                             <DrawingsAndManualsSection selectedComponent={selectedComponent} />
                           ) : section.id === "H" ? (
-                            <ClassificationRegulatorySection selectedComponent={selectedComponent} />
+                            <ClassRegulatorySection
+                              componentId={selectedComponent?.actualId || selectedComponent?.id}
+                              classItem={isClassItem}
+                            />
                           ) : section.id === "I" ? (
                             <RequisitionsSection selectedComponent={selectedComponent} />
                           ) : (

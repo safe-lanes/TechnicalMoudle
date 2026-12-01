@@ -17,6 +17,7 @@ const storageMocks = vi.hoisted(() => ({
   getJobs: vi.fn(),
   getComponentByCode: vi.fn(),
   getComponents: vi.fn(),
+  getMasterLists: vi.fn(),
 }));
 
 vi.mock("../storage", () => ({
@@ -24,6 +25,7 @@ vi.mock("../storage", () => ({
     getJobs: storageMocks.getJobs,
     getComponentByCode: storageMocks.getComponentByCode,
     getComponents: storageMocks.getComponents,
+    getMasterLists: storageMocks.getMasterLists,
   },
 }));
 
@@ -212,6 +214,21 @@ function extractInlineImportParsers() {
 beforeEach(() => {
   vi.clearAllMocks();
   storageMocks.getJobs.mockResolvedValue([]);
+  storageMocks.getMasterLists.mockImplementation(async (listType: string) => {
+    const valuesByType: Record<string, string[]> = {
+      taskType: ["Inspection", "Overhaul", "Service"],
+      jobsDepartment: ["Engine", "Electrical", "Deck"],
+    };
+    return (valuesByType[listType] || []).map((listValue, index) => ({
+      id: index + 1,
+      listType,
+      listKey: listValue,
+      listValue,
+      displayOrder: index + 1,
+      isActive: true,
+      isDeleted: false,
+    }));
+  });
   storageMocks.getComponents.mockResolvedValue(components);
   storageMocks.getComponentByCode.mockImplementation(async (code: string, vesselCode: string) =>
     components.find(component =>
@@ -351,6 +368,43 @@ describe("Component Jobs export workbook", () => {
     expect(result.rows.every(row => row.status === "ok" || row.status === "warning")).toBe(true);
     expect(storageMocks.getJobs).toHaveBeenCalled();
     expect(storageMocks.getComponentByCode).toHaveBeenCalled();
+  });
+
+  it("validates Task Type and Department against active Master List values and normalizes casing", async () => {
+    const { workbook } = buildComponentJobsWorkbook(jobFixtures(), components, vessels, ranks);
+    const normalized = await rowsFromGeneratedWorkbook(workbook);
+    normalized[0]["Task Type"] = "  iNsPeCtIoN  ";
+    normalized[0]["Department"] = "  eLeCtRiCaL  ";
+
+    const result = await validateData("jobs", normalized, "add", VESSEL_CODE);
+
+    expect(result.summary.errors).toBe(0);
+    expect(result.rows[0].normalized["Task Type"]).toBe("Inspection");
+    expect(result.rows[0].normalized["Department"]).toBe("Electrical");
+    expect(storageMocks.getMasterLists).toHaveBeenCalledWith("taskType");
+    expect(storageMocks.getMasterLists).toHaveBeenCalledWith("jobsDepartment");
+  });
+
+  it("keeps the existing optional Department behavior for blank input", async () => {
+    const { workbook } = buildComponentJobsWorkbook(jobFixtures(), components, vessels, ranks);
+    const normalized = await rowsFromGeneratedWorkbook(workbook);
+    normalized[0]["Department"] = "  ";
+
+    const result = await validateData("jobs", normalized, "add", VESSEL_CODE);
+
+    expect(result.rows[0].status).not.toBe("error");
+    expect(result.rows[0].normalized["Department"]).toBe("");
+  });
+
+  it("rejects a legacy static Task Type that is absent from the active Master List", async () => {
+    const { workbook } = buildComponentJobsWorkbook(jobFixtures(), components, vessels, ranks);
+    const normalized = await rowsFromGeneratedWorkbook(workbook);
+    normalized[0]["Task Type"] = "Test";
+
+    const result = await validateData("jobs", normalized, "add", VESSEL_CODE);
+
+    expect(result.rows[0].status).toBe("error");
+    expect(result.rows[0].errors.join(" ")).toContain("Invalid Task Type 'Test'");
   });
 
   it("retains unsupported legacy list values with export issues and visible validator errors", async () => {

@@ -1,3 +1,4 @@
+import { uploadDocumentWithScanFeedback, documentScanSuccess } from '@/lib/documentUploadScan';
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { isVisibleMaintenanceHistory } from "@shared/workOrders/maintenanceHistoryVisibility";
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY, calculateMissedCycles, formatRelativeTime, formatRHWithSeparators, formatWorkOrderDateDDMMYYYY, workOrderOverdueCompletionMessage } from "@shared/dateUtils";
@@ -2173,7 +2174,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         formData.append('file', file);
         formData.append('documentType', documentType);
         formData.append('vesselId', vesselIdForUpload || '');
-        const uploadRes = await fetch(`/technical/api/work-orders/${targetWoId}/documents`, {
+        const uploadRes = await uploadDocumentWithScanFeedback(`/technical/api/work-orders/${targetWoId}/documents`, {
           method: 'POST',
           body: formData,
         });
@@ -2181,6 +2182,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
           throw await workOrderResponseError(uploadRes);
         }
         succeededIds.push(id);
+        const scanToast = documentScanSuccess(uploadRes);
+        if (scanToast.title) toast({ ...scanToast, description: file.name });
         console.log(`// TEMP-TRACE [pending-flush] MATCHED+uploaded temp=${id} file="${file.name}" -> WO=${targetWoId}`);
       } catch (uploadErr: any) {
         failed.push(file.name);
@@ -2295,6 +2298,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
     setUploadingDocType(documentType);
     let uploadedCount = 0;
+    let lastUploadResponse: Response | undefined;
     try {
       for (const file of filesToUpload) {
         const formData = new FormData();
@@ -2302,7 +2306,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         formData.append('documentType', documentType);
         formData.append('vesselId', currentVesselId);
 
-        const response = await fetch(`/technical/api/work-orders/${workOrderId}/documents`, {
+        const response = await uploadDocumentWithScanFeedback(`/technical/api/work-orders/${workOrderId}/documents`, {
           method: 'POST',
           body: formData
         });
@@ -2312,6 +2316,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         }
 
         const result = await response.json();
+        lastUploadResponse = response;
         setWoDocuments(prev => [...prev, result]);
 
         setExecutionData(prev => ({
@@ -2332,6 +2337,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
       toast({
         title: "Documents uploaded",
+        ...(lastUploadResponse ? documentScanSuccess(lastUploadResponse) : {}),
         description: uploadedCount === 1
           ? `${filesToUpload[0].name} has been uploaded successfully.`
           : `${uploadedCount} files have been uploaded successfully.`,

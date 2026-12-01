@@ -21,8 +21,12 @@ import { useQuery } from "@tanstack/react-query";
 import ImmediateCauseModal from "@/components/ImmediateCauseModal";
 import RootCauseModal from "@/components/RootCauseModal";
 import AddActionModal from "@/components/AddActionModal";
-import { FileAttachmentDialog, FileAttachment } from "@/components/FileAttachmentDialog";
-import { closureEvidenceRemovalRefusal } from "./closureEvidenceGuard";
+import { DefectAttachmentDialog, defectFileHeaders } from "./DefectAttachmentDialog";
+import { type DefectAttachment, isExternalDefectAttachment } from "@shared/defectAttachments";
+import { prepareDefectPdfAttachments } from "./defectPdfAttachments";
+import { loadDefectPdfApprovalHistory, extensionSubmissionForPdf } from "./defectPdfApprovalHistory";
+import { defectAttachmentAvailability, resolveDefectEvidence, defectEvidenceLabel, type LegacyEvidenceFile } from "@shared/defectEvidence";
+import { DefectEvidenceList } from "./DefectEvidenceList";
 import { useVessels } from "@/hooks/useVessels";
 import { sireHardwareClasses, findHardwareClassById } from "@/data/sireHardwareClasses";
 import { defectSources, findSourceById } from "@/data/defectSources";
@@ -40,7 +44,8 @@ import {
   type DefectApprovalChain,
 } from "@/components/approvals/ApprovalChainProgress";
 import { WithdrawRequestPanel } from "@/components/approvals/WithdrawRequestPanel";
-import { ApprovalProcessSection, type ApprovalProcess } from "@/components/approvals/ApprovalProcessSection";
+import type { ApprovalProcess } from "@/components/approvals/ApprovalProcessSection";
+import { DefectExtensionApprovalProcess } from "./DefectExtensionApprovalProcess";
 import {
   Form,
   FormControl,
@@ -68,6 +73,7 @@ import {
   hasAuditDisplayValue,
   projectExtensionCardPresentation,
   projectExtensionHistory,
+  orderExtensionHistory,
   projectRejectedClosureAuditFields,
   projectRejectedClosureHistory,
   type ApprovalPreviewStep,
@@ -114,7 +120,7 @@ type RejectedClosureAttempt = {
   approvalRequestUuid?: string | null;
 };
 
-function RejectedClosureHistory({ attempts, attachmentNames = {} }: { attempts: RejectedClosureAttempt[]; attachmentNames?: Record<string, string> }) {
+function RejectedClosureHistory({ attempts, resolveEvidence }: { attempts: RejectedClosureAttempt[]; resolveEvidence: (ids: string[]) => ReturnType<typeof resolveDefectEvidence> }) {
   const historyProjection = projectRejectedClosureHistory(attempts);
   const orderedAttempts = historyProjection.attempts;
   const [expanded, setExpanded] = useState<Set<string>>(
@@ -193,18 +199,7 @@ function RejectedClosureHistory({ attempts, attachmentNames = {} }: { attempts: 
                   {fields.closureFiles.length > 0 && (
                     <div className="md:col-span-2">
                       <span className="text-xs text-slate-500">Closure files</span>
-                      <ul className="mt-1 list-inside list-disc">
-                        {fields.closureFiles.map((file, fileIndex) => (
-                          <li key={`${file}-${fileIndex}`}>
-                            {/* 25-Sep-2026 (Sahil E10): never render a stored string straight into href.
-                                Closure files are attachment ids → show the attachment name; only an
-                                http(s) address is a link. */}
-                            {/^https?:\/\//i.test(file)
-                              ? <a className="break-all text-blue-700 underline" href={file} target="_blank" rel="noopener noreferrer">{file}</a>
-                              : <span className="break-all">{attachmentNames[file] ?? file}</span>}
-                          </li>
-                        ))}
-                      </ul>
+                      <DefectEvidenceList files={resolveEvidence(fields.closureFiles)} />
                     </div>
                   )}
                 </div>
@@ -226,6 +221,7 @@ function ExtensionCard({
   status,
   children,
   approval,
+  approvalProcess,
 }: {
   entry: ExtensionHistoryRecord;
   index: number;
@@ -235,6 +231,7 @@ function ExtensionCard({
   status?: string | null;
   children?: ReactNode;
   approval?: ReactNode;
+  approvalProcess?: ReactNode;
 }) {
   const presentation = projectExtensionCardPresentation({
     index,
@@ -244,7 +241,7 @@ function ExtensionCard({
     reasonForExtension: entry.reasonForExtension,
   });
   // Jeevan #7: without an engine chain (vessel, or entries from before the engine) show the decision itself.
-  const outcome = chain ? null : extensionOutcome(entry);
+  const outcome = chain && approval !== null ? null : extensionOutcome(entry);
   const body = (
     <div className="space-y-4 border-t border-slate-100 p-4 text-sm">
       {children ?? (
@@ -270,8 +267,9 @@ function ExtensionCard({
           {outcome.comments && <div className="mt-1 whitespace-pre-wrap"><span className="text-slate-600">Approver comments: </span>{outcome.comments}</div>}
         </div>
       )}
+      {approvalProcess}
       <div>
-        {outcome && approval === undefined ? null : approval !== undefined ? approval : (chain ? <ApprovalChainProgress screenId="" subjectRef={null} chain={chain} /> : (
+        {outcome && approval === undefined ? null : approval !== undefined ? approval : (chain ? <ApprovalChainProgress screenId="" subjectRef={null} chain={chain} title="Entry approval details" /> : (
           <div className="rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600" data-testid={`extension-chain-unmatched-${entry.id}`}>
             No approval chain is associated with this entry. Historical approval data was not inferred.
           </div>
@@ -382,6 +380,7 @@ function ApprovalDecisionPanel({
         queryClient.invalidateQueries({ queryKey: defectApprovalChainQueryKey(defectId, action) }),
         queryClient.invalidateQueries({ queryKey: ["defects"] }),
         queryClient.invalidateQueries({ queryKey: ["/technical/api/defects"] }),
+        queryClient.invalidateQueries({ queryKey: ["/technical/api/defects/", defectId, "approval-process"] }),
       ]);
       onDecided();
       const applyError = approvalDecisionApplyError(result);
@@ -454,12 +453,15 @@ export function DefectApprovalStatus({
   approval,
   canEdit,
   previewWhenNoRequest = false,
+  showProgress = true,
 }: {
   action: "extension" | "verification";
   defectId: string | number | null;
   approval: ReturnType<typeof useDefectApprovalChain>;
   canEdit: boolean;
   previewWhenNoRequest?: boolean;
+  /** Suppress only the step projection when a separate, consolidated history is shown. */
+  showProgress?: boolean;
 }) {
   const actionLabel = action === "extension" ? "Defect Target Date Extension" : "Defect Verification";
   const presentation = resolveDefectApprovalPresentation(approval, canEdit);
@@ -510,7 +512,7 @@ export function DefectApprovalStatus({
   }
   return (
     <>
-      <ApprovalChainProgress screenId="" subjectRef={null} chain={chain} />
+      {showProgress && <ApprovalChainProgress screenId="" subjectRef={null} chain={chain} />}
       {presentation.showDecisionControls && defectId !== null && <ApprovalDecisionPanel chain={chain} defectId={defectId} action={action} canEdit={canEdit} onDecided={() => void approval.refetch()} />}
     </>
   );
@@ -574,11 +576,14 @@ export default function DefectFormWizard({
   const [isViewMode, setIsViewMode] = useState(mode === 'view');
   const [editingAction, setEditingAction] = useState<Action | null>(null);
   const [attachments, setAttachments] = useState<File[]>([]);
-  const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
+  const [fileAttachments, setFileAttachments] = useState<DefectAttachment[]>([]);
+  const [partCAttachments, setPartCAttachments] = useState<DefectAttachment[]>([]);
+  const [isPartCAttachmentDialogOpen, setIsPartCAttachmentDialogOpen] = useState(false);
+  const [attachmentSessionId] = useState(() => crypto.randomUUID());
   // QA round 2 (DF-09): ids of uploaded defect files chosen as C1 closure evidence.
   const [closureFiles, setClosureFiles] = useState<string[]>([]);
   const [isAttachmentDialogOpen, setIsAttachmentDialogOpen] = useState(false);
-  const [partAAttachments, setPartAAttachments] = useState<FileAttachment[]>([]);
+  const [partAAttachments, setPartAAttachments] = useState<DefectAttachment[]>([]);
   const [isPartAAttachmentDialogOpen, setIsPartAAttachmentDialogOpen] = useState(false);
   
   // Track created defect ID to prevent duplicate creation
@@ -608,6 +613,9 @@ export default function DefectFormWizard({
   });
   const [debouncedExtensionDate, setDebouncedExtensionDate] = useState('');
   const [isSubmittingExtension, setIsSubmittingExtension] = useState(false);
+  const extensionSubmissionRef = useRef(false);
+  // Preserve request identity across a failed/ambiguous save, including a lost response.
+  const extensionDraftRef = useRef<{ owner: string; entry: ExtensionHistoryRecord } | null>(null);
   
   // Section refs for scroll tracking
   const partARef = useRef<HTMLDivElement>(null);
@@ -634,7 +642,22 @@ export default function DefectFormWizard({
     }
   });
   
-  const currentDefect = defect || fetchedDefect;
+  const [savedFileDefect, setSavedFileDefect] = useState<any>(null);
+  const incomingDefect = defect || fetchedDefect;
+  const currentDefect = savedFileDefect && (!incomingDefect ||
+    (incomingDefect.id === savedFileDefect.id && new Date(savedFileDefect.updatedAt).getTime() >= new Date(incomingDefect.updatedAt).getTime()))
+    ? savedFileDefect : incomingDefect;
+  const separateEvidence = useQuery<LegacyEvidenceFile[]>({
+    queryKey: ["/technical/api/defects", currentDefect?.duuid, "attachments"],
+    enabled: Boolean(currentDefect?.duuid),
+    queryFn: async () => {
+      const response = await apiRequest("GET", `/technical/api/defects/${encodeURIComponent(currentDefect.duuid)}/attachments`);
+      return response.json();
+    },
+  });
+  const resolveEvidence = (ids: string[]) =>
+    resolveDefectEvidence(ids, partCAttachments, fileAttachments, separateEvidence.data ?? [], attachmentSessionId);
+  const selectedEvidence = resolveEvidence(closureFiles);
   const approvalDefectId = currentDefect?.id ?? params.id ?? createdDefectId ?? null;
   const closureHistory = useQuery<RejectedClosureAttempt[]>({
     queryKey: ["/technical/api/defects", approvalDefectId, "closure-history"],
@@ -799,6 +822,19 @@ export default function DefectFormWizard({
     return () => window.clearTimeout(timer);
   }, [currentExtension.newTargetDate, validDraftExtensionDate]);
 
+  const attachmentVesselUuid = currentDefect?.vesselId ?? form.watch("vesselId");
+  const fileReadiness = useQuery<ReturnType<typeof defectAttachmentAvailability>>({
+    queryKey: ["defect-file-readiness", attachmentVesselUuid],
+    enabled: Boolean(attachmentVesselUuid),
+    queryFn: async () => {
+      const response = await fetch(`/technical/api/defects/file-readiness?vesselUuid=${encodeURIComponent(attachmentVesselUuid)}`, {
+        headers: defectFileHeaders(currentUser ?? undefined), credentials: "include",
+      });
+      if (!response.ok) throw new Error("Local attachment availability could not be checked.");
+      return response.json();
+    },
+  });
+  const attachmentAvailability = fileReadiness.data ?? defectAttachmentAvailability();
   const extensionPreview = useQuery<ApprovalWorkflowPreviewData>({
     queryKey: ["defect-approval-preview", approvalDefectId, debouncedExtensionDate],
     enabled: isDraftingExtension && Boolean(approvalDefectId) && Boolean(debouncedExtensionDate) && isExtensionDateSettled,
@@ -885,13 +921,12 @@ export default function DefectFormWizard({
         setActions(currentDefect.actions);
       }
       
-      if (currentDefect.partAAttachments && Array.isArray(currentDefect.partAAttachments)) {
-        setPartAAttachments(currentDefect.partAAttachments);
-      }
-      
-      if (currentDefect.attachments && Array.isArray(currentDefect.attachments)) {
-        setFileAttachments(currentDefect.attachments);
-      }
+      setPartAAttachments(Array.isArray(currentDefect.partAAttachments) ? currentDefect.partAAttachments : []);
+      setFileAttachments(Array.isArray(currentDefect.attachments) ? currentDefect.attachments : []);
+      setPartCAttachments(Array.isArray(currentDefect.partCAttachments) ? currentDefect.partCAttachments : []);
+      setIsAttachmentDialogOpen(false);
+      setIsPartCAttachmentDialogOpen(false);
+      setIsPartAAttachmentDialogOpen(false);
       setClosureFiles(Array.isArray(currentDefect.closureFiles) ? currentDefect.closureFiles : []);
       
       if (currentDefect.targetDateExtensions && Array.isArray(currentDefect.targetDateExtensions)) {
@@ -1045,21 +1080,33 @@ export default function DefectFormWizard({
         reference: defectId,
         partAAttachments: partAAttachments,
         attachments: fileAttachments,
-        // only files still uploaded to this defect (server accepts nothing else)
-        closureFiles: closureFiles.filter((id) => fileAttachments.some((a) => a.id === id)),
+        partCAttachments,
+        ...(attachmentAvailability.c1LocalUpload || [partAAttachments, fileAttachments, partCAttachments].some(files => files.some(isExternalDefectAttachment))
+          ? { attachmentCommit: { sessionId: attachmentSessionId, expectedUpdatedAt: currentDefect?.updatedAt ? new Date(currentDefect.updatedAt).toISOString() : null } } : {}),
+        // Preserve saved legacy/unavailable IDs; the API validates new selections.
+        closureFiles,
         targetDateExtensions: extensionsOverride ?? targetDateExtensions,
       };
       
       // Use createdDefectId if we already created this defect in this session
       const existingId = currentDefect?.id || createdDefectId;
       let approvalSubmission: "submitted" | "not-required" = "not-required";
+      const saveRequest = async (method: string, url: string) => {
+        if (!submitData.attachmentCommit) return apiRequest(method, url, submitData);
+        const response = await fetch(url, { method, credentials: "include",
+          headers: { ...defectFileHeaders(currentUser ?? undefined), "Content-Type": "application/json" },
+          body: JSON.stringify(submitData) });
+        if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
+        return response;
+      };
       
         if (existingId) {
-          const response = await apiRequest('PATCH', `/technical/api/defects/${existingId}`, submitData);
+          const response = await saveRequest('PATCH', `/technical/api/defects/${existingId}`);
           // Newer servers return a structured outcome. A persisted defect must remain
           // usable when the post-save engine submission failed.
           let outcome: any = null;
           try { outcome = await response.clone().json(); } catch { /* legacy empty response */ }
+          if (submitData.attachmentCommit && outcome?.id) setSavedFileDefect(outcome);
           const submission = outcome?.approvalSubmission ?? outcome?.approval ?? null;
           if (submission?.status === "succeeded" || submission?.status === "started") {
             approvalSubmission = "submitted";
@@ -1078,11 +1125,14 @@ export default function DefectFormWizard({
           }
         queryClient.invalidateQueries({ queryKey: ['defects'] });
         queryClient.invalidateQueries({ queryKey: ['/technical/api/defects'] });
+        if (approvalDefectId !== null) {
+          void queryClient.invalidateQueries({ queryKey: ['/technical/api/defects/', approvalDefectId, 'approval-process'] });
+        }
         if (showToast) {
           toast({ title: "Defect updated successfully" });
         }
       } else {
-        const response = await apiRequest('POST', '/technical/api/defects', submitData);
+        const response = await saveRequest('POST', '/technical/api/defects');
         try {
           const createdDefect = await response.clone().json();
           const submission = createdDefect?.approvalSubmission ?? createdDefect?.approval ?? null;
@@ -1095,6 +1145,7 @@ export default function DefectFormWizard({
           }
           if (createdDefect && createdDefect.id) {
             setCreatedDefectId(createdDefect.id);
+            if (submitData.attachmentCommit) setSavedFileDefect(createdDefect);
           }
         } catch (e) {
         }
@@ -1298,7 +1349,21 @@ export default function DefectFormWizard({
   };
 
   const handleExportPdf = async () => {
-    const data = form.getValues();
+    const data = structuredClone(form.getValues());
+    let approvalHistory;
+    try {
+      approvalHistory = await loadDefectPdfApprovalHistory(
+        approvalDefectId,
+        defectFileHeaders(currentUser ?? undefined),
+      );
+    } catch (error) {
+      toast({
+        title: "PDF export could not load approval history",
+        description: error instanceof Error ? error.message : "Check your connection and retry Export.",
+        variant: "destructive",
+      });
+      return;
+    }
     // Sahil F1: rejected closure attempts print only when the Defects approval setting is on.
     let showRejectedClosures = false;
     try {
@@ -1321,7 +1386,13 @@ export default function DefectFormWizard({
       : String(rootCauseVal || '');
 
 
+    const pdfAttachments = await prepareDefectPdfAttachments([
+      { section: "part-a", files: partAAttachments }, { section: "part-b", files: fileAttachments },
+      { section: "part-c1", files: partCAttachments },
+    ], currentDefect?.id ?? createdDefectId ?? undefined, attachmentSessionId, defectFileHeaders(currentUser ?? undefined));
     const pdfData: DefectReportPdfData = {
+      ...pdfAttachments,
+      approvalHistory,
       reportId: currentDefect?.id || defectId, // QA PDF: the record's id is `id` (e.g. D001-26-0100)
       vessel: vesselName,
       category: data.equipmentCategory || '',
@@ -1359,7 +1430,8 @@ export default function DefectFormWizard({
         status: a.status || '',
       })),
       // Sahil E12: every extension, oldest first (was: the latest one only).
-      targetDateExtensions: targetDateExtensions.map((ext) => ({
+      targetDateExtensions: orderExtensionHistory(targetDateExtensions).map((ext) => ({
+        ...extensionSubmissionForPdf(ext.id, currentDefect?.targetDateExtensions ?? []),
         existingTargetDate: formatDate(ext.existingTargetDate),
         newTargetDate: formatDate(ext.newTargetDate),
         reasonForExtension: ext.reasonForExtension || '',
@@ -1378,10 +1450,12 @@ export default function DefectFormWizard({
               rejectedBy: [h.rejectedByName, h.rejectedByPosition].filter(Boolean).join(' — '),
               rejectedAt: formatDate(h.rejectedAt ?? ''),
               rejectionReason: h.rejectionReason || '',
+              closureEvidence: resolveEvidence(h.closureFiles ?? []).map(defectEvidenceLabel).join('\n'),
             }))
         : undefined,
 
       confirmCompleted: data.confirmCompleted || false,
+      closureEvidence: selectedEvidence.map(defectEvidenceLabel).join('\n'),
       dateCompleted: formatDate(data.dateCompleted),
       closedByName: data.closedByName || '',
       closedByRank: data.closedByRank || '',
@@ -2392,7 +2466,6 @@ export default function DefectFormWizard({
                     {extensionUi.showContainer && (
                       <div className="border border-amber-300 rounded-lg p-6 bg-amber-50/30 space-y-6">
                         <h3 className="text-sm font-semibold" style={{ color: '#16569e' }}>B5. Target Date Extension</h3>
-                        <ApprovalProcessSection blocks={[{ title: "Target date extension", process: defectApprovalProcess.data?.extension }]} />
                         {orphanedRequestedExtension && (
                           <div
                             className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"
@@ -2410,6 +2483,15 @@ export default function DefectFormWizard({
                             total={visibleExtensionTotal}
                             chain={(row.chain as DefectApprovalChain | undefined) ?? null}
                             current={false}
+                            approvalProcess={row.entry.id === latestExtension?.id ? (
+                              <DefectExtensionApprovalProcess
+                                process={defectApprovalProcess.data?.extension}
+                                isLoading={defectApprovalProcess.isLoading}
+                                chain={(row.chain as DefectApprovalChain | undefined) ?? null}
+                                chainStatus={extensionApproval.isLoading ? "loading" : extensionApproval.error ? "error" : "resolved"}
+                              />
+                            ) : undefined}
+                            approval={row.entry.id === latestExtension?.id ? null : undefined}
                           />
                         ))}
 
@@ -2421,6 +2503,14 @@ export default function DefectFormWizard({
                             chain={currentExtensionChain}
                             current
                             status={displayedExtensionStatus}
+                            approvalProcess={(
+                              <DefectExtensionApprovalProcess
+                                process={defectApprovalProcess.data?.extension}
+                                isLoading={defectApprovalProcess.isLoading}
+                                chain={currentExtensionChain}
+                                chainStatus={extensionApproval.isLoading ? "loading" : extensionApproval.error ? "error" : "resolved"}
+                              />
+                            )}
                             approval={(
                               <>
                                 {hasExtensionChainsProjection && !currentExtensionChain ? (
@@ -2435,6 +2525,7 @@ export default function DefectFormWizard({
                                     defectId={approvalDefectId}
                                     approval={currentExtensionApproval}
                                     canEdit={canEditDefect && !isViewMode && String(displayedExtensionStatus ?? "").toLowerCase() === "requested"}
+                                    showProgress={false}
                                   />
                                 )}
                                 {approvalDefectId && displayedExtension.id && (
@@ -2528,6 +2619,7 @@ export default function DefectFormWizard({
                             defectId={approvalDefectId}
                             approval={currentExtensionApproval}
                             canEdit={canEditDefect && !isViewMode && String(displayedExtensionStatus ?? "").toLowerCase() === "requested"}
+                            showProgress={false}
                           />
                         ) : (
                           <div data-testid="extension-approval-preview-container">
@@ -2557,7 +2649,7 @@ export default function DefectFormWizard({
                               type="button"
                               onClick={async () => {
                                 // Prevent duplicate submissions
-                                if (isSubmittingExtension) return;
+                                if (extensionSubmissionRef.current) return;
 
                                 // Validate B5 mandatory fields up front and show
                                 // a clear message rather than relying on a silently
@@ -2574,6 +2666,7 @@ export default function DefectFormWizard({
                                   return;
                                 }
 
+                                extensionSubmissionRef.current = true;
                                 setIsSubmittingExtension(true);
 
                                 try {
@@ -2592,7 +2685,13 @@ export default function DefectFormWizard({
                                     return;
                                   }
                                   
-                                  const newExtension = {
+                                  const owner = String(currentDefect?.id || createdDefectId || "new");
+                                  const cached = extensionDraftRef.current;
+                                  const sameDraft = cached?.owner === owner
+                                    && cached.entry.existingTargetDate === existingTargetDate
+                                    && cached.entry.newTargetDate === currentExtension.newTargetDate
+                                    && cached.entry.reasonForExtension === currentExtension.reasonForExtension;
+                                  const newExtension = sameDraft ? cached.entry : {
                                     id: `EXT-${Date.now()}`,
                                     existingTargetDate,
                                     newTargetDate: currentExtension.newTargetDate,
@@ -2600,6 +2699,7 @@ export default function DefectFormWizard({
                                     status: 'Requested' as const,
                                     requestedAt: new Date().toISOString(),
                                   };
+                                  extensionDraftRef.current = { owner, entry: newExtension };
                                   
                                   const updatedExtensions = [...targetDateExtensions, newExtension];
                                   
@@ -2608,6 +2708,7 @@ export default function DefectFormWizard({
                                    const result = await saveDefect(formData, false, false, updatedExtensions);
                                   
                                    if (result.saved) {
+                                    extensionDraftRef.current = null;
                                     setTargetDateExtensions(updatedExtensions);
                                     setShowExtensionForm(false);
                                     if (approvalDefectId !== null) {
@@ -2622,16 +2723,19 @@ export default function DefectFormWizard({
                                      } else {
                                        toast({ title: "Extension request submitted and saved" });
                                      }
-                                  } else {
-                                    toast({ title: "Extension added but save failed. Please click SAVE.", variant: "destructive" });
+                                  } else if (result.kind === "save-in-progress") {
+                                    toast({ title: "Extension not saved", description: "A save is already in progress. Wait for it to finish before submitting the extension.", variant: "destructive" });
                                   }
+                                  // Other failures already have an actionable toast from saveDefect.
+                                  // Keep the draft open and do not claim that an unsaved entry was added.
                                 } finally {
+                                  extensionSubmissionRef.current = false;
                                   setIsSubmittingExtension(false);
                                 }
                               }}
                               className="bg-blue-600 hover:bg-blue-700 text-white px-6"
                               data-testid="button-submit-extension"
-                              disabled={isSubmittingExtension}
+                              disabled={isSubmittingExtension || isSaving}
                             >
                               {isSubmittingExtension ? 'Saving...' : 'Submit'}
                             </Button>
@@ -2654,7 +2758,7 @@ export default function DefectFormWizard({
                         className="border-gray-300"
                       >
                         <Paperclip className="h-4 w-4 mr-2" />
-                        Attachment(s)
+                        Part B - Rectification Documentation
                         {fileAttachments.length > 0 && (
                           <span className="ml-2 bg-blue-600 text-white text-xs rounded-full px-1.5 py-0.5 min-w-[20px] text-center">
                             {fileAttachments.length}
@@ -2685,7 +2789,7 @@ export default function DefectFormWizard({
                   <div className="space-y-6">
                     <h3 className="text-base font-semibold text-[#1e3a5f]">C1. Closeout</h3>
                     {closureHistory.data && closureHistory.data.length > 0 && (
-                      <RejectedClosureHistory attempts={closureHistory.data} attachmentNames={Object.fromEntries(fileAttachments.map((a) => [a.id, a.name]))} />
+                      <RejectedClosureHistory attempts={closureHistory.data} resolveEvidence={resolveEvidence} />
                     )}
                     {hasPendingExtensionRequest && isMasterRank && (
                       <p className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="c1-extension-pending-warning">
@@ -2755,22 +2859,26 @@ export default function DefectFormWizard({
                     <div className="space-y-2" data-testid="c1-closure-evidence">
                       <div className="flex items-center justify-between">
                         <label className="text-sm text-gray-600">Closure evidence</label>
-                        {!isViewMode && isMasterRank && !hasPendingExtensionRequest && (
                           <Button type="button" variant="outline" size="sm" className="border-gray-300"
-                            onClick={() => setIsAttachmentDialogOpen(true)} data-testid="button-c1-attachments">
+                            disabled={!attachmentAvailability.c1LocalUpload && partCAttachments.length === 0}
+                            onClick={() => setIsPartCAttachmentDialogOpen(true)} data-testid="button-c1-attachments">
                             <Paperclip className="h-4 w-4 mr-2" />
-                            Attachment(s)
-                            {fileAttachments.length > 0 && (
-                              <span className="ml-2 bg-blue-600 text-white text-xs rounded-full px-1.5 py-0.5 min-w-[20px] text-center">{fileAttachments.length}</span>
+                            Part C1 - Closure documents
+                            {partCAttachments.length > 0 && (
+                              <span className="ml-2 bg-blue-600 text-white text-xs rounded-full px-1.5 py-0.5 min-w-[20px] text-center">{partCAttachments.length}</span>
                             )}
                           </Button>
-                        )}
                       </div>
-                      {fileAttachments.length === 0 ? (
-                        <p className="text-sm text-gray-500">No files uploaded to this defect yet. Upload rectification documents with Attachment(s), then tick the ones that evidence the closure.</p>
+                      {!attachmentAvailability.c1LocalUpload && <p className="text-sm text-amber-800">
+                        {fileReadiness.isError ? "Local C1 attachment availability could not be checked. Please retry." : attachmentAvailability.c1LocalReason}
+                        <button type="button" className="ml-2 underline" onClick={() => void fileReadiness.refetch()}>Retry</button>
+                      </p>}
+                      {separateEvidence.isError && <p className="text-sm text-red-700">Legacy evidence could not be loaded. <button type="button" className="underline" onClick={() => void separateEvidence.refetch()}>Retry</button></p>}
+                      {partCAttachments.length === 0 ? (
+                        <p className="text-sm text-gray-500">No Part C1 documents uploaded.</p>
                       ) : (
                         <ul className="space-y-1">
-                          {fileAttachments.map((file) => (
+                          {partCAttachments.map((file) => (
                             <li key={file.id} className="flex items-center gap-2 text-sm">
                               <Checkbox
                                 id={`closure-file-${file.id}`}
@@ -2785,6 +2893,7 @@ export default function DefectFormWizard({
                           ))}
                         </ul>
                       )}
+                      <DefectEvidenceList files={selectedEvidence} />
                     </div>
 
                     {/* Submit Button for C1 */}
@@ -2806,7 +2915,10 @@ export default function DefectFormWizard({
                   {/* C2. Verification Section */}
                   <div className="space-y-6 pt-4">
                     <h3 className="text-base font-semibold text-[#1e3a5f]">C2. Verification</h3>
-                    <ApprovalProcessSection blocks={[{ title: "Verification", process: defectApprovalProcess.data?.verification }]} />
+                    <div data-testid="c2-closure-evidence">
+                      <p className="text-sm font-medium text-gray-600 mb-1">Closure evidence</p>
+                      <DefectEvidenceList files={selectedEvidence} />
+                    </div>
                     {hasPendingExtensionRequest && (
                       <p className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="c2-extension-pending-warning">
                         Verification is blocked while the extension approval is pending.
@@ -2831,6 +2943,19 @@ export default function DefectFormWizard({
                       <label className="text-sm text-gray-600 mb-1.5">Verified By (Office Position)</label>
                       <Input value={verificationDisplay.position} readOnly data-testid="input-verified-by-office-position" className="h-10 text-sm border-gray-300 bg-gray-100" />
                     </div>
+                    {currentDefect?.id && (
+                      <DefectExtensionApprovalProcess
+                        scope="verification"
+                        process={defectApprovalProcess.data?.verification}
+                        isLoading={defectApprovalProcess.isLoading}
+                        chain={hasPersistedApprovalRequest(verificationApproval.data) ? verificationApproval.data : null}
+                        chainStatus={verificationApproval.isLoading ? "loading" : verificationApproval.error ? "error" : "resolved"}
+                        quietWhenUnavailable={Boolean(
+                          currentDefect.verified === true &&
+                          isApprovalUnavailableOnInstance(verificationApproval.error),
+                        )}
+                      />
+                    )}
                     {!hasPendingExtensionRequest && renderVerificationApproval
                       // Jeevan #8: on the vessel a verified defect needs no "will be reviewed ashore" note
                       && !(currentDefect?.verified && isApprovalUnavailableOnInstance(verificationApproval.error)) && (
@@ -2848,6 +2973,7 @@ export default function DefectFormWizard({
                           approval={verificationApproval}
                           canEdit={canEditDefect && !isViewMode}
                           previewWhenNoRequest
+                          showProgress={false}
                         />
                       )
                     )}
@@ -2881,24 +3007,40 @@ export default function DefectFormWizard({
         initialData={editingAction}
       />
 
-      <FileAttachmentDialog
+      <DefectAttachmentDialog
         open={isAttachmentDialogOpen}
         onOpenChange={setIsAttachmentDialogOpen}
         attachments={fileAttachments}
         onAttachmentsChange={setFileAttachments}
-        title="C1 Attachments - Rectification Documentation"
+        readOnly={isViewMode || !attachmentAvailability.c1LocalUpload}
+        title="Part B - Rectification Documentation"
         itemName="Rectification"
-        canRemove={(a) => closureEvidenceRemovalRefusal(a.id, currentDefect, closureHistory.data)}
+        externalStorage={true} section="part-b" vesselUuid={attachmentVesselUuid}
+        defectId={currentDefect?.id ?? createdDefectId ?? undefined} sessionId={attachmentSessionId} user={currentUser ?? undefined}
       />
 
-      <FileAttachmentDialog
+      <DefectAttachmentDialog
+        open={isPartCAttachmentDialogOpen}
+        onOpenChange={setIsPartCAttachmentDialogOpen}
+        attachments={partCAttachments}
+        onAttachmentsChange={setPartCAttachments}
+        readOnly={isViewMode || !isMasterRank || hasPendingExtensionRequest || !attachmentAvailability.c1LocalUpload}
+        title="Part C1 - Closure documents"
+        itemName="Closure document"
+        externalStorage={true} section="part-c1" vesselUuid={attachmentVesselUuid}
+        defectId={currentDefect?.id ?? createdDefectId ?? undefined} sessionId={attachmentSessionId} user={currentUser ?? undefined}
+      />
+
+      <DefectAttachmentDialog
         open={isPartAAttachmentDialogOpen}
         onOpenChange={setIsPartAAttachmentDialogOpen}
         attachments={partAAttachments}
         onAttachmentsChange={setPartAAttachments}
-        readOnly={partALocked}
+        readOnly={partALocked || !attachmentAvailability.c1LocalUpload}
         title="Part A Attachments - Defect Photos"
         itemName="Defect Photo"
+        externalStorage={true} section="part-a" vesselUuid={attachmentVesselUuid}
+        defectId={currentDefect?.id ?? createdDefectId ?? undefined} sessionId={attachmentSessionId} user={currentUser ?? undefined}
       />
     </div>
   );

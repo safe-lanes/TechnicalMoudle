@@ -6,6 +6,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { beginUploadScanFeedback } from "@/lib/uploadScanFeedback";
 import { Download, Upload, CheckCircle, AlertTriangle, AlertCircle, FileSpreadsheet, MapPin } from "lucide-react";
 import ImportProgressOverlay, { useImportStream, type ImportProgressData, type ImportCompleteData } from "@/components/admin/ImportProgressOverlay";
 
@@ -36,6 +38,7 @@ export default function LocationsUpload({ vesselId }: LocationsUploadProps) {
   const [sseError, setSseError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const { consumeStream } = useImportStream();
 
   const handleCloseOverlay = useCallback(() => {
@@ -112,6 +115,8 @@ export default function LocationsUpload({ vesselId }: LocationsUploadProps) {
 
     const formData = new FormData();
     formData.append('file', selectedFile);
+    const feedback = beginUploadScanFeedback(toast, isShip, selectedFile.name);
+    let scanResponse: Response | undefined;
 
     try {
       await consumeStream(
@@ -121,8 +126,10 @@ export default function LocationsUpload({ vesselId }: LocationsUploadProps) {
           body: formData,
         },
         {
+          onResponse: response => { scanResponse = response; feedback.complete(response); feedback.dismiss(); },
           onProgress: (data) => setSseProgress(data),
           onComplete: (result) => {
+            feedback.dismiss();
             setSseComplete(result);
 
             const locResult: ImportResult = {
@@ -138,6 +145,8 @@ export default function LocationsUpload({ vesselId }: LocationsUploadProps) {
                 title: 'Import Successful',
                 description: `${locResult.created} created, ${locResult.updated} updated, ${locResult.skipped} skipped.`
               });
+              // Fast imports must not replace the scan confirmation before it can be seen.
+              if (scanResponse) feedback.complete(scanResponse);
             } else {
               toast({
                 title: 'Import Completed with Issues',
@@ -153,6 +162,7 @@ export default function LocationsUpload({ vesselId }: LocationsUploadProps) {
             setIsUploading(false);
           },
           onError: (message) => {
+            feedback.dismiss();
             setSseError(message);
             toast({
               title: 'Import Failed',
@@ -164,6 +174,7 @@ export default function LocationsUpload({ vesselId }: LocationsUploadProps) {
         }
       );
     } catch (error: any) {
+      feedback.dismiss();
       setSseError(error.message || 'An error occurred during import.');
       toast({
         title: 'Import Failed',

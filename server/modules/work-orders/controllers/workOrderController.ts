@@ -14,11 +14,7 @@ import { ValidationError } from '../../shared/errors';
 import { storage } from '../../../storage';
 import { getRbacIdentity, rbacMatches, type AuthenticatedRequest } from '../../../middleware/auth';
 import { enrichWorkOrderUpdateWithActor } from '../utils/updateActorIdentity';
-import type {
-  WorkOrderPeriodFilter,
-  WorkOrderSortField,
-  WorkOrderSortDir,
-} from '@shared/utils/workOrderFilters';
+import { page as readWorkOrderPage } from './workOrderPagingController';
 
 // Resolve a human-readable identity for the authenticated user so that audit
 // logs (e.g. rejection history) can show a real approver instead of "system".
@@ -61,52 +57,13 @@ export async function updateApprovalPolicy(req: Request, res: Response) {
 // ── Core Work Order CRUD ──
 
 export async function listWorkOrders(req: Request, res: Response) {
+  if (req.query.page !== undefined) return readWorkOrderPage(req, res);
   const vesselId = req.query.vesselId as string;
   const vesselIdsRaw = req.query.vesselIds as string | undefined;
   const vesselIds = vesselIdsRaw ? vesselIdsRaw.split(',').filter(Boolean) : undefined;
 
-  // Backward-compatible: only the paginated path is gated behind `?page=`.
-  // Without it, return the raw enriched array exactly as before so the other
-  // (non-Work-Orders-module) consumers stay untouched.
-  if (req.query.page === undefined) {
-    const result = await woService.listWorkOrders(vesselId, vesselIds);
-    return res.json(result);
-  }
-
-  const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
-  const pageSizeRaw = parseInt(req.query.pageSize as string, 10) || 10;
-  const pageSize = Math.min(200, Math.max(1, pageSizeRaw));
-
-  let period: WorkOrderPeriodFilter | null = null;
-  if (typeof req.query.period === 'string' && req.query.period) {
-    try {
-      period = JSON.parse(req.query.period) as WorkOrderPeriodFilter;
-    } catch {
-      period = null;
-    }
-  }
-
-  const criticality = typeof req.query.criticality === 'string' && req.query.criticality
-    ? req.query.criticality.split(',').filter(Boolean)
-    : [];
-
-  const sortByRaw = typeof req.query.sortBy === 'string' ? req.query.sortBy : '';
-  const sortDirRaw = req.query.sortDir === 'desc' ? 'desc' : 'asc';
-
-  const result = await woService.listWorkOrdersPaged(vesselId, vesselIds, {
-    page,
-    pageSize,
-    activeTab: typeof req.query.status === 'string' ? req.query.status : 'Planned',
-    search: typeof req.query.search === 'string' ? req.query.search : '',
-    period,
-    rank: typeof req.query.rank === 'string' ? req.query.rank : '',
-    criticality,
-    postponementReason: typeof req.query.postponementReason === 'string' ? req.query.postponementReason : '',
-    sortField: sortByRaw ? (sortByRaw as WorkOrderSortField) : null,
-    sortDir: sortDirRaw as WorkOrderSortDir,
-  });
-
-  res.json({ success: true, data: result });
+  // No-page arrays remain a compatibility path for independent consumers.
+  return res.json(await woService.listWorkOrders(vesselId, vesselIds));
 }
 
 export async function getWorkOrder(req: Request, res: Response) {
@@ -166,6 +123,28 @@ export async function generateNow(req: Request, res: Response) {
     });
   }
 
+  // In complete-online deployments, Generate Now is the explicit shore-side
+  // trigger for refreshing the diagnostic status snapshot. Offline deployments
+  // retain the ship-only scheduled observer; this path does not change the
+  // authoritative Work Order status or generation result.
+  let statusRefresh: {
+    outcome: 'completed' | 'skipped' | 'failed';
+    scanned: number;
+    changed: number;
+  };
+  try {
+    const { workOrderStatusObserver } = await import('../../../services/workOrderStatusObserver');
+    const observation = await workOrderStatusObserver.runAfterGenerateNow(vesselId);
+    statusRefresh = {
+      outcome: observation.skipped ? 'skipped' : 'completed',
+      scanned: observation.scanned,
+      changed: observation.changed,
+    };
+  } catch (error: any) {
+    console.warn(`[WOObservation] Generate Now status refresh failed for vessel ${vesselId}: ${error?.message || error}`);
+    statusRefresh = { outcome: 'failed', scanned: 0, changed: 0 };
+  }
+
   const generated = result.calendarWOsGenerated + result.rhWOsGenerated + result.dualWOsGenerated;
   const checked = result.calendarJobsChecked + result.rhJobsChecked + result.dualJobsChecked;
   res.json({
@@ -173,6 +152,7 @@ export async function generateNow(req: Request, res: Response) {
     vesselId,
     generated,
     checked,
+    statusRefresh,
     breakdown: result,
     message: generated > 0
       ? `Generated ${generated} work order(s) from ${checked} due job(s).`
@@ -625,17 +605,6 @@ export async function getExecution(req: Request, res: Response) {
   res.json(result);
 }
 
-export async function createExecution(req: Request, res: Response) {
-  try {
-    const execution = await executionService.createExecution(req.body);
-    res.status(201).json(execution);
-  } catch (error: any) {
-    if (error.name === 'ZodError') {
-      return res.status(400).json({ error: "Invalid execution data", details: error.errors });
-    }
-    throw error;
-  }
-}
 
 export async function updateExecution(req: Request, res: Response) {
   try {

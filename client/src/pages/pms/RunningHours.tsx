@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -33,6 +33,8 @@ import { RENEWAL_ACTION_TYPES } from "@shared/schema";
 import { formatLocalDateTimeDDMMMYYYY } from "@shared/dateUtils";
 import { isRhValidationEnabledForComponent } from "./rhValidationPolicy";
 import { getRunningHoursErrorFeedback } from "./runningHoursErrorFeedback";
+import { operationForPayload, runRhSubmissionQueue, submissionFailure, type RhSubmission } from './rhSubmissionQueue';
+import { RhSubmissionResult } from './RhSubmissionResult';
 
 interface ChildRHData {
   id: string;
@@ -101,6 +103,14 @@ const RunningHours = () => {
     newMeterStart: "0"
   });
   const [isBulkUpdateOpen, setIsBulkUpdateOpen] = useState(false);
+  const bulkBusy = useRef(false);
+  const singleBusy = useRef(false);
+  const singleOperation = useRef<RhSubmission>();
+  const [singleOutcome, setSingleOutcome] = useState<RhSubmission>();
+  const bulkOperations = useRef<Record<string, RhSubmission>>({});
+  const [bulkOutcomes, setBulkOutcomes] = useState<Record<string, RhSubmission>>({});
+  const [bulkProgress, setBulkProgress] = useState({ index: 0, total: 0 });
+  const hasUnknownBulk = Object.values(bulkOutcomes).some(row => row.status === 'Unknown');
   const [bulkUpdateMode, setBulkUpdateMode] = useState<"setTotal" | "addDelta">("setTotal");
   const [bulkUpdateData, setBulkUpdateData] = useState<{[key: string]: {
     value: string;
@@ -801,7 +811,23 @@ const RunningHours = () => {
   // Cascade update mutation
   const cascadeUpdateMutation = useMutation({
     mutationFn: async (data: any) => {
-      return await apiRequest('POST', '/technical/api/running-hours/cascade', data);
+      if (singleBusy.current) throw new Error('An update is already running.');
+      singleBusy.current = true;
+      const operation = operationForPayload(data, singleOperation.current);
+      singleOperation.current = { ...operation, status: 'Saving' };
+      setSingleOutcome(singleOperation.current);
+      try {
+        const response = await apiRequest('POST', '/technical/api/running-hours/cascade', { ...operation.payload, requestId: operation.requestId });
+        singleOperation.current = { ...operation, status: 'Saved' };
+        setSingleOutcome(singleOperation.current);
+        return response;
+      } catch (error) {
+        singleOperation.current = { ...operation, ...submissionFailure(error) };
+        setSingleOutcome(singleOperation.current);
+        throw error;
+      } finally {
+        singleBusy.current = false;
+      }
     },
     onSuccess: () => {
       // Invalidate all related queries with refetchType 'all' to force refetch even inactive queries
@@ -821,11 +847,32 @@ const RunningHours = () => {
     }
   });
 
-  // Mutation for bulk update - calls cascade endpoint for each component
+  const refreshRhData = () => Promise.all([
+    '/technical/api/running-hours/parents', '/technical/api/rh-config',
+    '/technical/api/components', '/technical/api/rh-config/master-components',
+  ].map(prefix => queryClient.invalidateQueries({
+    predicate: query => typeof query.queryKey[0] === 'string' &&
+      (query.queryKey[0] === prefix || query.queryKey[0].startsWith(`${prefix}?`) || query.queryKey[0].startsWith(`${prefix}/`)),
+    refetchType: 'all',
+  })));
+
+  const discardBulkRow = (id: string) => {
+    if (bulkBusy.current) return;
+    delete bulkOperations.current[id];
+    setBulkOutcomes({ ...bulkOperations.current });
+    setBulkUpdateData(prev => { const next = { ...prev }; delete next[id]; return next; });
+    setBulkUpdateErrors(prev => { const next = { ...prev }; delete next[id]; return next; });
+    void refreshRhData();
+  };
+
+  // One independent component transaction at a time; every outcome is retained.
   const bulkUpdateRunningHours = useMutation({
     mutationFn: async (updates: any[]) => {
-      const promises = updates.map(update => 
-        apiRequest('POST', '/technical/api/running-hours/cascade', {
+      if (bulkBusy.current) return;
+      bulkBusy.current = true;
+      try {
+      const entries: Array<[string, RhSubmission]> = updates.map(update => {
+        const payload = {
           parentComponentId: update.componentId,
           mode: update.mode,
           value: update.value,
@@ -837,23 +884,35 @@ const RunningHours = () => {
           meterReplaced: update.meterReplaced,
           oldMeterFinal: update.oldMeterFinal,
           newMeterStart: update.newMeterStart
-        })
-      );
-      return await Promise.all(promises);
-    },
-    onSuccess: () => {
-      // Invalidate all related queries with refetchType 'all' to force refetch even inactive queries
-      queryClient.invalidateQueries({ queryKey: ['/technical/api/running-hours/parents'], refetchType: 'all' });
-      queryClient.invalidateQueries({ queryKey: ['/technical/api/rh-config'], refetchType: 'all' });
-      queryClient.invalidateQueries({ queryKey: ['/technical/api/components'], refetchType: 'all' });
-      queryClient.invalidateQueries({ queryKey: ['/technical/api/rh-config/master-components'], refetchType: 'all' });
-      toast({
-        title: "Success",
-        description: "Bulk update completed successfully",
+        };
+        const operation = operationForPayload(payload, bulkOperations.current[update.componentId]);
+        bulkOperations.current[update.componentId] = operation;
+        return [update.componentId, operation];
       });
-      setIsBulkUpdateOpen(false);
-      setBulkUpdateData({});
-      setBulkUpdateErrors({});
+      await runRhSubmissionQueue(entries, payload => apiRequest('POST', '/technical/api/running-hours/cascade', payload),
+        (id, operation, index, total) => {
+          bulkOperations.current[id] = operation;
+          setBulkOutcomes({ ...bulkOperations.current });
+          setBulkProgress({ index, total });
+          if (operation.status === 'Saved') {
+            setBulkUpdateData(prev => { const next = { ...prev }; delete next[id]; return next; });
+            setBulkUpdateErrors(prev => { const next = { ...prev }; delete next[id]; return next; });
+          }
+        });
+      } finally {
+        bulkBusy.current = false;
+      }
+    },
+    onSuccess: async () => {
+      await refreshRhData();
+      const outcomes = Object.values(bulkOperations.current);
+      const saved = outcomes.filter(row => row.status === 'Saved').length;
+      const failed = outcomes.filter(row => row.status === 'Failed').length;
+      const unknown = outcomes.filter(row => row.status === 'Unknown').length;
+      toast({
+        title: failed || unknown ? "Bulk update needs attention" : "Bulk update completed",
+        description: `${saved} saved, ${failed} failed, ${unknown} unknown. Unknown rows can only be retried or discarded.`,
+      });
     },
     onError: (error: any) => {
       toast({
@@ -988,6 +1047,9 @@ const RunningHours = () => {
   };
 
   const openUpdateDialog = (component: RunningHoursData) => {
+    if (singleBusy.current) return;
+    singleOperation.current = undefined;
+    setSingleOutcome(undefined);
     setSelectedComponent(component);
     
     // Check if component has had meter replacement
@@ -1013,6 +1075,7 @@ const RunningHours = () => {
   };
 
   const handleUpdateFormChange = (field: string, value: string) => {
+    if (singleBusy.current || singleOperation.current?.status === 'Unknown') return;
     setUpdateForm(prev => ({
       ...prev,
       [field]: value
@@ -1020,6 +1083,11 @@ const RunningHours = () => {
   };
 
   const handleSaveUpdate = () => {
+    if (singleBusy.current) return;
+    if (singleOperation.current?.status === 'Unknown') {
+      cascadeUpdateMutation.mutate(singleOperation.current.payload);
+      return;
+    }
     if (!selectedComponent) return;
     
     if (individualValidationError) return;
@@ -1165,6 +1233,10 @@ const RunningHours = () => {
   };
 
   const handleCancelUpdate = () => {
+    if (singleBusy.current) return;
+    if (singleOperation.current?.status === 'Unknown') void refreshRhData();
+    singleOperation.current = undefined;
+    setSingleOutcome(undefined);
     setIsUpdateDialogOpen(false);
     setSelectedComponent(null);
     setUpdateForm({
@@ -1210,6 +1282,9 @@ const RunningHours = () => {
   };
 
   const openBulkUpdate = () => {
+    bulkOperations.current = {};
+    setBulkOutcomes({});
+    setBulkProgress({ index: 0, total: 0 });
     setBulkUpdateData({});
     setBulkUpdateErrors({});
     setBulkUpdateMode("setTotal");
@@ -1233,6 +1308,7 @@ const RunningHours = () => {
   })();
 
   const handleBulkUpdateClose = () => {
+    if (bulkBusy.current) return;
     if (isBulkUpdateDirty) {
       setShowDiscardConfirm(true);
     } else {
@@ -1241,6 +1317,10 @@ const RunningHours = () => {
   };
 
   const handleDiscardChanges = () => {
+    if (bulkBusy.current) return;
+    bulkOperations.current = {};
+    setBulkOutcomes({});
+    void refreshRhData();
     setShowDiscardConfirm(false);
     setIsBulkUpdateOpen(false);
     setBulkUpdateData({});
@@ -1257,6 +1337,9 @@ const RunningHours = () => {
   };
 
   const handleBulkUpdateChange = (componentId: string, field: string, value: any) => {
+    if (bulkBusy.current || bulkOperations.current[componentId]?.status === 'Unknown') return;
+    delete bulkOperations.current[componentId];
+    setBulkOutcomes({ ...bulkOperations.current });
     if (field === 'meterReplaced' && value === true) {
       const component = runningHoursData.find(c => c.id === componentId);
       const hasPriorReplacement = component?.meterReplacedLastRh && parseFloat(component.meterReplacedLastRh) > 0;
@@ -1325,6 +1408,7 @@ const RunningHours = () => {
   };
 
   const getBulkRowValidationError = (componentId: string): string | null => {
+    if (bulkOperations.current[componentId]?.status === 'Unknown') return null;
     const updateData = bulkUpdateData[componentId];
     if (!updateData || !updateData.value || updateData.value.trim() === "") return null;
     const inputValue = parseFloat(updateData.value.replace(/,/g, ''));
@@ -1356,6 +1440,7 @@ const RunningHours = () => {
   const hasBulkValidationErrors = runningHoursData.some(item => getBulkRowValidationError(item.id) !== null);
 
   const handleBulkSave = () => {
+    if (bulkBusy.current) return;
     if (hasBulkValidationErrors) return;
     
     const errors: {[key: string]: string} = {};
@@ -1381,6 +1466,11 @@ const RunningHours = () => {
     // Process each component with updates
     for (const component of runningHoursData) {
       const updateData = bulkUpdateData[component.id];
+      const previous = bulkOperations.current[component.id];
+      if (previous?.status === 'Unknown') {
+        updates.push({ ...previous.payload, componentId: component.id });
+        continue;
+      }
       if (!updateData || !updateData.value || updateData.value.trim() === "") continue;
       
       // Validate numeric input
@@ -1750,14 +1840,16 @@ const RunningHours = () => {
       </div>
       </>)}
       {/* Update Running Hours Dialog */}
-      <Dialog open={isUpdateDialogOpen} onOpenChange={setIsUpdateDialogOpen}>
+      <Dialog open={isUpdateDialogOpen} onOpenChange={open => {
+        if (!open && !singleBusy.current && singleOperation.current?.status !== 'Unknown') handleCancelUpdate();
+      }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-[#52baf3] border-b border-[#52baf3] pb-2">
               Update Running Hours - {selectedComponent?.component}
             </DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 py-4">
+          <fieldset disabled={cascadeUpdateMutation.isPending || singleOutcome?.status === 'Unknown'} className="space-y-4 py-4 min-w-0">
             {/* Meter Replacement History Info - shown if component has had meter replaced */}
             {selectedComponent?.meterReplacedLastRh && parseFloat(selectedComponent.meterReplacedLastRh) > 0 && (
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg">
@@ -1921,18 +2013,23 @@ const RunningHours = () => {
                 placeholder={meterReplaced ? "Reason for meter replacement" : "Comments"}
               />
             </div>
-          </div>
-          
+          </fieldset>
+          {singleOutcome?.status === 'Unknown' && (
+            <p role="status" className="text-sm text-amber-700">
+              Outcome unknown. Values are locked. Retry the same operation, or discard and refresh.
+              Discard does not cancel an in-flight save.
+            </p>
+          )}
           <div className="flex justify-end gap-2 pt-4">
-            <Button variant="outline" onClick={handleCancelUpdate}>
-              Cancel
+            <Button variant="outline" onClick={handleCancelUpdate} disabled={cascadeUpdateMutation.isPending}>
+              {singleOutcome?.status === 'Unknown' ? 'Discard and refresh' : 'Cancel'}
             </Button>
             <Button 
               className="bg-[#52baf3] hover:bg-[#4aa3d9] text-white" 
               onClick={handleSaveUpdate}
-              disabled={!!individualValidationError || !canEditRH || cascadeUpdateMutation.isPending}
+              disabled={(singleOutcome?.status !== 'Unknown' && !!individualValidationError) || !canEditRH || cascadeUpdateMutation.isPending}
             >
-              {cascadeUpdateMutation.isPending ? "Saving..." : "Save"}
+              {cascadeUpdateMutation.isPending ? "Saving..." : singleOutcome?.status === 'Unknown' ? 'Retry' : 'Save'}
             </Button>
           </div>
         </DialogContent>
@@ -1947,7 +2044,7 @@ const RunningHours = () => {
             {/* Mode Toggle for Bulk Update */}
             <div className="flex items-center space-x-4">
               <Label className="text-sm text-gray-600">Mode:</Label>
-              <RadioGroup value={bulkUpdateMode} onValueChange={(value: any) => setBulkUpdateMode(value)} className="flex flex-row space-x-4">
+              <RadioGroup disabled={bulkUpdateRunningHours.isPending || hasUnknownBulk} value={bulkUpdateMode} onValueChange={(value: any) => setBulkUpdateMode(value)} className="flex flex-row space-x-4">
                 <div className="flex items-center space-x-2">
                   <RadioGroupItem value="setTotal" id="bulkSetTotal" />
                   <Label htmlFor="bulkSetTotal">Set Total</Label>
@@ -1966,6 +2063,7 @@ const RunningHours = () => {
                 <Input 
                   type="date"
                   value={bulkUpdateGlobal.dateUpdated}
+                  disabled={bulkUpdateRunningHours.isPending || hasUnknownBulk}
                   onChange={(e) => setBulkUpdateGlobal(prev => ({ ...prev, dateUpdated: e.target.value }))}
                   max={new Date().toISOString().split('T')[0]}
                   className="mt-1"
@@ -1978,6 +2076,7 @@ const RunningHours = () => {
                 <Input 
                   type="text"
                   value={bulkUpdateGlobal.comments}
+                  disabled={bulkUpdateRunningHours.isPending || hasUnknownBulk}
                   onChange={(e) => setBulkUpdateGlobal(prev => ({ ...prev, comments: e.target.value }))}
                   placeholder="e.g., Monthly update, After dry dock"
                   className="mt-1"
@@ -1988,6 +2087,11 @@ const RunningHours = () => {
             </div>
           </DialogHeader>
           
+          <p role="status" className="text-sm" data-testid="rh-bulk-progress">
+            {bulkUpdateRunningHours.isPending ? `Saving ${bulkProgress.index} of ${bulkProgress.total}` :
+              bulkProgress.total ? 'Run finished. Review the results below.' : 'Updates are saved one component at a time.'}
+            {hasUnknownBulk && ' Unknown rows are locked. Retry uses the same request ID; discard refreshes RH and does not cancel a server save.'}
+          </p>
           <div className="flex-1 overflow-auto">
             <div className="bg-white rounded-lg border border-gray-200">
               {/* Table Header */}
@@ -2007,6 +2111,8 @@ const RunningHours = () => {
                 {runningHoursData.map((item) => {
                   const updateData = bulkUpdateData[item.id] || { value: "", meterReplaced: false };
                   const bulkRowError = getBulkRowValidationError(item.id);
+                  const outcome = bulkOutcomes[item.id];
+                  const rowLocked = bulkUpdateRunningHours.isPending || outcome?.status === 'Unknown';
                   return (
                     <div key={item.id} className="px-4 py-3">
                       <div className="grid grid-cols-6 gap-4 text-sm items-center">
@@ -2017,6 +2123,7 @@ const RunningHours = () => {
                           <Input 
                             type="number"
                             value={updateData.value || ""}
+                            disabled={rowLocked}
                             onChange={(e) => handleBulkUpdateChange(item.id, 'value', e.target.value)}
                             placeholder={bulkUpdateMode === "addDelta" ? "Enter delta" : "Enter new value"}
                             className={`w-full ${bulkRowError ? 'border-red-500' : ''}`}
@@ -2035,12 +2142,14 @@ const RunningHours = () => {
                         <div className="flex items-center justify-center">
                           <Checkbox 
                             checked={updateData.meterReplaced || false}
+                            disabled={rowLocked}
                             onCheckedChange={(checked) => handleBulkUpdateChange(item.id, 'meterReplaced', checked)}
                           />
                         </div>
-                        <div className="text-gray-500">
-                          {updateData.value && updateData.value.trim() !== "" ? "Ready to update" : "No change"}
-                        </div>
+                        <RhSubmissionResult id={item.id} operation={outcome} ready={!!updateData.value?.trim()}
+                          busy={bulkUpdateRunningHours.isPending} canEdit={canEditRH}
+                          retry={() => outcome && bulkUpdateRunningHours.mutate([{ ...outcome.payload, componentId: item.id }])}
+                          discard={() => discardBulkRow(item.id)} />
                       </div>
                       {/* Meter replacement fields if checkbox is checked */}
                       {updateData.meterReplaced && (
@@ -2050,6 +2159,7 @@ const RunningHours = () => {
                             <Input 
                               type="number"
                               value={updateData.oldMeterFinal || ""}
+                              disabled={rowLocked}
                               onChange={(e) => handleBulkUpdateChange(item.id, 'oldMeterFinal', e.target.value)}
                               placeholder="Final reading"
                               className="h-8 text-sm"
@@ -2060,6 +2170,7 @@ const RunningHours = () => {
                             <Input 
                               type="number"
                               value={updateData.newMeterStart || ""}
+                              disabled={rowLocked}
                               onChange={(e) => handleBulkUpdateChange(item.id, 'newMeterStart', e.target.value)}
                               placeholder="0"
                               className="h-8 text-sm"
@@ -2075,7 +2186,7 @@ const RunningHours = () => {
           </div>
           
           <div className="flex justify-end gap-2 pt-4 border-t">
-            <Button variant="outline" onClick={handleBulkUpdateClose} data-testid="button-bulk-cancel">
+            <Button variant="outline" onClick={handleBulkUpdateClose} disabled={bulkUpdateRunningHours.isPending} data-testid="button-bulk-cancel">
               Cancel
             </Button>
             <Button 

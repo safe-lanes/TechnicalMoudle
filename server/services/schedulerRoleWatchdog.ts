@@ -29,6 +29,7 @@ import { jobDueScanner } from './jobDueScanner';
 import { syncAutoScheduler } from '../modules/sync/autoSyncScheduler';
 import { isShipInstance } from '../modules/sync/syncRole';
 import { syncDiag } from '../modules/sync/syncDiagLogger';
+import { workOrderStatusObserver } from './workOrderStatusObserver';
 
 const DEFAULT_WATCHDOG_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -81,6 +82,7 @@ export class SchedulerRoleWatchdog {
       const { shoreWoDailyScheduler } = await import('./shoreWoDailyScheduler');
 
       if (ship) {
+        workOrderStatusObserver.start();
         if (shoreWoDailyScheduler.isRunning()) {
           console.warn('[RoleWatchdog] Instance resolves as SHIP — stopping the shore WO sweep (shore-only).');
           syncDiag('[RoleWatchdog] Instance resolves as SHIP — shore WO sweep stopped.');
@@ -107,6 +109,7 @@ export class SchedulerRoleWatchdog {
           jobDueScanner.start(this.jobDueScanIntervalMs);
         }
       } else {
+        workOrderStatusObserver.stop();
         if (!shoreWoDailyScheduler.isRunning()) {
           console.warn(
             '[RoleWatchdog] 🩹 SELF-HEAL: this instance resolves as SHORE but the shore WO sweep ' +

@@ -20,10 +20,56 @@
 
 import { getDb, getPool } from '../../db';
 import { syncFieldLog, syncFieldLogFailures } from '../../../shared/schema';
-import { requiresFieldLogging } from '../../../shared/syncConfig';
+import { requiresFieldLogging, isFormsMasterTable } from '../../../shared/syncConfig';
 import { syncDiag } from './syncDiagLogger';
 import { getRequestContext } from '../../middleware/requestContext';
 import { getColumnMeta } from './oneWayApplier';
+import { sql } from 'drizzle-orm';
+
+// Transaction-local metadata/identity: never reuse another tenant's cached identity
+// and never borrow a second pool connection while the caller owns one.
+const transactionContexts = new WeakMap<object, {
+  instanceId?: Promise<string>;
+  skipFields: Map<string, Promise<Set<string>>>;
+}>();
+
+async function transactionLogContext(tx: any, tableName: string) {
+  let context = transactionContexts.get(tx);
+  if (!context) {
+    context = { skipFields: new Map() };
+    transactionContexts.set(tx, context);
+  }
+  context.instanceId ??= (async () => {
+    const result = await tx.execute(sql`
+      SELECT setting_value FROM sync_settings
+      WHERE setting_key = 'instance_id' AND is_deleted = false LIMIT 1`);
+    const dbIdentity = String(result.rows[0]?.setting_value ?? '').trim();
+    const identity = dbIdentity || (process.env.SYNC_INSTANCE_ID || '').trim();
+    if (!identity || ['UNKNOWN', 'SHIP-VESSELNAME'].includes(identity.toUpperCase())) {
+      throw new Error('Sync instance id is not configured with a real identity; transaction rolled back.');
+    }
+    return identity;
+  })();
+  if (!context.skipFields.has(tableName)) {
+    context.skipFields.set(tableName, (async () => {
+      const result = await tx.execute(sql`
+        SELECT a.attname FROM pg_attribute a
+        JOIN pg_class c ON a.attrelid = c.oid
+        JOIN pg_namespace n ON c.relnamespace = n.oid
+        LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        WHERE n.nspname = 'public' AND c.relname = ${tableName}
+          AND a.attname = 'id'
+          AND (a.attidentity IN ('a', 'd') OR pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%')`);
+      const fields = new Set(SKIP_FIELDS);
+      if (result.rows.length) fields.add('id');
+      return fields;
+    })());
+  }
+  const [instanceId, skipFields] = await Promise.all([
+    context.instanceId, context.skipFields.get(tableName)!,
+  ]);
+  return { instanceId, skipFields };
+}
 
 const SKIP_FIELDS = new Set([
   'updated_at', 'updatedAt',
@@ -219,12 +265,19 @@ async function logFieldChangesCore(
   }
 
   const db = txConn || await getDb();
-  const instanceId = await getInstanceId();
+  const transactional = txConn ? await transactionLogContext(txConn, tableName) : null;
+  // Forms Master can initialize several tenants in one process. Its outbound
+  // rows must use that tenant's effective identity, never the default DB cache.
+  const instanceId = isFormsMasterTable(tableName)
+    ? await (await import("./syncRole")).getEffectiveInstanceId()
+    : transactional?.instanceId ?? await getInstanceId();
+  if (isFormsMasterTable(tableName) && (!instanceId || ["UNKNOWN", "SHIP-VESSELNAME"].includes(instanceId.trim().toUpperCase())))
+    throw new Error("Forms Master requires a configured sync instance identity before logging.");
   const changedAt = new Date();
   let logCount = 0;
   let failedFields = 0;
   let lastFieldError = '';
-  const skipFields = await getEffectiveSkipFields(tableName);
+  const skipFields = transactional?.skipFields ?? await getEffectiveSkipFields(tableName);
 
   // Audit identity (Phase 0). The request-context actor is AUTHORITATIVE for the audit-identity
   // columns (changed_by_user_id / changed_by_display). Controllers inject a name/rank into the
@@ -248,6 +301,32 @@ async function logFieldChangesCore(
       resolvedUserId = userId;
     }
     resolvedDisplay = resolvedUserId;
+  }
+
+  if (txConn) {
+    // Serialize first, then insert atomically in bounded batches. Any error must
+    // escape immediately; no failure-record INSERT inside an aborted transaction.
+    const keys = newRow
+      ? Array.from(new Set([...Object.keys(oldRow || {}), ...Object.keys(newRow)]))
+      : [];
+    const rows = keys.filter(key => !skipFields.has(key)).flatMap(fieldName => {
+      const oldValue = oldRow === null ? null : serializeFieldValue(oldRow[fieldName]);
+      const rawNewValue = newRow![fieldName];
+      if (oldRow === null && (rawNewValue === null || rawNewValue === undefined)) return [];
+      const newValue = serializeFieldValue(rawNewValue);
+      if (oldRow !== null && oldValue === newValue) return [];
+      return [{
+        tableName, rowUuid, fieldName, oldValue, newValue, vesselId, changedAt,
+        changedByUserId: resolvedUserId, changedByDisplay: resolvedDisplay,
+        instanceId, isSynced: false,
+      }];
+    });
+    for (let i = 0; i < rows.length; i += 1000) {
+      await txConn.insert(syncFieldLog).values(rows.slice(i, i + 1000));
+    }
+    // This is not a commit claim: the enclosing transaction may still roll back.
+    if (rows.length) syncDiag(`FIELD-LOGGER: ${tableName} row=${rowUuid} — ${rows.length} fields staged in transaction; commit pending`);
+    return rows.length;
   }
 
   if (oldRow === null && newRow !== null) {

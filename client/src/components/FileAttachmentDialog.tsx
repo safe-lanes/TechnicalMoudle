@@ -9,15 +9,107 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
-import { Upload, Trash2, FileText, Image as ImageIcon, X, Eye } from 'lucide-react';
+import { Upload, Trash2, FileText, Image as ImageIcon, X, Eye, Download } from 'lucide-react';
+import type { CertSurveyAttachment } from '@shared/certSurveyAttachments';
+import { useSyncInstanceInfo } from '@/hooks/useSyncInstanceInfo';
+import { beginUploadScanFeedback } from '@/lib/uploadScanFeedback';
 
-export interface FileAttachment {
-  id: string;
-  name: string;
-  type: string;
-  size: number;
-  data: string;
-  uploadedAt: string;
+export type FileAttachment = CertSurveyAttachment;
+
+export interface PrivateAttachmentContext {
+  recordKey: string;
+  attachments: FileAttachment[];
+  canEdit: boolean;
+  upload(file: File, onResponse?: (response: Response) => void): Promise<FileAttachment>;
+  save(files: FileAttachment[]): Promise<FileAttachment[]>;
+  content(file: FileAttachment): Promise<Blob>;
+  committed(files: FileAttachment[]): void;
+}
+/** Per-record chains outlive dialog closes/rerenders. No requests start on construction. */
+export function createImmediateAttachmentQueue() {
+  const records = new Map<string, {
+    tail: Promise<void>; files: FileAttachment[]; seed: FileAttachment[]; pending: number;
+  }>();
+  const enqueue = <T,>(context: PrivateAttachmentContext,
+    operation: (state: { files: FileAttachment[] }) => Promise<T>): Promise<T> => {
+    let state = records.get(context.recordKey);
+    if (!state) {
+      state = { tail: Promise.resolve(), files: context.attachments, seed: context.attachments, pending: 0 };
+      records.set(context.recordKey, state);
+    } else if (!state.pending && context.attachments !== state.seed && context.attachments !== state.files) {
+      state.files = context.attachments;
+    }
+    state.seed = context.attachments;
+    state.pending++;
+    const current = state;
+    const result = state.tail.then(() => operation(current));
+    state.tail = result.then(() => {}, () => {}).finally(() => { current.pending--; });
+    return result;
+  };
+  return {
+    upload(context: PrivateAttachmentContext, files: File[], uploaded: (file: File) => void) {
+      return enqueue(context, async state => {
+        const errors: string[] = [];
+        if (!context.canEdit) return errors;
+        for (const file of files) {
+          if (!ALLOWED_TYPES.includes(file.type)) {
+            errors.push(`${file.name}: Invalid file type. Only PDF, JPG, and PNG are allowed.`);
+            continue;
+          }
+          if (file.size > MAX_FILE_SIZE) {
+            errors.push(`${file.name}: File too large. Maximum size is 5MB.`);
+            continue;
+          }
+          try {
+            const descriptor = await context.upload(file);
+            state.files = await context.save([...state.files, descriptor]);
+            context.committed(state.files);
+            uploaded(file);
+          } catch (error: any) {
+            errors.push(`${file.name}: ${error.message || 'File upload failed.'}`);
+          }
+        }
+        return errors;
+      });
+    },
+    remove(context: PrivateAttachmentContext, id: string) {
+      return enqueue(context, async state => {
+        if (!context.canEdit) return;
+        state.files = await context.save(state.files.filter(file => file.id !== id));
+        context.committed(state.files);
+      });
+    },
+  };
+}
+export type ImmediateAttachmentQueue = ReturnType<typeof createImmediateAttachmentQueue>;
+
+/** Transport is injected by the page; legacy rendering needs no extra runtime imports. */
+export function createPrivateAttachmentContext(options: {
+  url: string; attachments: FileAttachment[]; canEdit: boolean;
+  headers(): Record<string, string>;
+  save(files: FileAttachment[]): Promise<FileAttachment[]>;
+  committed(files: FileAttachment[]): void;
+}): PrivateAttachmentContext {
+  const request = async (suffix: string, init?: RequestInit) => {
+    const response = await fetch(`${options.url}${suffix}`, {
+      ...init, credentials: 'include', headers: options.headers(),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || 'File unavailable');
+    }
+    return response;
+  };
+  return {
+    ...options, recordKey: options.url,
+    async upload(file, onResponse) {
+      const body = new FormData(); body.append('file', file);
+      const response = await request('/file-upload', { method: 'POST', body });
+      onResponse?.(response);
+      return response.json();
+    },
+    async content(file) { return (await request(`/files/${encodeURIComponent(file.id)}`)).blob(); },
+  };
 }
 
 interface FileAttachmentDialogProps {
@@ -32,6 +124,8 @@ interface FileAttachmentDialogProps {
   /** Return a message to REFUSE removing this file (shown as an error, nothing removed); null/undefined allows it.
    *  28-Oct-2026 (QA DF-09): removal used to succeed locally and only fail later on Save. */
   canRemove?: (attachment: FileAttachment) => string | null | undefined;
+  privateFiles?: PrivateAttachmentContext;
+  privateQueue?: ImmediateAttachmentQueue;
 }
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
@@ -46,8 +140,11 @@ export function FileAttachmentDialog({
   itemName,
   readOnly = false,
   canRemove,
+  privateFiles,
+  privateQueue,
 }: FileAttachmentDialogProps) {
   const { toast } = useToast();
+  const { isShip } = useSyncInstanceInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewType, setPreviewType] = useState<string | null>(null);
@@ -65,6 +162,42 @@ export function FileAttachmentDialog({
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
     if (!files || files.length === 0) return;
+
+    if (privateFiles && privateQueue) {
+      const selected = Array.from(files);
+      event.target.value = '';
+      const feedbackByFile = new Map<File, ReturnType<typeof beginUploadScanFeedback>>();
+      const responseByFile = new Map<File, Response>();
+      const context: PrivateAttachmentContext = { ...privateFiles, async upload(file) {
+        const feedback = beginUploadScanFeedback(toast, isShip, file.name);
+        feedbackByFile.set(file, feedback);
+        try {
+          return await privateFiles.upload(file, response => {
+            responseByFile.set(file, response);
+          });
+        } catch (error) {
+          feedback.dismiss();
+          feedbackByFile.delete(file);
+          throw error;
+        }
+      } };
+      void privateQueue.upload(context, selected, file => {
+        const feedback = feedbackByFile.get(file);
+        const response = responseByFile.get(file);
+        // Report after the immediate save, so its generic "Updated" toast cannot
+        // replace the scan confirmation before the user can see it.
+        if (!response || !feedback?.complete(response)) {
+          toast({ title: 'File Uploaded', description: `${file.name} has been attached successfully.` });
+        }
+        feedback?.dismiss();
+        feedbackByFile.delete(file);
+        responseByFile.delete(file);
+      }).then(errors => {
+        feedbackByFile.forEach(feedback => feedback.dismiss());
+        if (errors.length) toast({ title: 'Upload Error', description: errors.join('\n'), variant: 'destructive' });
+      });
+      return;
+    }
 
     const errors: string[] = [];
 
@@ -122,6 +255,12 @@ export function FileAttachmentDialog({
       toast({ title: 'Cannot remove this file', description: refusal, variant: 'destructive' });
       return;
     }
+    if (privateFiles && privateQueue) {
+      void privateQueue.remove(privateFiles, id).then(() => {
+        if (privateFiles.canEdit) toast({ title: 'File Removed', description: `${attachment.name} has been removed.` });
+      }).catch((error: Error) => toast({ title: 'Error', description: error.message, variant: 'destructive' }));
+      return;
+    }
     commitAttachments(current.filter((a) => a.id !== id));
 
     toast({
@@ -131,8 +270,28 @@ export function FileAttachmentDialog({
   };
 
   const handlePreview = (attachment: FileAttachment) => {
+    if (attachment.storageVersion === 1 && privateFiles) {
+      // Open synchronously so asynchronous authenticated fetch is not blocked as a popup.
+      const tab = attachment.type === 'application/pdf' ? window.open('', '_blank') : null;
+      if (tab) tab.opener = null;
+      void privateFiles.content(attachment).then(blob => {
+        const url = URL.createObjectURL(blob);
+        if (attachment.type === 'application/pdf') {
+          if (tab) tab.location.href = url;
+          else window.open(url, '_blank', 'noopener,noreferrer');
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        } else {
+          setPreviewUrl(url);
+          setPreviewType(attachment.type);
+        }
+      }).catch((error: Error) => {
+        tab?.close();
+        toast({ title: 'Error', description: error.message, variant: 'destructive' });
+      });
+      return;
+    }
     if (attachment.type === 'application/pdf') {
-      const byteCharacters = atob(attachment.data.split(',')[1]);
+      const byteCharacters = atob((attachment.data ?? '').split(',')[1]);
       const byteNumbers = new Array(byteCharacters.length);
       for (let i = 0; i < byteCharacters.length; i++) {
         byteNumbers[i] = byteCharacters.charCodeAt(i);
@@ -143,17 +302,31 @@ export function FileAttachmentDialog({
       window.open(blobUrl, '_blank');
       setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     } else {
-      setPreviewUrl(attachment.data);
+      setPreviewUrl(attachment.data ?? null);
       setPreviewType(attachment.type);
     }
   };
 
   const closePreview = () => {
-    if (previewUrl && previewType === 'application/pdf') {
+    if (previewUrl?.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
     setPreviewUrl(null);
     setPreviewType(null);
+  };
+
+  const handleDownload = async (attachment: FileAttachment) => {
+    try {
+      const blob = attachment.storageVersion === 1 && privateFiles
+        ? await privateFiles.content(attachment)
+        : await (await fetch(attachment.data ?? '')).blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = attachment.name; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error: any) {
+      toast({ title: 'Error', description: error.message || 'File unavailable', variant: 'destructive' });
+    }
   };
 
   const formatFileSize = (bytes: number): string => {
@@ -215,7 +388,7 @@ export function FileAttachmentDialog({
                       data-testid={`attachment-item-${attachment.id}`}
                     >
                       <div className="flex-shrink-0">
-                        {attachment.type.startsWith('image/') ? (
+                        {attachment.type.startsWith('image/') && attachment.data ? (
                           <img
                             src={attachment.data}
                             alt={attachment.name}
@@ -250,6 +423,13 @@ export function FileAttachmentDialog({
                         >
                           <Eye className="h-4 w-4" />
                         </Button>
+                        {privateFiles && <Button
+                          type="button" variant="ghost" size="icon"
+                          className="h-8 w-8 text-gray-500 hover:text-blue-600"
+                          onClick={() => void handleDownload(attachment)}
+                          aria-label={`Download ${attachment.name}`}
+                          data-testid={`button-download-${attachment.id}`}
+                        ><Download className="h-4 w-4" /></Button>}
                         {!readOnly && <Button
                           type="button"
                           variant="ghost"

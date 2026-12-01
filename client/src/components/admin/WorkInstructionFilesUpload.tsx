@@ -17,6 +17,7 @@ type UploadResult = {
   uploaded: Array<{ fileName: string; jwfuuid: string; fileSize: number | null }>;
   skipped: Array<{ fileName: string; reason: string }>;
   refused: Array<{ fileName: string; reason: string }>;
+  fileScanResults?: Array<{ index: number; fileName: string; result: "clean" | "rejected" | "unavailable" | "skipped" | "not_scanned"; scanRef?: string; durationMs?: number }>;
 };
 
 export default function WorkInstructionFilesUpload({ vesselId }: { vesselId: string }) {
@@ -38,17 +39,29 @@ export default function WorkInstructionFilesUpload({ vesselId }: { vesselId: str
     const body = new FormData();
     files.forEach((f) => body.append("files", f, f.name));
     if (remarks.trim()) body.append("revisionRemarks", remarks.trim());
+    const pending = toast({ title: "Virus scanning selected files…", description: `${files.length} PDF(s)`, duration: Infinity });
     try {
       const res = await fetch(`/technical/api/vessels/${encodeURIComponent(vesselId)}/work-instruction-files/upload`, { method: "POST", body, credentials: "include" });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error || json?.message || `Upload failed (${res.status})`);
       setResult(json as UploadResult);
-      setFiles([]); if (inputRef.current) inputRef.current.value = "";
+      if (!(json as UploadResult).refused.length) {
+        setFiles([]); if (inputRef.current) inputRef.current.value = "";
+      }
       void queryClient.invalidateQueries({ queryKey: ["work-instruction-files", vesselId] });
-      toast({ title: `${(json as UploadResult).uploaded.length} PDF(s) uploaded`, description: "Name them in the \"Job attachments\" column of the Jobs sheet to attach them to Jobs." });
+      const clean = (json as UploadResult).fileScanResults?.filter(s => s.result === "clean").length || 0;
+      if (clean) toast({
+        title: "Scan successful",
+        description: `${clean} file(s) passed. Uploaded ${(json as UploadResult).uploaded.length}; refused ${(json as UploadResult).refused.length}.`,
+        className: "border-green-600 bg-green-600 text-white", duration: 5000,
+      });
+      else if ((json as UploadResult).refused.length)
+        toast({ title: "Files not uploaded", description: "Review the per-file results below.", variant: "destructive" });
+      else toast({ title: `${(json as UploadResult).uploaded.length} PDF(s) uploaded`, description: "Existing files were skipped without a new scan." });
     } catch (e: any) {
       setError(e?.message || "Upload failed. Please try again.");
-    } finally { setBusy(false); }
+      toast({ title: "Upload failed", description: e?.message || "Please try again.", variant: "destructive" });
+    } finally { pending.dismiss(); setBusy(false); }
   };
 
   return (
@@ -73,7 +86,7 @@ export default function WorkInstructionFilesUpload({ vesselId }: { vesselId: str
                 onChange={(e) => { setFiles(Array.from(e.target.files ?? [])); setResult(null); setError(null); }} className="md:max-w-md" />
               <Input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Revision remarks (optional, applied to all)" disabled={busy} data-testid="wif-remarks" className="md:max-w-xs" />
               <Button onClick={() => void send()} disabled={busy || files.length === 0} data-testid="wif-upload">
-                <Upload className="h-4 w-4 mr-1" /> {busy ? "Uploading…" : `Upload ${files.length || ""} PDF${files.length === 1 ? "" : "s"}`}
+                <Upload className="h-4 w-4 mr-1" /> {busy ? "Virus scanning / uploading…" : `Upload ${files.length || ""} PDF${files.length === 1 ? "" : "s"}`}
               </Button>
               {(files.length > 0 || result) && <Button variant="ghost" onClick={reset} disabled={busy}>Clear</Button>}
             </div>
@@ -81,9 +94,15 @@ export default function WorkInstructionFilesUpload({ vesselId }: { vesselId: str
               <p className="text-xs text-muted-foreground" data-testid="wif-selected">{files.length} file(s) selected: {files.slice(0, 8).map((f) => f.name).join(", ")}{files.length > 8 ? ", …" : ""}</p>
             )}
             {error && <p className="text-sm text-red-600" data-testid="wif-error">{error}</p>}
+            <p className="text-xs text-muted-foreground">Maximum 25 MiB per PDF and 100 MiB combined per batch.</p>
             {result && (
               <div className="text-sm space-y-1" data-testid="wif-result">
                 <p className="font-medium">Uploaded {result.uploaded.length} · Skipped {result.skipped.length} · Refused {result.refused.length}</p>
+                {result.fileScanResults?.map(s => <p key={s.index} data-testid={`wif-scan-${s.index}`}
+                  className={s.result === "clean" ? "text-green-700" : s.result === "rejected" || s.result === "unavailable" ? "text-red-700" : "text-muted-foreground"}>
+                  {s.fileName} — {s.result === "clean" ? "Scan successful" : s.result === "not_scanned" ? "Not scanned — see upload result" : s.result === "unavailable" ? "Scanner unavailable" : s.result === "rejected" ? "Rejected by scan" : "Not scanned on ship"}
+                </p>)}
+                {result.refused.length > 0 && <p className="text-muted-foreground">Files remain selected for retry. Already saved files will be skipped.</p>}
                 {result.uploaded.length > 0 && <p className="text-green-700">Uploaded: {result.uploaded.map((f) => f.fileName).join(", ")}</p>}
                 {result.skipped.map((s) => <p key={`s-${s.fileName}`} className="text-amber-700">Skipped {s.fileName} — {s.reason}</p>)}
                 {result.refused.map((r) => <p key={`r-${r.fileName}`} className="text-red-700">Refused {r.fileName} — {r.reason}</p>)}

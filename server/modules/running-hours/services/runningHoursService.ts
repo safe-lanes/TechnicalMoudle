@@ -14,6 +14,7 @@ import { ForbiddenError, NotFoundError, ValidationError } from '../../shared/err
 import { z } from 'zod';
 import { insertRunningHoursAuditSchema, cascadeRunningHoursSchema } from '@shared/schema';
 import type { InsertRunningHoursAudit, RunningHoursAudit, Component, CascadeRunningHoursRequest } from '@shared/schema';
+import { rhPayloadHash, type RhCascadeIdentity, type RhCascadeResult } from '../utils/rhCascadeOperation';
 
 // ── Zod schemas for RH configuration API validation ──
 
@@ -137,7 +138,10 @@ export async function createAudit(body: unknown): Promise<RunningHoursAudit> {
 // ══════════════════════════════════════════════════════════
 
 export async function cascadeUpdate(body: unknown, authenticatedRole?: string) {
-  const parseResult = cascadeRunningHoursSchema.safeParse(body);
+  const parseResult = z.intersection(
+    cascadeRunningHoursSchema,
+    z.object({ requestId: z.string().uuid().optional() }),
+  ).safeParse(body);
   if (!parseResult.success) {
     throw new ValidationError("Invalid cascade data", { details: parseResult.error.errors });
   }
@@ -174,8 +178,19 @@ export async function cascadeUpdate(body: unknown, authenticatedRole?: string) {
   // Meter replacement deliberately retains its complete existing validation and
   // calculation path regardless of the vessel RH validation policy.
   const validationBypassAuthorized = !vesselValidationEnabled && !validatedData.meterReplaced;
-  validateCascadePolicyRules(validatedData, vesselValidationEnabled, validationBypassAuthorized);
+  const requestIdentity: RhCascadeIdentity | undefined = validatedData.requestId ? {
+    requestId: validatedData.requestId,
+    vesselId: parentComponent.vesselId ?? null,
+    parentComponentId: parentComponent.cuuid,
+    payloadHash: rhPayloadHash({ ...validatedData, parentComponentId: parentComponent.cuuid }),
+  } : undefined;
+  if (requestIdentity) {
+    const replay = await repo.findRhCascadeRequest(requestIdentity);
+    if (replay) return replay;
+  }
 
+  const validateFreshParent = (parentComponent: Component): Pick<RhCascadeResult, 'noChange' | 'validation'> => {
+  validateCascadePolicyRules(validatedData, vesselValidationEnabled, validationBypassAuthorized);
   const currentRH = parseFloat(parentComponent.currentCumulativeRH || '0');
   const effectiveUserRole = authenticatedRole || 'Ship';
   let targetRH: number;
@@ -200,10 +215,6 @@ export async function cascadeUpdate(body: unknown, authenticatedRole?: string) {
   });
   if (monotonicity.reason === 'EQUAL_CURRENT_RH') {
     return {
-      updatedComponents: 0,
-      auditsCreated: 0,
-      workOrdersGenerated: 0,
-      workOrders: [],
       noChange: true,
       validation: {
         maxAllowedIncrease: 0,
@@ -246,12 +257,7 @@ export async function cascadeUpdate(body: unknown, authenticatedRole?: string) {
       });
     }
 
-    const result = await repo.cascadeRunningHoursUpdate({
-      ...validatedData,
-      rhValidationBypassed: false,
-    });
     return {
-      ...result,
       validation: {
         maxAllowedIncrease: validation.maxAllowedIncrease,
         actualIncrease: validation.requestedIncrease
@@ -266,17 +272,30 @@ export async function cascadeUpdate(body: unknown, authenticatedRole?: string) {
     );
   }
 
-  const result = await repo.cascadeRunningHoursUpdate({
-    ...validatedData,
-    rhValidationBypassed: validationBypassAuthorized,
-  });
   return {
-    ...result,
     validation: {
       maxAllowedIncrease: null,
       actualIncrease: null
     }
   };
+  };
+
+  // Identified operations validate only after a second replay check under the
+  // transaction lock. A simultaneous retry must not fail on the first write's RH.
+  if (requestIdentity) {
+    return repo.cascadeRunningHoursUpdate({
+      ...validatedData, requestIdentity, validateFreshParent,
+      rhValidationBypassed: validationBypassAuthorized,
+    });
+  }
+  const metadata = validateFreshParent(parentComponent);
+  if (metadata.noChange) {
+    return { updatedComponents: 0, auditsCreated: 0, workOrdersGenerated: 0, workOrders: [], ...metadata };
+  }
+  const result = await repo.cascadeRunningHoursUpdate({
+    ...validatedData, rhValidationBypassed: validationBypassAuthorized,
+  });
+  return { ...result, ...metadata };
 }
 
 // ══════════════════════════════════════════════════════════

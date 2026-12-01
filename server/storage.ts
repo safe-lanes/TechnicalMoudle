@@ -1,5 +1,8 @@
 
 import crypto from "crypto";
+import type { getDb } from "./db";
+export type FormsMasterDatabase = Awaited<ReturnType<typeof getDb>>;
+export type FormsMasterTransaction = Parameters<Parameters<FormsMasterDatabase["transaction"]>[0]>[0];
 import { generateFleetEquipmentCode, generateFleetJobCode, generateFleetPartCode } from "./utils/codeGeneration";
 import type { ApprovalFieldOverride } from '../shared/officeReviewer';
 import {
@@ -260,6 +263,8 @@ export function calculateRecordChecksum(record: any): string {
 // you might need
 
 export interface IStorage {
+  getFormsMasterDatabase(): Promise<FormsMasterDatabase>;
+  withFormsMasterTransaction<T>(callback: (tx: FormsMasterTransaction) => Promise<T>): Promise<T>;
   getUser(id: number): Promise<User | undefined>;
   getUserByUsername(username: string): Promise<User | undefined>;
   createUser(user: InsertUser): Promise<User>;
@@ -269,7 +274,7 @@ export interface IStorage {
   getComponents(vesselId: string, vesselIds?: string[]): Promise<Component[]>;
   getComponent(id: string): Promise<Component | undefined>;
   getComponentByCode(componentCode: string, vesselId: string): Promise<Component | undefined>;
-  createComponent(component: InsertComponent): Promise<Component>;
+  createComponent(component: Omit<InsertComponent, "cuuid"> & { cuuid?: string }): Promise<Component>;
   updateComponent(id: string, data: Partial<Component>): Promise<Component>;
   deleteComponent(id: string, userId?: string): Promise<void>;
   inactivateComponent(id: string, vesselId: string, userId?: string, apply?: boolean): Promise<{
@@ -304,6 +309,8 @@ export interface IStorage {
     meterReplaced?: boolean;
     oldMeterFinal?: string;
     newMeterStart?: string;
+    requestIdentity?: import('./modules/running-hours/utils/rhCascadeOperation').RhCascadeIdentity;
+    validateFreshParent?: import('./modules/running-hours/utils/rhCascadeOperation').RhCascadeExecution['validateFreshParent'];
   }): Promise<{ 
     updatedComponents: number; 
     auditsCreated: number; 
@@ -443,8 +450,8 @@ export interface IStorage {
   getFleetSpares(): Promise<Spare[]>;
   getFleetSpare(id: number): Promise<Spare | undefined>;
   createFleetSpare(spare: InsertSpare): Promise<Spare>;
-  updateFleetSpare(id: number, data: Partial<Spare>): Promise<Spare>;
-  deleteFleetSpare(id: number): Promise<void>;
+  updateFleetSpare(id: string, data: Partial<Spare>): Promise<Spare>;
+  deleteFleetSpare(id: string): Promise<void>;
   
   // Spares History methods
   getSpareHistory(vesselId: string, vesselIds?: string[]): Promise<SpareHistory[]>;
@@ -481,8 +488,7 @@ export interface IStorage {
   
   // Bulk Import methods
   bulkCreateComponents(components: InsertComponent[]): Promise<Component[]>;
-  bulkUpdateComponents(components: Array<{ id: string; data: Partial<Component> }>): Promise<Component[]>;
-  bulkUpsertComponents(components: InsertComponent[]): Promise<{ created: number; updated: number }>;
+  bulkUpdateComponents(components: Array<{ id: string; cuuid: string; data: Partial<Component> }>): Promise<Component[]>;
   bulkCreateSpares(spares: InsertSpare[]): Promise<Spare[]>;
   bulkUpsertSpares(spares: InsertSpare[]): Promise<{ created: number; updated: number }>;
   archiveComponentsByIds(ids: string[]): Promise<number>;
@@ -654,7 +660,6 @@ export interface IStorage {
   // Work Order Execution methods
   getWorkOrderExecutions(componentId: string): Promise<WorkOrderExecution[]>;
   getWorkOrderExecutionById(id: string): Promise<WorkOrderExecution | null>;
-  createWorkOrderExecution(data: InsertWorkOrderExecution): Promise<WorkOrderExecution>;
   updateWorkOrderExecution(id: string, data: Partial<InsertWorkOrderExecution>): Promise<WorkOrderExecution>;
   
   // Defects methods
@@ -790,14 +795,6 @@ export interface IStorage {
   
   // Fleet Vessel Mapping methods (Rule #16)
   getFleetVesselMappings(): Promise<any[]>;
-  createFleetVesselMappings(data: {
-    fleetEntityType: 'component' | 'job' | 'spare';
-    fleetEntityIds: string[];
-    vesselId: string;
-    vesselEntityId?: string;
-    vesselEntityCode?: string;
-    mappedBy: string;
-  }): Promise<any[]>;
   deleteFleetVesselMapping(id: string): Promise<void>;
   getVessel(id: string, options?: { includeDeleted?: boolean }): Promise<Vessel | undefined>;
   getVessels(options?: { includeDeleted?: boolean }): Promise<Array<{id: string, vuuid: string, name: string, code: string, vCode: string | null, imoNumber: string | null, vesselType: string | null}>>;
@@ -812,7 +809,7 @@ export interface IStorage {
   }>;
   
   // Audit Log
-  createAuditLog(data: any): Promise<any>;
+  createAuditLog(data: any, tx?: FormsMasterTransaction): Promise<any>;
   getAuditLogs(filters?: any): Promise<any[]>;
   countAuditLogs(filters?: any): Promise<number>;
   getAuditLogsByEntity(entityType: string, entityId: string): Promise<any[]>;
@@ -1025,7 +1022,7 @@ export interface IStorage {
   getSpareLocationStock(spareId: number): Promise<SpareLocationStock[]>;
   getSpareLocationStockByLocation(locationId: number): Promise<SpareLocationStock[]>;
   getSpareLocationStockItem(spareId: number, locationId: number): Promise<SpareLocationStock | undefined>;
-  upsertSpareLocationStock(data: InsertSpareLocationStock): Promise<SpareLocationStock>;
+  upsertSpareLocationStock(data: Omit<InsertSpareLocationStock, 'spareUuid'> & { spareUuid?: string }): Promise<SpareLocationStock>;
   updateSpareLocationStockQty(spareId: number, locationId: number, qtyChange: number): Promise<SpareLocationStock>;
   getSpareRobTotal(spareId: number): Promise<number>;
   getSpareLocationsWithQty(spareId: number, activeLocationNames?: string[]): Promise<Array<{ locationId: number; locationName: string; qty: number }>>;

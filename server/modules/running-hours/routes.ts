@@ -44,7 +44,7 @@ router.put('/running-hours/child/:componentId', requirePMSAdmin, asyncHandler(rh
 router.post('/running-hours', requirePMSAdmin, asyncHandler(rhCtrl.createAudit));
 
 // POST /running-hours/cascade — cascade update to parent and children
-router.post('/running-hours/cascade', requirePMSAdmin, asyncHandler(rhCtrl.cascadeUpdate));
+router.post('/running-hours/cascade', requireAuth, requirePMSAdmin, asyncHandler(rhCtrl.cascadeUpdate));
 
 // POST /running-hours/reset-child/:componentId — reset child RH to 0
 router.post('/running-hours/reset-child/:componentId', requirePMSAdmin, asyncHandler(rhCtrl.resetChildRH));

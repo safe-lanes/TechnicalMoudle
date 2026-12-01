@@ -4,6 +4,7 @@ import { asyncHandler } from '../shared/middleware';
 import { requirePMSAdmin } from '../../middleware/auth';
 import * as docsCtrl from './controllers/documentsController';
 import * as adminCtrl from './controllers/adminController';
+import { userUploadScan } from '../../services/uploadScanGate';
 
 const router = Router();
 
@@ -16,7 +17,7 @@ const upload = multer({
 // Document Management Routes
 // ══════════════════════════════════════════════════════════
 
-router.post('/upload-document', upload.single('file'), asyncHandler(docsCtrl.uploadDocument));
+router.post('/upload-document', upload.single('file'), userUploadScan('general-documents'), asyncHandler(docsCtrl.uploadDocument));
 router.get('/documents/:fileKey(*)', asyncHandler(docsCtrl.getDocument));
 router.delete('/documents/:fileKey(*)', asyncHandler(docsCtrl.deleteDocument));
 

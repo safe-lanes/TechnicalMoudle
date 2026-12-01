@@ -54,6 +54,18 @@ export interface TableSyncConfig {
 // ════════════════════════════════════════════════════════════════════════════════
 
 export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
+  rh_cascade_requests: {
+    tableName: 'rh_cascade_requests',
+    category: 'NO_SYNC',
+    direction: 'none',
+    identityColumn: null,
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: false,
+    businessRules: null,
+    notes: 'Tenant-database-local Running Hours retry receipts. Never sync or provision.',
+  },
 
   // ══════════════════════════════════════════════════════════════════════════════
   // ONE_WAY_SHORE_TO_SHIP — Office is master, ship receives read-only copies
@@ -439,6 +451,25 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
 
   // ── Forms ──
 
+  pms_form_groups: {
+    tableName: 'pms_form_groups', identityColumn: 'fguuid',
+    category: 'ONE_WAY_SHORE_TO_SHIP', direction: 'shore_to_ship',
+    isGlobal: true, isConfigurable: false, vesselScopeColumn: null, vesselScopeJoinPath: null, businessRules: null,
+    notes: 'Forms Master – Office-managed; ships read-only; defaults seeded both sides with UUID v5 identities.',
+  },
+  pms_form_categories: {
+    tableName: 'pms_form_categories', identityColumn: 'fcuuid',
+    category: 'ONE_WAY_SHORE_TO_SHIP', direction: 'shore_to_ship',
+    isGlobal: true, isConfigurable: false, vesselScopeColumn: null, vesselScopeJoinPath: null, businessRules: null,
+    notes: 'Forms Master – Office-managed; ships read-only; defaults seeded both sides with UUID v5 identities.',
+  },
+  pms_forms_master: {
+    tableName: 'pms_forms_master', identityColumn: 'fmuuid',
+    category: 'ONE_WAY_SHORE_TO_SHIP', direction: 'shore_to_ship',
+    isGlobal: true, isConfigurable: false, vesselScopeColumn: null, vesselScopeJoinPath: null, businessRules: null,
+    notes: 'Forms Master – Office-managed; ships read-only; defaults seeded both sides with UUID v5 identities.',
+  },
+
   form_definitions: {
     tableName: 'form_definitions',
     category: 'ONE_WAY_SHORE_TO_SHIP',
@@ -608,13 +639,26 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
     tableName: 'component_class_regulatory',
     category: 'ONE_WAY_SHORE_TO_SHIP',
     direction: 'shore_to_ship',
-    identityColumn: null,
+    identityColumn: 'ccruuid',
     vesselScopeColumn: 'vessel_code',
     vesselScopeJoinPath: null,
     isGlobal: false,
     isConfigurable: false,
     businessRules: null,
-    notes: 'Class/regulatory data for components. Uses vessel_code. Integer PK, no UUID.',
+    notes: 'Office-owned regulatory entries. UUID identity; schema-first rollout and historical reconciliation required. Never match by mutable society/type or local integer id.',
+  },
+
+  component_class_regulatory_attachments: {
+    tableName: 'component_class_regulatory_attachments',
+    category: 'ONE_WAY_SHORE_TO_SHIP',
+    direction: 'shore_to_ship',
+    identityColumn: 'ccrauuid',
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: false,
+    businessRules: null,
+    notes: 'Office-owned per-entry files. Parent ccruuid precedes metadata; bytes follow via private file queue. No field logs.',
   },
 
   // ── Approval workflow: office-managed config + approver registry (global) ──
@@ -1225,6 +1269,12 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
 
   // ══════════════════════════════════════════════════════════════════════════════
   // NO_SYNC — Never synced, instance-local only
+  stores_operation_targets: {
+    tableName: 'stores_operation_targets', category: 'NO_SYNC', direction: 'none',
+    identityColumn: 'token', vesselScopeColumn: null, vesselScopeJoinPath: null,
+    isGlobal: true, isConfigurable: false, businessRules: null,
+    notes: 'Retired selection table: exclusion tombstone for older installations only. Never create, read, replicate or automatically drop it.',
+  },
   // ══════════════════════════════════════════════════════════════════════════════
 
   // ── Platform-provisioned (managed by SAILERP, not PMS sync engine) ──
@@ -1806,7 +1856,14 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
 
 /** Get all tables in a specific sync category */
 export function getTablesByCategory(category: SyncCategory): TableSyncConfig[] {
-  return Object.values(SYNC_CONFIG).filter(t => t.category === category);
+  const tables = Object.values(SYNC_CONFIG).filter(t => t.category === category);
+  // Explicit catalogue dependency order shared by full provisioning and incremental
+  // one-way pull. All pre-existing tables retain their relative order.
+  const catalogue = ['pms_form_groups', 'pms_form_categories', 'pms_forms_master'];
+  return [
+    ...tables.filter(t => !catalogue.includes(t.tableName)),
+    ...catalogue.flatMap(name => tables.filter(t => t.tableName === name)),
+  ];
 }
 
 /** Get sync config for a specific table */
@@ -1814,10 +1871,16 @@ export function getTableSyncConfig(tableName: string): TableSyncConfig | undefin
   return SYNC_CONFIG[tableName];
 }
 
+/** Catalogue tombstones reserve deterministic identities and historical allocations. */
+export function isFormsMasterTable(tableName: string): boolean {
+  return ['pms_form_groups', 'pms_form_categories', 'pms_forms_master'].includes(tableName);
+}
+
 /** Check if a table requires field-level change logging */
 export function requiresFieldLogging(tableName: string): boolean {
   const config = SYNC_CONFIG[tableName];
-  return config?.category === 'BOTH_EDITABLE';
+  return config?.category === 'BOTH_EDITABLE' ||
+    ['pms_form_groups', 'pms_form_categories', 'pms_forms_master'].includes(tableName);
 }
 
 /** Get the identity column for a table (used for sync_field_log.row_uuid) */

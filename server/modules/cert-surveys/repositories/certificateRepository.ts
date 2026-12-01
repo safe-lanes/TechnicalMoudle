@@ -5,6 +5,7 @@ import {
   vesselCertificateData,
 } from '@shared/schema';
 import { eq, and, asc, inArray, or, isNull, sql } from 'drizzle-orm';
+import { queryCertificatePage, type CertificatePagingFilters } from './certificatePagingRepository';
 
 // ── Helpers ──
 
@@ -16,8 +17,19 @@ function getDb() {
 
 // ── Operational Certificate Queries ──
 
-export async function getApplicableCertificates() {
-  const db = await getDb();
+type CertificateReadDb = Pick<NonNullable<ReturnType<typeof getDb>>, 'select' | 'execute'>;
+
+/** Count and every sorted page share one read-only snapshot. */
+export async function getCertificateListPage(filters: CertificatePagingFilters) {
+  const db = getDb();
+  if (!db) throw Object.assign(new Error('Database not available'), { statusCode: 500 });
+  return db.transaction(async tx => {
+    await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
+    return queryCertificatePage(tx, filters);
+  });
+}
+
+export async function getApplicableCertificates(db: CertificateReadDb | null = getDb()) {
   if (!db) return null;
   return db.select().from(vesselCertificateApplicability)
     .where(
@@ -28,8 +40,7 @@ export async function getApplicableCertificates() {
     );
 }
 
-export async function getMasterCertificatesByIds(masterIds: string[]) {
-  const db = await getDb();
+export async function getMasterCertificatesByIds(masterIds: string[], db: CertificateReadDb | null = getDb()) {
   if (!db) return null;
   return db.select().from(shipCertificatesMaster)
     .where(
@@ -42,8 +53,7 @@ export async function getMasterCertificatesByIds(masterIds: string[]) {
     .orderBy(asc(shipCertificatesMaster.companySequence));
 }
 
-export async function getAllVesselCertificateData() {
-  const db = await getDb();
+export async function getAllVesselCertificateData(db: CertificateReadDb | null = getDb()) {
   if (!db) return null;
   return db.select().from(vesselCertificateData)
     .where(

@@ -35,6 +35,7 @@ import { useQuery } from "@tanstack/react-query";
 import CategoryFilters, { CategoryFilterValues } from "@/components/reports/CategoryFilters";
 import ReportAgGridTable from "@/components/reports/ReportAgGridTable";
 import { ReportColumn } from "@/components/reports/ReportPreviewModal";
+import { LSA_FFA_REPORT_CONFIG, type EquipmentReportConfig } from "./equipmentReportConfigs";
 
 interface LsaFfaReportsProps {
   onBack: () => void;
@@ -59,7 +60,11 @@ interface LsaFfaReport {
   outputs: string[];
 }
 
-const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, embedded, selectedReportId, actionTrigger }) => {
+export type EquipmentReportPageProps = LsaFfaReportsProps & { reportConfig?: EquipmentReportConfig };
+
+const LsaFfaReports: React.FC<EquipmentReportPageProps> = ({
+  onBack, globalFilters, embedded, selectedReportId, actionTrigger, reportConfig = LSA_FFA_REPORT_CONFIG,
+}) => {
   const [categoryFilters, setCategoryFilters] = useState<CategoryFilterValues>({
     searchQuery: "",
     vessel: (globalFilters?.vessels?.length === 1 ? globalFilters.vessels[0] : "all"),
@@ -139,20 +144,20 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
   const isMultiVessel = effectiveVesselId === 'all';
 
   const { data: masterListData, isLoading, isFetching: masterFetching } = useQuery<any>({
-    queryKey: ['/technical/api/reports/lsa-ffa-master-list', effectiveVesselId, equipmentTypeFilter, globalVessels.join(',')],
+    queryKey: [reportConfig.masterEndpoint, effectiveVesselId, equipmentTypeFilter, globalVessels.join(',')],
     queryFn: async () => {
       const params = new URLSearchParams();
       params.set('vesselId', effectiveVesselId || 'all');
       if (equipmentTypeFilter !== 'all') params.set('equipmentType', equipmentTypeFilter);
       if (isMultiVessel && globalVessels.length > 0) params.set('vesselIds', globalVessels.join(','));
-      const res = await fetch(`/technical/api/reports/lsa-ffa-master-list?${params}`, { credentials: 'include' });
+      const res = await fetch(`${reportConfig.masterEndpoint}?${params}`, { credentials: 'include' });
       if (!res.ok) throw new Error('Failed to fetch');
       return res.json();
     },
   });
 
   const { data: scheduleData, isLoading: isScheduleLoading, isFetching: scheduleFetching } = useQuery<any>({
-    queryKey: ['/technical/api/reports/lsa-ffa-maintenance-schedule', effectiveVesselId, equipmentTypeFilter, statusFilter, (globalFilters?.dateRange?.from ?? categoryFilters.dateRange?.from)?.getTime(), (globalFilters?.dateRange?.to ?? categoryFilters.dateRange?.to)?.getTime(), globalVessels.join(',')],
+    queryKey: [reportConfig.scheduleEndpoint, effectiveVesselId, equipmentTypeFilter, statusFilter, (globalFilters?.dateRange?.from ?? categoryFilters.dateRange?.from)?.getTime(), (globalFilters?.dateRange?.to ?? categoryFilters.dateRange?.to)?.getTime(), globalVessels.join(',')],
     queryFn: async () => {
       const effectiveDateRange = globalFilters?.dateRange ?? categoryFilters.dateRange;
       const params = new URLSearchParams();
@@ -162,7 +167,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
       if (effectiveDateRange?.from) params.set('startDate', effectiveDateRange.from.toISOString());
       if (effectiveDateRange?.to) params.set('endDate', effectiveDateRange.to.toISOString());
       if (isMultiVessel && globalVessels.length > 0) params.set('vesselIds', globalVessels.join(','));
-      const res = await fetch(`/technical/api/reports/lsa-ffa-maintenance-schedule?${params}`, { credentials: 'include' });
+       const res = await fetch(`${reportConfig.scheduleEndpoint}?${params}`, { credentials: 'include' });
       if (!res.ok) throw new Error('Failed to fetch');
       return res.json();
     },
@@ -172,21 +177,24 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
 
   const filteredMasterList = useMemo(() => {
     const activeComponent = globalFilters?.component || "";
-    if (!masterListData?.equipment) return masterListData;
-    let result = masterListData.equipment;
+    const dataKey = masterListData?.equipment
+      ? "equipment"
+      : (reportConfig.filterMasterListByComponent && masterListData?.components ? "components" : null);
+    if (!dataKey) return masterListData;
+    let result = masterListData[dataKey];
     if (globalVessels.length > 0 && globalVessels.length < vessels.length) {
       result = result.filter((e: any) => !e.vesselId || globalVessels.includes(e.vesselId));
     }
     if (activeComponent) {
       const q = activeComponent.toLowerCase();
       result = result.filter((e: any) => {
-        const name = (e.equipmentName || e.name || "").toLowerCase();
+        const name = (e.equipmentName || e.name || e.componentName || "").toLowerCase();
         const code = (e.equipmentCode || e.code || "").toLowerCase();
         return name.includes(q) || code.includes(q);
       });
     }
-    return { ...masterListData, equipment: result };
-  }, [masterListData, globalVessels, globalFilters?.component, vessels.length]);
+    return { ...masterListData, [dataKey]: result };
+  }, [masterListData, globalVessels, globalFilters?.component, vessels.length, reportConfig.filterMasterListByComponent]);
 
   const filteredScheduleData = useMemo(() => {
     const activeComponent = globalFilters?.component || "";
@@ -241,9 +249,9 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
 
   const reports: LsaFfaReport[] = [
     {
-      id: "lsa-ffa-master-list",
-      name: "LSA/FFA Equipment Master List",
-      description: "Complete inventory of Life-Saving Appliances and Fire-Fighting Appliances with specifications",
+      id: reportConfig.masterReportId,
+      name: reportConfig.masterReportName,
+      description: reportConfig.masterDescription,
       frequency: "Monthly",
       icon: LifeBuoy,
       priority: "high",
@@ -251,9 +259,9 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
       outputs: ["PDF", "Excel"]
     },
     {
-      id: "lsa-ffa-maintenance-schedule",
-      name: "LSA/FFA Maintenance Schedule & Status",
-      description: "Maintenance tracking for LSA and FFA equipment with due dates, overdue status, last done date, and work order history",
+      id: reportConfig.scheduleReportId,
+      name: reportConfig.scheduleReportName,
+      description: reportConfig.scheduleDescription,
       frequency: "Weekly",
       icon: ListChecks,
       priority: "high",
@@ -280,9 +288,9 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
   const generateReport = async (reportId: string, mode: 'preview' | 'download' = 'download'): Promise<ReportPreviewData | void> => {
     const vesselName = effectiveVesselId === 'all' ? 'All Vessels' : (vessels.find(v => v.id === effectiveVesselId)?.name || effectiveVesselId || 'Unknown Vessel');
 
-    if (reportId === 'lsa-ffa-master-list') {
+    if (reportId === reportConfig.masterReportId) {
       if (!filteredMasterList) {
-        toast({ title: "No Data", description: "No LSA/FFA data available to export.", variant: "destructive" });
+        toast({ title: "No Data", description: reportConfig.noMasterDataMessage, variant: "destructive" });
         return;
       }
 
@@ -321,19 +329,17 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
       }));
 
       const summary = filteredMasterList.summary || {};
-      const summaryItems = [
-        { label: 'Total LSA', value: summary.lsaCount ?? 0 },
-        { label: 'Total FFA', value: summary.ffaCount ?? 0 },
-        { label: 'Total Combined', value: summary.total ?? 0 },
-        { label: 'Active', value: summary.activeCount ?? 0 }
-      ];
+      const summaryItems = reportConfig.masterSummaryFields.map(field => ({
+        label: field.label,
+        value: summary[field.key] ?? 0,
+      }));
 
-      const finalData = tableData.length > 0 ? tableData : [{ sno: '-', componentCode: '-', componentName: 'No LSA/FFA components found', equipmentType: '-', location: '-', maker: '-', model: '-', serialNo: '-', installationDate: '-', critical: '-', classItem: '-', isActive: '-' }];
+      const finalData = tableData.length > 0 ? tableData : [{ sno: '-', componentCode: '-', componentName: reportConfig.noMasterListRowText, equipmentType: '-', location: '-', maker: '-', model: '-', serialNo: '-', installationDate: '-', critical: '-', classItem: '-', isActive: '-' }];
 
       if (mode === 'preview') {
         return {
-          title: 'LSA/FFA Equipment Master List',
-          subtitle: `Complete inventory - ${components.length} components (LSA: ${summary.lsaCount ?? 0}, FFA: ${summary.ffaCount ?? 0})`,
+          title: reportConfig.masterReportName,
+          subtitle: reportConfig.masterSubtitle(summary, components.length),
           vessel: vesselName,
           dateRange: formatReportDateRange(categoryFilters.dateRange?.from, categoryFilters.dateRange?.to),
           columns,
@@ -344,8 +350,8 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
 
       pdfReportGenerator.generateReport(
         {
-          title: 'LSA/FFA Equipment Master List',
-          subtitle: `Complete inventory - ${components.length} components (LSA: ${summary.lsaCount ?? 0}, FFA: ${summary.ffaCount ?? 0})`,
+          title: reportConfig.masterReportName,
+          subtitle: reportConfig.masterSubtitle(summary, components.length),
           vessel: vesselName,
           orientation: 'landscape',
           dateRange: formatReportDateRange(categoryFilters.dateRange?.from, categoryFilters.dateRange?.to)
@@ -353,7 +359,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
         columns,
         finalData
       );
-    } else if (reportId === 'lsa-ffa-maintenance-schedule') {
+    } else if (reportId === reportConfig.scheduleReportId) {
       if (!filteredScheduleData) {
         toast({ title: "No Data", description: "No maintenance schedule data available.", variant: "destructive" });
         return;
@@ -413,7 +419,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
 
       if (mode === 'preview') {
         return {
-          title: 'LSA/FFA Maintenance Schedule & Status',
+          title: reportConfig.scheduleReportName,
           subtitle: `${items.length} schedule items (Overdue: ${summary.overdue ?? 0}, Due Soon: ${summary.dueSoon ?? 0}, On Schedule: ${summary.onSchedule ?? 0})`,
           vessel: vesselName,
           dateRange: formatReportDateRange(categoryFilters.dateRange?.from, categoryFilters.dateRange?.to),
@@ -425,7 +431,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
 
       pdfReportGenerator.generateReport(
         {
-          title: 'LSA/FFA Maintenance Schedule & Status',
+          title: reportConfig.scheduleReportName,
           subtitle: `${items.length} schedule items (Overdue: ${summary.overdue ?? 0}, Due Soon: ${summary.dueSoon ?? 0}, On Schedule: ${summary.onSchedule ?? 0})`,
           vessel: vesselName,
           orientation: 'landscape',
@@ -463,10 +469,10 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
     if (categoryFilters.dateRange?.to) params.set('endDate', categoryFilters.dateRange.to.toISOString());
 
     let endpoint = '';
-    if (reportId === 'lsa-ffa-master-list') {
-      endpoint = '/technical/api/reports/lsa-ffa-master-list';
-    } else if (reportId === 'lsa-ffa-maintenance-schedule') {
-      endpoint = '/technical/api/reports/lsa-ffa-maintenance-schedule';
+    if (reportId === reportConfig.masterReportId) {
+      endpoint = reportConfig.masterEndpoint;
+    } else if (reportId === reportConfig.scheduleReportId) {
+      endpoint = reportConfig.scheduleEndpoint;
       if (statusFilter !== 'all') params.set('status', statusFilter);
     }
 
@@ -525,21 +531,21 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
               variant="ghost"
               onClick={onBack}
               className="flex items-center gap-2"
-              data-testid="button-back-lsa-ffa"
+              data-testid={`button-back-${reportConfig.slug}`}
             >
               <ArrowLeft className="h-4 w-4" />
               Back to Reports
             </Button>
             <div>
-              <h1 className="text-2xl font-bold text-gray-900 dark:text-foreground" data-testid="text-lsa-ffa-title">LSA/FFA Equipment</h1>
-              <p className="text-sm text-gray-500 dark:text-muted-foreground">2 reports for life-saving and fire-fighting equipment</p>
+              <h1 className="text-2xl font-bold text-gray-900 dark:text-foreground" data-testid={`text-${reportConfig.slug}-title`}>{reportConfig.categoryTitle}</h1>
+              <p className="text-sm text-gray-500 dark:text-muted-foreground">{reportConfig.categoryDescription}</p>
             </div>
           </div>
 
           <CategoryFilters
             filters={categoryFilters}
             onFiltersChange={setCategoryFilters}
-            searchPlaceholder="Search LSA/FFA reports..."
+            searchPlaceholder={reportConfig.searchPlaceholder}
           />
 
           {(categoryFilters.dateRange?.from || categoryFilters.dateRange?.to) && (
@@ -560,6 +566,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
         <>
           <div className="mb-6">
             <div className="flex items-center gap-3 mt-3 flex-wrap">
+              {reportConfig.equipmentTypes && (
               <div className="flex items-center gap-2">
                 <span className="text-sm text-gray-500 dark:text-muted-foreground">Equipment Type:</span>
                 <Select value={equipmentTypeFilter} onValueChange={setEquipmentTypeFilter}>
@@ -568,11 +575,11 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All</SelectItem>
-                    <SelectItem value="LSA">LSA</SelectItem>
-                    <SelectItem value="FFA">FFA</SelectItem>
+                    {reportConfig.equipmentTypes.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
+              )}
               <div className="flex items-center gap-2">
                 <span className="text-sm text-gray-500 dark:text-muted-foreground">Status:</span>
                 <Select value={statusFilter} onValueChange={setStatusFilter}>
@@ -650,6 +657,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
             <div className="rounded-lg border border-gray-200 dark:border-border overflow-hidden bg-white dark:bg-card">
               <LsaFfaReportListGrid
                 reports={filteredReports}
+                reportSlug={reportConfig.slug}
                 generatingReports={generatingReports}
                 anyLoading={anyLoading}
                 getPriorityColor={getPriorityColor}
@@ -691,6 +699,7 @@ const LsaFfaReports: React.FC<LsaFfaReportsProps> = ({ onBack, globalFilters, em
 
 interface LsaFfaReportListGridProps {
   reports: LsaFfaReport[];
+  reportSlug: string;
   generatingReports: Set<string>;
   anyLoading: boolean;
   getPriorityColor: (p: string) => string;
@@ -699,7 +708,7 @@ interface LsaFfaReportListGridProps {
 }
 
 const LsaFfaReportListGrid: React.FC<LsaFfaReportListGridProps> = ({
-  reports, generatingReports, anyLoading, getPriorityColor, onPreview, onGenerate,
+  reports, reportSlug, generatingReports, anyLoading, getPriorityColor, onPreview, onGenerate,
 }) => {
   const columns: ReportColumn[] = useMemo(() => [
     {
@@ -707,7 +716,7 @@ const LsaFfaReportListGrid: React.FC<LsaFfaReportListGridProps> = ({
       autoHeight: true, wrapText: true,
       cellStyle: { whiteSpace: 'normal', lineHeight: '1.3', paddingTop: 8, paddingBottom: 8 },
       cellRenderer: (p: any) => (
-        <div data-testid={`lsa-ffa-report-row-${p.data.id}`}>
+        <div data-testid={`${reportSlug}-report-row-${p.data.id}`}>
           <div className="font-medium text-gray-900 dark:text-foreground">{p.data.name}</div>
           <div className="text-sm text-gray-500 dark:text-muted-foreground">{p.data.description}</div>
         </div>
@@ -763,7 +772,7 @@ const LsaFfaReportListGrid: React.FC<LsaFfaReportListGridProps> = ({
         );
       },
     },
-  ], [generatingReports, anyLoading, getPriorityColor, onPreview, onGenerate]);
+  ], [reportSlug, generatingReports, anyLoading, getPriorityColor, onPreview, onGenerate]);
 
   return (
     <ReportAgGridTable
@@ -772,7 +781,7 @@ const LsaFfaReportListGrid: React.FC<LsaFfaReportListGridProps> = ({
       domLayout="autoHeight"
       headerHeight={42}
       rowHeight={64}
-      testId="grid-lsa-ffa-reports-list"
+      testId={`grid-${reportSlug}-reports-list`}
       noRowsMessage="No reports found"
     />
   );
