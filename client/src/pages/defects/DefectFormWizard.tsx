@@ -18,6 +18,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation, useParams } from "wouter";
 import { useQuery } from "@tanstack/react-query";
+import { v4 as uuidv4 } from "uuid";
 import ImmediateCauseModal from "@/components/ImmediateCauseModal";
 import RootCauseModal from "@/components/RootCauseModal";
 import AddActionModal from "@/components/AddActionModal";
@@ -579,7 +580,9 @@ export default function DefectFormWizard({
   const [fileAttachments, setFileAttachments] = useState<DefectAttachment[]>([]);
   const [partCAttachments, setPartCAttachments] = useState<DefectAttachment[]>([]);
   const [isPartCAttachmentDialogOpen, setIsPartCAttachmentDialogOpen] = useState(false);
-  const [attachmentSessionId] = useState(() => crypto.randomUUID());
+  // randomUUID() is unavailable in insecure HTTP contexts used by offline ship installs.
+  // uuid v4 uses getRandomValues(), which remains available in those browsers.
+  const [attachmentSessionId] = useState(() => uuidv4());
   // QA round 2 (DF-09): ids of uploaded defect files chosen as C1 closure evidence.
   const [closureFiles, setClosureFiles] = useState<string[]>([]);
   const [isAttachmentDialogOpen, setIsAttachmentDialogOpen] = useState(false);
