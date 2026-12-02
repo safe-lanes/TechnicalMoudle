@@ -7,7 +7,15 @@ import { useToast } from '@/hooks/use-toast';
 import { useSyncInstanceInfo } from '@/hooks/useSyncInstanceInfo';
 import { DEFECT_FILE_BYTES, isExternalDefectAttachment, type DefectAttachment, type DefectFileSection } from '@shared/defectAttachments';
 
-export function defectFileHeaders(user?: { userUuid?: string | null }): Record<string, string> {
+export function defectFileHeaders(_user?: { userUuid?: string | null }): Record<string, string> {
+  const token = getAccessToken();
+  // The normal API interceptor forwards the same identity and rank as defect
+  // saves. No attachment-only development identity is needed.
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** Preserve the separate administrative transfer/report identity contract. */
+export function defectFileAdminHeaders(user?: { userUuid?: string | null }): Record<string, string> {
   const token = getAccessToken();
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),

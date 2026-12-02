@@ -27,3 +27,4 @@
 - [Forms Master migrations](forms-master-migration-policy.md) — all Stage 1 database migrations must be file-based and idempotent.
 - [Forms Master domain policy](forms-master-domain-policy.md) — global replication and a Replit-only AuthContext default; all other environments require real verified users.
 - [Job Department master list](job-department-master-policy.md) — vessel Add/Edit Job Department uses the Jobs/WO list, with no hardcoded fallback choices.
+- [Verification environment](verification-environment.md) — distinguish unavailable test helpers and browser/config mismatches from application regressions.

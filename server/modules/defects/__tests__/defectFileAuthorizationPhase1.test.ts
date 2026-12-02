@@ -38,20 +38,17 @@ beforeEach(() => {
   fake.closeout.mockResolvedValue(undefined);
 });
 describe('existing Defects file authorization and validation', () => {
-  it('requires a verified mapped actor and preserves tenant/rank identity', async () => {
+  it('uses the normal defect actor and preserves tenant/rank without a mapping', async () => {
     await expect(defectFileActor({ headers: {} } as any)).rejects.toMatchObject({ code: 'IDENTITY_REQUIRED', statusCode: 403 });
-    const req = { headers: {}, verifiedUser: { userId: actor.userUuid, role: 'Master', userType: 'Ship' } };
+    const req = { headers: {}, user: { userUuid: actor.userUuid, role: actor.role, userType: actor.userType, rank_name: actor.rank },
+      verifiedUser: { userId: 'numeric-token-id', role: 'Master', userType: 'Ship' } };
     expect(await defectFileActor(req as any)).toMatchObject({ tenant: 'fixture', rank: 'Master', userUuid: actor.userUuid });
-    fake.mapped.mockResolvedValueOnce(null);
-    await expect(defectFileActor(req as any)).rejects.toMatchObject({ statusCode: 403 });
-    fake.mapped.mockResolvedValueOnce({ userType: 'Office' });
-    await expect(defectFileActor(req as any)).rejects.toMatchObject({ statusCode: 403 });
+    expect(fake.mapped).not.toHaveBeenCalled();
   });
-  it.each(DEFECT_SECTIONS)('%s enforces assigned vessel, session and current vessel identity', async section => {
+  it.each(DEFECT_SECTIONS)('%s needs no assignment but retains session and defect-vessel ownership', async section => {
     const input = { vesselUuid: vessel, sessionId, section };
     fake.assigned = [];
-    await expect(stageDefectFile(actor, input, pdf)).rejects.toMatchObject({ statusCode: 403 });
-    fake.assigned = [{}];
+    await expect(stageDefectFile(actor, input, pdf)).resolves.toHaveProperty('storageVersion', 1);
     await expect(stageDefectFile(actor, { ...input, sessionId: 'invalid' }, pdf)).rejects.toThrow('valid vessel and upload session');
     await expect(stageDefectFile(actor, { ...input, vesselUuid: 'invalid' }, pdf)).rejects.toThrow('valid vessel and upload session');
     await expect(stageDefectFile(actor, input, pdf, { ...current, vesselId: 'other' })).rejects.toMatchObject({ statusCode: 403 });
@@ -92,5 +89,15 @@ describe('existing Defects file authorization and validation', () => {
       await expect(readStagedDefectFile(actor, file.stagedRef!, 'local')).rejects.toThrow();
     }
     await expect(readStagedDefectFile(actor, 'invalid', 'local')).rejects.toThrow('Invalid staged upload reference');
+  });
+  it('recovers pre-upgrade stages only for the same tenant and verified old identity', async () => {
+    const legacyActor = { ...actor, userUuid: 'old-token-id' };
+    const file = await stageDefectFile(legacyActor, { vesselUuid: vessel, sessionId, section: 'part-b' }, pdf);
+    const upgraded = { ...actor, legacyVerifiedUserId: 'old-token-id' };
+    await expect(readStagedDefectFile(upgraded, file.stagedRef!, 'local')).resolves.toHaveProperty('actorUuid', 'old-token-id');
+    await expect(readStagedDefectFile({ ...upgraded, tenant: 'different-tenant' }, file.stagedRef!, 'local')).rejects.toThrow();
+    await expect(readStagedDefectFile({ ...upgraded, legacyVerifiedUserId: 'someone-else' }, file.stagedRef!, 'local')).rejects.toMatchObject({ statusCode: 403 });
+    const fresh = await stageDefectFile(upgraded, { vesselUuid: vessel, sessionId, section: 'part-b' }, pdf);
+    expect(fresh.uploadedByUuid).toBe(actor.userUuid);
   });
 });

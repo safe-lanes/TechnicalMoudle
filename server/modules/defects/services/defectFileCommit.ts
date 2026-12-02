@@ -7,7 +7,6 @@ import { defectFileCommitContext } from './defectFileContext';
 import { assertDefectFileAccess, fileError, type DefectFileActor } from './defectFileAccess';
 import { readStagedDefectFile, stagingNamespace, type StagedDefectFile } from './defectFileStaging';
 import { defectFileStore, fileHash } from './defectFileStorage';
-import { assertLocalC1UploadAvailable } from './defectFileReadiness';
 import { getEffectiveInstanceId, isShipInstance } from '../../sync/syncRole';
 
 export function hasExternalDefectFiles(body: any) {
@@ -86,7 +85,6 @@ export async function withDefectFileSave<T>(body: any, current: any, actor: Defe
           if (alreadySaved) throw fileError('This staged form was already saved. Refresh to load its saved record.', 409, 'DEFECT_ALREADY_SAVED');
         }
         await assertDefectFileAccess(actor, vessel, manifest.section, locked);
-        await assertLocalC1UploadAvailable();
         const bytes = await defectFileStore.read(`${stagingNamespace(actor)}/${manifest.token}.bin`, manifest.attachment.backend, true);
         if (bytes.length !== manifest.attachment.size || fileHash(bytes) !== manifest.attachment.sha256) throw fileError('Staged file integrity check failed.', 409);
         try { await defectFileStore.write(manifest.attachment.fileKey, bytes, manifest.attachment.backend); }
@@ -103,9 +101,6 @@ export async function withDefectFileSave<T>(body: any, current: any, actor: Defe
     }
     await revalidate(locked, output);
     const result = await defectFileCommitContext.run({ tx, duuid, actorUuid: actor.userUuid }, () => work(output));
-    if (staged.length) {
-      await assertLocalC1UploadAvailable();
-    }
     const instance = await getEffectiveInstanceId();
     const direction = await isShipInstance() ? 'ship_to_shore' : 'shore_to_ship';
     for (const manifest of staged) {

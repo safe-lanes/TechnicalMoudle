@@ -9,8 +9,11 @@ export async function cleanupExpiredDefectStages(now = Date.now()) {
   const tenant = getCurrentTenantContext()?.tuid ?? 'single-tenant';
   const namespace = stagingNamespace({ tenant } as any);
   const db = await getDb();
-  const backend = defectFileStore.backend();
   let removed = 0;
+  // New stages are local; a configured legacy object backend may still contain
+  // recoverable pre-upgrade stages. Apply the same safe cleanup to each.
+  const backends = defectFileStore.backend() === 'object' ? ['local', 'object'] : ['local'];
+  for (const backend of backends) {
   for (const key of await defectFileStore.manifests(backend)) {
     if (!key.startsWith(`${namespace}/`)) continue;
     const manifest: StagedDefectFile = JSON.parse((await defectFileStore.read(key, backend, true)).toString());
@@ -34,6 +37,7 @@ export async function cleanupExpiredDefectStages(now = Date.now()) {
       await defectFileStore.remove(key, backend, true);
       removed++;
     });
+  }
   }
   return removed;
 }

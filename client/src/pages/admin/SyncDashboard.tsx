@@ -15,7 +15,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { usePermissions } from "@/contexts/PermissionsContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { defectFileHeaders } from "@/pages/defects/DefectAttachmentDialog";
+import { defectFileAdminHeaders } from "@/pages/defects/DefectAttachmentDialog";
 import { VesselContext } from "@/contexts/VesselContext";
 import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -270,7 +270,7 @@ export default function SyncDashboard() {
   const fileActionMutation = useMutation({
     mutationFn: async ({ queueUuid, action, isDefect }: { queueUuid: string; action: "retry" | "skip"; isDefect?: boolean }) => {
       const res = isDefect && currentUser
-        ? await fetch(`/technical/api/sync/defects/files/${queueUuid}/retry`, { method: "POST", credentials: "include", headers: defectFileHeaders(currentUser) })
+        ? await fetch(`/technical/api/sync/defects/files/${queueUuid}/retry`, { method: "POST", credentials: "include", headers: defectFileAdminHeaders(currentUser) })
         : await apiRequest("POST", `/technical/api/sync/file/${queueUuid}/${action}`, {});
       if (!res.ok) throw new Error((await res.json()).error || "File retry failed");
       return res.json();

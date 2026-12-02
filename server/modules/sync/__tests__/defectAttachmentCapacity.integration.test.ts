@@ -20,6 +20,11 @@ vi.mock('../../../storage', () => ({ storage: {
 vi.mock('../syncRole', async original => ({ ...await original<any>(),
   getEffectiveInstanceId: async () => fixture.ship ? 'SHIP-CAPACITY' : 'SHORE-CAPACITY',
   getInstanceRole: async () => fixture.ship ? 'ship' : 'shore', isShipInstance: async () => fixture.ship }));
+// Capacity/transfer suite; real scanner responses are covered by Defect upload
+// HTTP tests, not by contacting the external scanner for every 5 MiB fixture.
+vi.mock('../../../services/fileScanService', async original => ({
+  ...await original<any>(), assertCleanUserUpload: async () => ({ result: 'clean', scanRef: 'fixture', durationMs: 0 }),
+}));
 vi.mock('../../defects/services/defectFileStorage', async original => {
   const actual = await original<any>(), store = new actual.DefectFileStore(fixture.root);
   store.backend = () => 'local'; return { ...actual, defectFileStore: store };
@@ -88,9 +93,10 @@ describe('M4 five by five MiB real HTTP capacity', () => {
       const app = express();
       app.use((req, res, next) => {
         choose(install);
-        // The normal application auth middleware establishes req.user before RBAC.
-        // Deliberately conflicting mock values must not grant C1's Master access.
-        (req as any).user = { id: 1, role: 'Vessel User', userType: 'Ship', rank_name: 'Chief Engineer' };
+        // Form attachments use the same normal context as defect writes.
+        (req as any).user = { id: 1, userUuid: actorId, fullName: 'Capacity fixture Master',
+          role: 'Sail Admin', userType: 'Office', rank_name: 'Master' };
+        (req as any).rbac = { role: 'Sail Admin', userType: 'Office', source: 'forwarded' };
         (req as any).verifiedUser = { userId: actorId, userType: 'Office', role: 'Sail Admin' };
         // Do not attach a data listener before async authorization: doing so
         // consumes multipart bytes before Multer is ready. Record the actual
@@ -101,10 +107,10 @@ describe('M4 five by five MiB real HTTP capacity', () => {
         next();
       });
       app.use(express.json({ limit: '100mb' }));
-      app.post('/technical/api/defects/:defectId/file-staging/:section', uploads.authorizeMutation, uploads.uploadBody, uploads.stage);
+      app.post('/technical/api/defects/:defectId/file-staging/:section', uploads.uploadBody, uploads.stage);
       app.post('/technical/api/sync/defects/handshake', protocol.handshake);
       app.post('/technical/api/sync/defects/files', protocol.transfer);
-      app.post('/capacity/save', uploads.authorizeCommit, async (req, res) => {
+      app.post('/capacity/save', async (req, res) => {
         try {
           const current = await storage.getDefect(req.body.id), actor = await defectFileActor(req);
           const saved = await withDefectFileSave(req.body, current, actor, body => storage.updateDefect(req.body.id, body), async () => {});

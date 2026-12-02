@@ -5,7 +5,7 @@ import { getDb } from '../../db';
 import { acceptDefectHandshake, authenticateDefectPeer, defectReadiness } from './defectFileReadiness';
 import { DEFECT_CHUNK_BYTES, describeDefectQueue, defectTransferOwner, pendingDefectDescriptors,
   readDefectTransferBytes, receiveDefectChunk, validateDefectDescriptor, discardDefectTransferStaging } from './defectFileProtocol';
-import { fileError, defectFileActor } from '../defects/services/defectFileAccess';
+import { fileError, defectFileAdminActor } from '../defects/services/defectFileAccess';
 import { isShipInstance } from './syncRole';
 import { randomUUID } from 'node:crypto';
 import { and } from 'drizzle-orm';
@@ -74,7 +74,7 @@ export const transfer = handler(async (req, res) => {
 });
 /** Authenticated Office administrators only; no legacy Offline Admin bypass. */
 export const retry = handler(async (req, res) => {
-  const actor = await defectFileActor(req);
+  const actor = await defectFileAdminActor(req);
   if (await isShipInstance() || actor.userType !== 'Office' || !['sail admin', 'pms admin'].includes(actor.role.replaceAll('_', ' ').toLowerCase())) throw fileError('Only shore Sail Admin/PMS Admin can retry defect transfers.', 403);
   const db = await getDb();
   await db.transaction(async tx => {

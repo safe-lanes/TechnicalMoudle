@@ -18,9 +18,6 @@ vi.mock('../services/defectFileAccess', () => ({
   fileError: (message: string, statusCode = 400, code = 'DEFECT_FILE_ERROR') =>
     Object.assign(new Error(message), { statusCode, code }),
 }));
-vi.mock('../services/defectFileReadiness', () => ({
-  assertLocalC1UploadAvailable: fake.ready, getDefectFileReadiness: async () => ({}),
-}));
 vi.mock('../services/defectFileStorage', () => ({
   defectFileStore: { write: fake.write, remove: fake.remove, backend: () => 'local' },
   fileHash: (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex'),
@@ -58,7 +55,7 @@ beforeAll(async () => {
   });
   // Same middleware order as the two production route registrations.
   for (const path of ['/defects/file-staging/:section', '/defects/:defectId/file-staging/:section']) {
-    app.post(path, files.authorizeMutation, files.uploadBody, files.stage);
+    app.post(path, files.uploadBody, files.stage);
   }
   app.get('/unrelated', files.fileHandler(async () => {
     throw new FileScanError('SCANNER_UNAVAILABLE', {

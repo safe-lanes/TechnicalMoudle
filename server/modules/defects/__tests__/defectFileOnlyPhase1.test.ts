@@ -107,16 +107,16 @@ describe('Defects file-only staging and commit without any peer evaluation', () 
     expect(fake.intents.filter(i => i.table === syncFileQueue)).toHaveLength(3);
     expect(fake.peer).not.toHaveBeenCalled();
   });
-  it.each(DEFECT_SECTIONS)('%s refuses local schema/storage failures at stage and commit', async section => {
+  it.each(DEFECT_SECTIONS)('%s ignores preflight state and uses actual staging/save operations', async section => {
     const input = { vesselUuid: vessel, sessionId, section };
     const file = await stageDefectFile(actor, input, pdf);
     for (const local of [{ migration191: false, capability: true }, { migration191: true, capability: false }]) {
       fake.local.mockResolvedValue(local);
-      await expect(stageDefectFile(actor, input, pdf)).rejects.toMatchObject({ statusCode: 409, code: 'C1_LOCAL_UNAVAILABLE' });
+      await expect(stageDefectFile(actor, input, pdf)).resolves.toHaveProperty('storageVersion', 1);
       await expect(save({ vesselId: vessel, [DEFECT_SECTION_FIELDS[section]]: [file], attachmentCommit: commit }))
-        .rejects.toMatchObject({ statusCode: 409, code: 'C1_LOCAL_UNAVAILABLE' });
+        .resolves.toHaveProperty(DEFECT_SECTION_FIELDS[section]);
     }
-    expect(fake.intents).toEqual([]);
+    expect(fake.local).not.toHaveBeenCalled();
     expect(fake.peer).not.toHaveBeenCalled();
   });
   it.each(DEFECT_SECTIONS)('%s keeps exact saved legacy values and rejects new or modified ones', async section => {
