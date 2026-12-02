@@ -4,7 +4,7 @@
 #   - keeps a copy of the form in the user's own folder only while the form is open, and removes it afterwards
 #   - changes no Windows or Office setting; needs no internet, only the SAIL server
 # Written for Windows PowerShell 2.0 and later (part of Windows). Version line is read by the installer:
-# HelperVersion: 1.0.1
+# HelperVersion: 1.0.3
 param(
   [string]$Link = '',
   [switch]$NoOpen,                # automated check: do not start Word or Excel
@@ -34,10 +34,19 @@ function ReadShared($p) {
     try { $b = New-Object byte[] $fs.Length; [void]$fs.Read($b, 0, $b.Length); , $b } finally { $fs.Dispose() }
   } catch { $null }
 }
+function WebResponseOf($err) {
+  # A refusal arrives as a WebException, usually wrapped in the exception PowerShell raises for the method call.
+  $e = $err.Exception
+  while ($e -ne $null) {
+    if ($e -is [Net.WebException] -and $e.Response -ne $null) { return $e.Response }
+    $e = $e.InnerException
+  }
+  return $null
+}
 function ReplyText($err) {
   # The plain-words message SAIL sent with a refusal, if any.
   try {
-    $resp = $err.Exception.Response
+    $resp = WebResponseOf $err
     if ($resp -eq $null) { return '' }
     $reader = New-Object IO.StreamReader($resp.GetResponseStream())
     $body = $reader.ReadToEnd()
@@ -45,7 +54,7 @@ function ReplyText($err) {
     return ''
   } catch { return '' }
 }
-function ReplyCode($err) { try { [int]$err.Exception.Response.StatusCode } catch { 0 } }
+function ReplyCode($err) { try { $resp = WebResponseOf $err; if ($resp -eq $null) { 0 } else { [int]$resp.StatusCode } } catch { 0 } }
 function Call($method, $path, $bodyBytes, $outFile, $extraHeaders) {
   $req = [Net.HttpWebRequest]::Create($script:server + $path)
   $req.Method = $method
@@ -125,7 +134,8 @@ try {
             Say ("saved to SAIL (" + $bytes.Length + " bytes)")
           } catch {
             $code = ReplyCode $_
-            if ($code -ge 400 -and $code -lt 500) {
+            if ($code -eq 409 -or $code -eq 403) {
+              # SAIL has closed the form (completed, approved, work order submitted, session ended): final.
               $why = ReplyText $_
               if (-not $why) { $why = 'The form can no longer be changed in SAIL.' }
               Say ("REFUSED by SAIL (reply " + $code + "): " + $why)
@@ -134,6 +144,13 @@ try {
                 try { (Get-Item -LiteralPath $file).IsReadOnly = $true } catch { }
               }
               $refused = $true; $sent = $now   # do not send the same content again
+            } elseif ($code -ge 400 -and $code -lt 500) {
+              # SAIL could not accept THIS save (for example the file was saved in another format). The user can save again.
+              $why = ReplyText $_
+              if (-not $why) { $why = 'SAIL could not accept this save.' }
+              Say ("REFUSED by SAIL (reply " + $code + "): " + $why)
+              Tell ($why + "`n`nThis save was NOT stored in SAIL. Correct it and save the form again.") 48
+              $sent = $now   # do not send the same content again; the next save is sent
             } else {
               if (-not $offline) { $offline = $true; Say ("could not reach SAIL, will keep trying: " + $_.Exception.Message) }
             }
