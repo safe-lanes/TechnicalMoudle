@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import FormApprovalsPending from "@/components/approvals/FormApprovalsPending";
 import { useLocation } from "wouter";
 import { useQuery, useQueries, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -3282,6 +3283,8 @@ const Dashboard = () => {
                           }
                         </span>
                       </div>
+                      {/* 2-Dec-2026: work order form approvals this user can act on (Type: Form Approval) */}
+                      <FormApprovalsPending enabled={!isVessel} />
                       {isHeadOfDept && pendingSelectedIds.size > 0 && (
                         <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 border-b border-gray-200" data-testid="toolbar-hod-bulk-actions">
                           <span className="text-xs text-gray-600">{pendingSelectedIds.size} selected</span>

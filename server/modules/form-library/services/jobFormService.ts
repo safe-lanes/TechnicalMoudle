@@ -237,3 +237,8 @@ export async function refreshJobCopies(form: PmsFormLibraryForm, revision: PmsFo
 
 /** How many Jobs use each form (for the Forms Master: Form ID lock and Delete block). */
 export const jobCounts = (formUuids: string[]) => repo.countJobsUsingForms(formUuids);
+
+/** For the Jobs module: the names of the Job's forms set to Office Approval Before Starting Work. */
+export async function formsNeedingOfficeApproval(jobId: string): Promise<string[]> {
+  return (await repo.listJobForms(jobId)).filter((r) => r.whenNeeded === 'office_approval').map((r) => r.formName);
+}

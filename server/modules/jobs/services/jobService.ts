@@ -353,6 +353,17 @@ export async function updateJob(id: string, body: any) {
     updateData.officeReviewerRoleRuids = await validateReviewerSelection(
       updateData.officeReviewerRoleRuids, existingJob.officeReviewerRoleRuids
     );
+    // Migration 199: the last Office Reviewer cannot be removed while a form of this Job needs office approval
+    // (nobody could approve it). Change the form's level first.
+    if ((updateData.officeReviewerRoleRuids ?? []).length === 0 && existingJob.juuid) {
+      const { formsNeedingOfficeApproval } = await import('../../form-library/services/jobFormService');
+      const names = await formsNeedingOfficeApproval(existingJob.juuid);
+      if (names.length > 0) {
+        throw new ValidationError(
+          `The Office Reviewer cannot be removed: ${names.join(', ')} ${names.length === 1 ? 'needs' : 'need'} Office Approval Before Starting Work. Change the level of the form first.`,
+          { code: 'OFFICE_REVIEWER_NEEDED_BY_FORM', forms: names });
+      }
+    }
   }
 
   // Validate jobNo if it is being changed: blank values are not allowed

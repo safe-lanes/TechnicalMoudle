@@ -52,6 +52,8 @@ export async function startFormApproval(row: WorkOrderFormRow, actorUuid: string
     if (row.approvalStatus !== 'awaiting' || row.whenNeeded !== 'office_approval') return false;
     const gw = await gateway();
     const outcome = await gw.engineSubmitOutcome(gw.techScope(FORM_APPROVAL_SCREEN_ID), row.wofuuid, subjectOf(row), row.vesselId, actorUuid);
+    // Remember that this round has its request, so the sweep never starts a second one for the same round.
+    if (outcome === 'STARTED') await addEvent(row, 'approval_started', { uuid: null, name: null, position: 'Office' });
     return outcome === 'STARTED' || outcome === 'ALREADY_PENDING';
   } catch (e) {
     console.error(`[form-approval] could not start the approval of form ${row.wofuuid}:`, e);
@@ -77,9 +79,10 @@ export async function onFormNoLongerWaiting(row: WorkOrderFormRow, reason: strin
  * Office, after a sync (and as a retry), for one vessel:
  *   1. close requests whose form is no longer waiting (reopened or discarded on the vessel), or whose completed
  *      version is no longer the one the request was made for;
- *   2. start the request of every form that is waiting and has no running request.
- * A request that finished less than 10 minutes ago is left alone, so a decision still being applied is never
- * answered with a second round.
+ *   2. start the request of every form that is waiting and whose current round has no request yet.
+ * Each round (each time the form is completed) gets exactly one request: the start is recorded in the form's
+ * history with the round number, so a decision that is still being applied is never answered with a second
+ * request, and a corrected form completed again gets its new request at once.
  */
 export async function sweepFormApprovals(vesselId: string): Promise<number> {
   const gw = await gateway();
@@ -98,8 +101,9 @@ export async function sweepFormApprovals(vesselId: string): Promise<number> {
   for (const row of waiting) {
     const rows = await gw.approvalRequestsInScopes([scope], row.wofuuid);
     if (rows.some((r) => r.status === 'pending')) continue;
-    const lastDone = rows.map((r) => Date.parse(r.finalizedAt ?? '')).filter((t) => !Number.isNaN(t)).sort((a, b) => b - a)[0];
-    if (lastDone && Date.now() - lastDone < 10 * 60 * 1000) continue;
+    const roundHasRequest = (await woRepo.listWorkOrderFormEvents(row.workOrderId))
+      .some((e) => e.workOrderFormUuid === row.wofuuid && e.event === 'approval_started' && e.approvalRound === row.approvalRound);
+    if (roundHasRequest) continue;
     if (await startFormApproval(row, null)) started++;
   }
   return started;

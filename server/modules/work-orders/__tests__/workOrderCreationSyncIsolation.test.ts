@@ -74,7 +74,7 @@ function storage(before: boolean) {
     .replace('workOrderNo: sql`default`,', '');
   // createWorkOrder also asks for the Job's Office Reviewer copy (Office Review). The probe runs
   // the method alone, so that helper is stood in here: no Job, no copy.
-  const instance = evaluate(`class Storage { async officeReviewConfigForNewWorkOrder() { return null; } ${source} }\nnew Storage();`, {
+  const instance = evaluate(`class Storage { async officeReviewConfigForNewWorkOrder() { return null; } async copyJobFormsToNewWorkOrder() { /* migration 200: no forms in this probe */ } ${source} }\nnew Storage();`, {
     getDb: async () => db, workOrders: schema.workOrders, sql, withoutWorkOrderObservation,
     randomUUID: () => 'generated-canonical-uuid',
   });

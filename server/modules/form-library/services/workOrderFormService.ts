@@ -54,6 +54,7 @@ const EVENT_LABELS: Record<string, string> = {
   completed: 'Marked as completed', reopened: 'Reopened for editing', discarded: 'Draft discarded', copy_added: 'New copy added',
   approval_requested: 'Sent for office approval', approved: 'Approved', rejected: 'Rejected', withdrawn: 'Approval request withdrawn',
   revoked: 'Approval revoked', overridden: 'Overridden by Master', role_approved: 'Approved by reviewer', role_rejected: 'Rejected by reviewer',
+  approval_started: 'Approval request started in the office',
 };
 
 // ── who may edit, and where ───────────────────────────────────────────────────────────────────────

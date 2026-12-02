@@ -151,9 +151,22 @@ const FILES_DIR = process.env.AE_TEST_FORM_FILES_DIR || path.resolve(process.cwd
   check('Configure changes the level', cfg.status === 200 && cfg.json?.safety?.[0]?.whenNeeded === 'attach_before_submit', cfg.json?.safety);
   if (shoreRole) {
     await sql(`UPDATE jobs SET office_reviewer_role_ruids=$2::jsonb WHERE juuid=$1`, [job.juuid, JSON.stringify([shoreRole.ruid])]);
+    // Since Stage 5 the level also needs the company's WO Form Approval workflow.
+    await sql(`DELETE FROM apprv_workflows WHERE label LIKE 'JFT%'`); await sql(`DELETE FROM apprv_scope_settings WHERE module_id='technical' AND screen_id='pms-wo-form-approval'`);
+    const noWorkflow = await call('PUT', `${J}/${s1.jfruuid}`, { whenNeeded: 'office_approval' });
+    check('with a reviewer but without WO Form Approval set up, Office Approval is still refused', noWorkflow.status === 400 && codeOf(noWorkflow) === 'FORM_APPROVAL_NOT_SET_UP', noWorkflow.json);
+    const wf = await call('POST', '/approval-engine/workflows', {
+      scope: { moduleId: 'technical', screenId: 'pms-wo-form-approval', actionId: '' }, classification: 'Form Approval', mode: 'simple', label: `JFT ${TAG} chain`,
+      nodes: [{ key: 'step-1', type: 'approval-step', label: 'Form approval', ordinal: 0, quorum: { rule: 'all' }, slots: [{ roleId: 'job:office-reviewers', roleLabel: "Job's Office Reviewers" }] },
+        { key: 'end', type: 'end', label: 'End', ordinal: 1 }],
+      edges: [{ from: 'step-1', to: 'end' }] });
+    check('WO Form Approval workflow set up', wf.status === 201, wf.json ?? wf.text.slice(0, 200));
     const l1 = await call('GET', J);
     const cfgOk = await call('PUT', `${J}/${s1.jfruuid}`, { whenNeeded: 'office_approval' });
     check('with an Office Reviewer on the Job, Office Approval is offered and accepted', l1.json?.officeApprovalBlockedReason === null && cfgOk.status === 200 && cfgOk.json?.safety?.[0]?.whenNeeded === 'office_approval', [l1.json?.officeApprovalBlockedReason, cfgOk.json?.safety]);
+    const dropReviewer = await call('PATCH', `/jobs/${job.juuid}`, { officeReviewerRoleRuids: [] });
+    const still = (await sql(`SELECT jsonb_array_length(office_reviewer_role_ruids) n FROM jobs WHERE juuid=$1`, [job.juuid]))[0].n;
+    check('the last Office Reviewer cannot be removed while a form needs office approval', dropReviewer.status === 400 && codeOf(dropReviewer) === 'OFFICE_REVIEWER_NEEDED_BY_FORM' && still === 1, [dropReviewer.status, dropReviewer.json, still]);
   } else check('a shore role exists for the Office Reviewer check', false);
   const cfgWrong = await call('PUT', `/jobs/${job.juuid}/form-requirements/00000000-0000-4000-8000-000000000000`, { whenNeeded: 'optional' });
   check('Configure of a form that is not on the Job is 404', cfgWrong.status === 404);
@@ -263,6 +276,7 @@ const FILES_DIR = process.env.AE_TEST_FORM_FILES_DIR || path.resolve(process.cwd
   .catch((e) => { console.error('ERROR', e); fails++; })
   .finally(async () => {
     try {
+      await sql(`DELETE FROM apprv_workflows WHERE label LIKE 'JFT%'`); await sql(`DELETE FROM apprv_scope_settings WHERE module_id='technical' AND screen_id='pms-wo-form-approval'`);
       if (job && jobBackup) await sql(`UPDATE jobs SET office_reviewer_role_ruids=$2::jsonb, office_reviewer_rule=$3 WHERE juuid=$1`, [job.juuid, JSON.stringify(jobBackup.roles ?? []), jobBackup.rule ?? 'any']);
       const forms = (await sql(`SELECT fluuid FROM pms_form_library WHERE form_id ILIKE $1`, [`${TAG}%`])).map((f: any) => f.fluuid);
       const reqs = forms.length ? await sql(`SELECT jfruuid, file_key FROM job_form_requirements WHERE form_uuid = ANY($1::text[])`, [forms]) : [];
