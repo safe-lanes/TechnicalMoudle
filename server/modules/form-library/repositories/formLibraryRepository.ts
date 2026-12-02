@@ -1,6 +1,6 @@
 // Forms Master, reworked (mig 198) — thin pass-through to storage, like the other PMS repositories.
 import { storage } from '../../../storage';
-import type { InsertPmsFormLibraryForm, InsertPmsFormLibraryGroup, InsertPmsFormLibraryRevision } from '@shared/schema';
+import type { InsertJobFormRequirement, InsertPmsFormLibraryForm, InsertPmsFormLibraryGroup, InsertPmsFormLibraryRevision } from '@shared/schema';
 
 export const listGroups = (includeDeleted = false) => storage.listFormLibraryGroups(includeDeleted);
 export const findGroup = (flguuid: string) => storage.getFormLibraryGroup(flguuid);
@@ -27,3 +27,13 @@ export const addRevision = (formUuid: string,
 
 /** Names for the "Uploaded By" column (resolved at read time; an id without a master_users row shows no name). */
 export const findUserNames = (ids: string[]) => storage.getMasterUserNamesByIds(ids);
+
+// ── Forms on the Job (mig 199) ──
+export const findJob = (id: string) => storage.getJob(id);
+export const listJobForms = (jobId: string) => storage.listJobFormRequirements(jobId);
+export const findJobForm = (jfruuid: string) => storage.getJobFormRequirement(jfruuid);
+export const createJobForm = (data: InsertJobFormRequirement) => storage.createJobFormRequirement(data);
+export const updateJobForm = (jfruuid: string, patch: Partial<InsertJobFormRequirement>, actorUuid: string | null) =>
+  storage.updateJobFormRequirement(jfruuid, patch, actorUuid);
+export const listJobFormsOfForm = (formUuid: string, vesselId?: string) => storage.listJobFormRequirementsOfForm(formUuid, vesselId);
+export const countJobsUsingForms = (formUuids: string[]) => storage.countJobsUsingForms(formUuids);

@@ -118,6 +118,8 @@ import {
   type InsertPmsFormLibraryForm,
   type PmsFormLibraryRevision,
   type InsertPmsFormLibraryRevision,
+  type JobFormRequirement,
+  type InsertJobFormRequirement,
   componentClassRegulatory,
   type ComponentClassRegulatory,
   insertComponentClassRegulatorySchema,
@@ -600,6 +602,14 @@ export interface IStorage {
   getFormLibraryRevision(flruuid: string): Promise<PmsFormLibraryRevision | undefined>;
   addFormLibraryRevision(formUuid: string,
     buildRow: (revisionNo: number) => Promise<Omit<InsertPmsFormLibraryRevision, 'formUuid' | 'revisionNo' | 'isCurrent'>>): Promise<PmsFormLibraryRevision>;
+
+  // Forms on the Job (mig 199): synced office -> vessel
+  listJobFormRequirements(jobId: string): Promise<JobFormRequirement[]>;
+  getJobFormRequirement(jfruuid: string): Promise<JobFormRequirement | undefined>;
+  createJobFormRequirement(data: InsertJobFormRequirement): Promise<JobFormRequirement>;
+  updateJobFormRequirement(jfruuid: string, patch: Partial<InsertJobFormRequirement>, actorUuid: string | null): Promise<JobFormRequirement>;
+  listJobFormRequirementsOfForm(formUuid: string, vesselId?: string): Promise<Array<{ requirement: JobFormRequirement; job: Job }>>;
+  countJobsUsingForms(formUuids: string[]): Promise<Map<string, number>>;
   
   // Component Class Regulatory methods
   getComponentClassRegulatory(componentId: string): Promise<any[]>;

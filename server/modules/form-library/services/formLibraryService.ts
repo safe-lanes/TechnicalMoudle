@@ -23,6 +23,7 @@ import { keySegment, readFormFile, removeFormFile, saveFormFile } from './formFi
 import { NotFoundError, ValidationError, ForbiddenError, ConflictError } from '../../shared/errors';
 import { isShipInstance } from '../../sync/syncRole';
 import { assertCleanUserUpload, type ScanSummary } from '../../../services/fileScanService';
+import * as jobForms from './jobFormService';
 
 export interface Actor { userUuid: string | null; role: string; userType?: string | null }
 export interface UploadedFile { originalname: string; mimetype: string; buffer: Buffer }
@@ -49,13 +50,8 @@ export function nextGroupKey(usedKeys: string[]): string {
   }
 }
 
-/**
- * How many active Jobs use each form. Forms are attached to Jobs in Stage 2 (Job section A3); until that table
- * exists no form is in use.
- */
-async function jobCounts(_fluuids: string[]): Promise<Map<string, number>> {
-  return new Map();
-}
+/** How many Jobs use each form (Job section A3). Form ID is locked and Delete is refused while it is above zero. */
+const jobCounts = (fluuids: string[]) => jobForms.jobCounts(fluuids);
 
 function revisionView(r: PmsFormLibraryRevision, names: Map<string, string>): FormLibraryRevisionView {
   return {
@@ -216,6 +212,12 @@ export async function updateForm(fluuid: string, body: unknown, actor: Actor): P
   try {
     await repo.updateForm(fluuid, { formId: input.formId, formName: input.formName, groupUuid, category: input.category }, actor.userUuid);
   } catch (e) { translateUnique(e, `Form ID "${input.formId}" is already used by another form.`, 'FORM_ID_EXISTS'); }
+  // The vessel has no Forms Master: the Job rows carry the name, so a renamed form is renamed there too.
+  if (input.formName !== found.form.formName) {
+    for (const { requirement } of await repo.listJobFormsOfForm(fluuid)) {
+      await repo.updateJobForm(requirement.jfruuid, { formName: input.formName }, actor.userUuid);
+    }
+  }
   return formDetails(fluuid);
 }
 
@@ -233,13 +235,15 @@ export async function deleteForm(fluuid: string, actor: Actor): Promise<{ delete
 
 /** Attach: upload the form's file. The system makes it the next revision; the previous revision is kept. */
 export async function addRevision(fluuid: string, file: UploadedFile | undefined, actor: Actor,
-  onScanResult?: (summary: ScanSummary) => void): Promise<FormLibraryFormDetails> {
+  onScanResult?: (summary: ScanSummary) => void): Promise<FormLibraryFormDetails & { jobCopies: { updated: number; failed: number } }> {
   await assertOfficeWrite(actor);
   if (!file) throw new ValidationError('No file received. Choose a Word or Excel file to upload.');
   const found = await repo.findForm(fluuid);
   if (!found || found.form.isDeleted) throw new NotFoundError('Form not found');
-  await storeRevision(fluuid, file, actor, 'form-library-revision', onScanResult);
-  return formDetails(fluuid);
+  const revision = await storeRevision(fluuid, file, actor, 'form-library-revision', onScanResult);
+  // Jobs that use the form get a copy of the new revision in place of their earlier copy.
+  const jobs = await jobForms.refreshJobCopies(found.form, revision, actor.userUuid);
+  return { ...(await formDetails(fluuid)), jobCopies: jobs };
 }
 
 export async function createGroup(body: unknown, actor: Actor): Promise<FormLibraryGroupView> {

@@ -61,6 +61,9 @@ import {
   type InsertPmsFormLibraryForm,
   type PmsFormLibraryRevision,
   type InsertPmsFormLibraryRevision,
+  jobFormRequirements,
+  type JobFormRequirement,
+  type InsertJobFormRequirement,
   componentClassRegulatory,
   componentMaintenanceHistory,
   componentRequisitions,
@@ -2581,6 +2584,67 @@ export class PostgresStorage {
       const [row] = await tx.insert(pmsFormLibraryRevisions).values({ ...data, formUuid, revisionNo, isCurrent: true }).returning();
       return row;
     });
+  }
+
+  // ── Forms on the Job (mig 199). Every write is field-logged so it reaches the vessel (ONE_WAY_SHORE_TO_SHIP). ──
+
+  async listJobFormRequirements(jobId: string): Promise<JobFormRequirement[]> {
+    const db = await getDb();
+    return db.select().from(jobFormRequirements)
+      .where(and(eq(jobFormRequirements.jobId, jobId), eq(jobFormRequirements.isDeleted, false)))
+      .orderBy(asc(jobFormRequirements.displayOrder), asc(jobFormRequirements.addedAt));
+  }
+
+  async getJobFormRequirement(jfruuid: string): Promise<JobFormRequirement | undefined> {
+    const db = await getDb();
+    return (await db.select().from(jobFormRequirements).where(eq(jobFormRequirements.jfruuid, jfruuid)).limit(1))[0];
+  }
+
+  async createJobFormRequirement(data: InsertJobFormRequirement): Promise<JobFormRequirement> {
+    const db = await getDb();
+    const [row] = await db.insert(jobFormRequirements).values(data).returning();
+    try { await logFieldChanges('job_form_requirements', row.jfruuid, row.vesselId, null, row, data.createdByUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] job form requirement create:', e); }
+    return row;
+  }
+
+  async updateJobFormRequirement(jfruuid: string, patch: Partial<InsertJobFormRequirement>, actorUuid: string | null): Promise<JobFormRequirement> {
+    const db = await getDb();
+    const before = await this.getJobFormRequirement(jfruuid);
+    if (!before) throw new Error(`Job form requirement ${jfruuid} not found`);
+    const [row] = await db.update(jobFormRequirements).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid })
+      .where(eq(jobFormRequirements.jfruuid, jfruuid)).returning();
+    try { await logFieldChanges('job_form_requirements', row.jfruuid, row.vesselId, before, row, actorUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] job form requirement update:', e); }
+    return row;
+  }
+
+  /** Active requirements of a Forms Master form on Jobs that still exist, with the Job (for "Job link" and "in use"). */
+  async listJobFormRequirementsOfForm(formUuid: string, vesselId?: string) {
+    const db = await getDb();
+    const conditions = [eq(jobFormRequirements.formUuid, formUuid), eq(jobFormRequirements.isDeleted, false),
+      or(eq(jobs.isDeleted, false), isNull(jobs.isDeleted))];
+    if (vesselId) conditions.push(eq(jobFormRequirements.vesselId, vesselId));
+    return db.select({ requirement: jobFormRequirements, job: jobs })
+      .from(jobFormRequirements)
+      .innerJoin(jobs, eq(jobs.juuid, jobFormRequirements.jobId))
+      .where(and(...conditions))
+      .orderBy(asc(jobs.jobNo));
+  }
+
+  /** How many Jobs that still exist use each of the given Forms Master forms. Forms not in use are absent. */
+  async countJobsUsingForms(formUuids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (formUuids.length === 0) return out;
+    const db = await getDb();
+    const rows = await db.select({ formUuid: jobFormRequirements.formUuid, n: sql<number>`count(*)::int` })
+      .from(jobFormRequirements)
+      .innerJoin(jobs, eq(jobs.juuid, jobFormRequirements.jobId))
+      .where(and(inArray(jobFormRequirements.formUuid, formUuids), eq(jobFormRequirements.isDeleted, false),
+        or(eq(jobs.isDeleted, false), isNull(jobs.isDeleted))))
+      .groupBy(jobFormRequirements.formUuid);
+    for (const r of rows) out.set(r.formUuid, r.n);
+    return out;
   }
 
   // ============= MODULE 3: COMPONENT CLASS REGULATORY =============

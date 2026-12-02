@@ -61,6 +61,12 @@ export async function readFormFile(fileKey: string, backend: string): Promise<Bu
   return fs.existsSync(p) ? fs.readFileSync(p) : null;
 }
 
+/** Whether the file is on this installation. An object-stored file is taken as present (it is not on local disk). */
+export function formFileIsHere(fileKey: string, backend: string): boolean {
+  if (backend === 'object' && useObjectStorage()) return true;
+  try { return fs.existsSync(localPath(fileKey)); } catch { return false; }
+}
+
 /** Best effort: used only to remove a file whose database row could not be written. */
 export async function removeFormFile(fileKey: string, backend: FormFileBackend): Promise<void> {
   try {

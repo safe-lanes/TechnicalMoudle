@@ -38,8 +38,18 @@ router.get('/form-library/revisions/:flruuid/download', asyncHandler(ctrl.downlo
 router.get('/form-library/forms', asyncHandler(ctrl.listForms));
 router.post('/form-library/forms', canCreate, formFile, asyncHandler(ctrl.createForm));
 router.post('/form-library/forms/:fluuid/revisions', canEdit, formFile, asyncHandler(ctrl.addRevision));
+router.get('/form-library/forms/:fluuid/jobs', asyncHandler(ctrl.formJobLinks));
 router.get('/form-library/forms/:fluuid', asyncHandler(ctrl.formDetails));
 router.put('/form-library/forms/:fluuid', canEdit, asyncHandler(ctrl.updateForm));
 router.delete('/form-library/forms/:fluuid', canDelete, asyncHandler(ctrl.deleteForm));
+
+// ── Forms on the Job (Job form section A3, mig 199). Writes = office only (the service refuses on a vessel) plus the
+// Job-edit permission, as for Work Instructions. The sub-paths cannot collide with GET /jobs/:id.
+const jobFormWrite = requirePermission('pms-modify-pms', 'edit');
+router.get('/jobs/:id/form-requirements', asyncHandler(ctrl.listJobForms));
+router.post('/jobs/:id/form-requirements', jobFormWrite, asyncHandler(ctrl.addJobForms));
+router.put('/jobs/:id/form-requirements/:jfruuid', jobFormWrite, asyncHandler(ctrl.configureJobForm));
+router.delete('/jobs/:id/form-requirements/:jfruuid', jobFormWrite, asyncHandler(ctrl.removeJobForm));
+router.get('/job-form-requirements/:jfruuid/download', asyncHandler(ctrl.downloadJobForm));
 
 export default router;

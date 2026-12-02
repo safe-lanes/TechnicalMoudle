@@ -67,3 +67,59 @@ export interface FormLibraryList {
   forms: FormLibraryFormView[]; total: number; page: number; pageSize: number;
   capabilities: { create: boolean; edit: boolean; delete: boolean };
 }
+
+// ── Forms on the Job (Job form section A3, mig 199) ─────────────────────────────────────────────
+
+/** "When needed": the four levels a form can have on a Job. */
+export const FORM_LEVELS = ["office_approval", "attach_before_start", "attach_before_submit", "optional"] as const;
+export type FormLevel = (typeof FORM_LEVELS)[number];
+export const FORM_LEVEL_INFO: Record<FormLevel, { label: string; description: string; steps: string; dot: string }> = {
+  office_approval: {
+    label: "Office Approval Before Starting Work",
+    description: "Crew completes the form before starting work. The office approves before work can be recorded.",
+    steps: "Complete form → Office approves → Do the work", dot: "#F97316",
+  },
+  attach_before_start: {
+    label: "Attach Before Starting Work",
+    description: "Crew completes the form before starting work. No approval.",
+    steps: "Complete form → Do the work", dot: "#3B82F6",
+  },
+  attach_before_submit: {
+    label: "Attach Before Submitting Work",
+    description: "Crew completes the form after the work, before submitting. No approval.",
+    steps: "Do the work → Complete form → Submit", dot: "#22C55E",
+  },
+  optional: {
+    label: "Optional",
+    description: "Available if needed. Nothing is blocked.",
+    steps: "Not required", dot: "#9CA3AF",
+  },
+};
+
+/** Add forms to a Job: each chosen form must come with its level (it starts blank on the screen). */
+export const jobFormAddInput = z.object({
+  items: z.array(z.object({ formUuid: z.string().uuid(), whenNeeded: z.enum(FORM_LEVELS) }).strict()).min(1).max(50),
+}).strict();
+export type JobFormAddInput = z.infer<typeof jobFormAddInput>;
+export const jobFormConfigureInput = z.object({ whenNeeded: z.enum(FORM_LEVELS) }).strict();
+
+export interface JobFormRequirementView {
+  jfruuid: string; jobId: string; formUuid: string; formId: string; formName: string;
+  section: FormLibraryCategory; whenNeeded: FormLevel; whenNeededLabel: string;
+  /** Numbering inside the Job form: 1, 2, 3 ... in the order added, per section. */
+  position: number;
+  sourceRevisionNo: number; fileName: string; fileSize: number;
+  /** false while the Job's copy of the file has not reached this installation yet (it arrives by sync). */
+  fileAvailable: boolean;
+}
+export interface JobFormRequirementList {
+  safety: JobFormRequirementView[]; operational: JobFormRequirementView[];
+  /** Whether the forms of this Job can be changed here (office installation, Office user, vessel Job). */
+  canEdit: boolean;
+  /** Why the level Office Approval Before Starting Work cannot be chosen on this Job; null when it can. */
+  officeApprovalBlockedReason: string | null;
+}
+/** Forms Master → Job link: one active Job that uses the form. */
+export interface FormLibraryJobLink {
+  juuid: string; jobNo: string; componentName: string | null; jobTitle: string; jobInterval: string; whenNeededLabel: string;
+}

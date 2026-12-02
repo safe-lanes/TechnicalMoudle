@@ -17,6 +17,7 @@
  * - work_order_documents  — fileKey + storageBackend ('local' | 'object')
  * - component_documents   — fileKey + storageBackend ('local' | 'object')
  * - job_work_instruction_files — fileKey + storageBackend ('local' | 'object'), dir .private/job-docs (mig 183)
+ * - job_form_requirements — fileKey + storageBackend, dir .private/form-files (mig 199); office -> vessel only
  *
  * Tables with URL references (synced via field logging, binary sync if local://):
  * - defect_attachments    — url column (base64 data URI or local:// path)
@@ -66,6 +67,8 @@ const COMPONENT_DOCS_DIR = path.resolve(process.cwd(), '.private', 'component-do
 const DEFECT_DOCS_DIR = path.resolve(process.cwd(), '.private', 'defect-docs');
 const CR_DOCS_DIR = path.resolve(process.cwd(), '.private', 'cr-docs');
 const JOB_DOCS_DIR = path.resolve(process.cwd(), '.private', 'job-docs'); // Job Work Instructions (mig 183)
+// Form files (mig 199): the same directory form-library/services/formFileStore.ts reads and writes.
+const FORM_FILES_DIR = path.resolve(process.cwd(), '.private', 'form-files');
 
 /** Resolve table name to its local file storage directory */
 function getStorageDir(tableName: string): string {
@@ -74,6 +77,7 @@ function getStorageDir(tableName: string): string {
     case 'vessel_survey_data': return path.resolve(process.cwd(), '.private', 'survey-files');
     case 'component_documents': return COMPONENT_DOCS_DIR;
     case 'job_work_instruction_files': return JOB_DOCS_DIR;
+    case 'job_form_requirements': return FORM_FILES_DIR; // Forms on the Job (mig 199)
     case 'component_class_regulatory_attachments': return path.resolve(process.cwd(), '.private', 'component-class-regulatory');
     case 'defect_attachments':  return DEFECT_DOCS_DIR;
     case 'change_request_attachment': return CR_DOCS_DIR;

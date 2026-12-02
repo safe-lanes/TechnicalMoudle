@@ -1150,6 +1150,20 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
     businessRules: null,
     notes: 'Job ↔ Work Instruction file links. Removing from a Job soft-deletes the link only; the file stays for other Jobs.',
   },
+  // Forms on the Job (mig 199, 2-Dec-2026): office writes, vessels read. One row = one form on one vessel Job, with
+  // the Job's own copy of the form file (file bytes travel by the file sync). UUID identity from day one.
+  job_form_requirements: {
+    tableName: 'job_form_requirements',
+    category: 'ONE_WAY_SHORE_TO_SHIP',
+    direction: 'shore_to_ship',
+    identityColumn: 'jfruuid',
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: true,
+    businessRules: null,
+    notes: 'Forms required on a vessel Job (section A3) with the level and the Job\'s own copy of the form file. Remove soft-deletes the row.',
+  },
   component_requisitions: {
     tableName: 'component_requisitions',
     category: 'BOTH_EDITABLE',
@@ -1938,6 +1952,8 @@ export function getSyncPhaseOrder(): string[][] {
      'ihm_maintenance_log', 'component_documents', 'component_requisitions',
      // 183: Work Instruction files, then the Job links that reference them (jobs are in an earlier phase).
      'job_work_instruction_files', 'job_work_instruction_links',
+     // 199: forms required on a Job (jobs are in an earlier phase).
+     'job_form_requirements',
      'superintendent_notifications'],
     // Phase 5: SHIP_ONLY tables
     getTablesByCategory('SHIP_ONLY').map(t => t.tableName),

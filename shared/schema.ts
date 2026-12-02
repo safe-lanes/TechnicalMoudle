@@ -2441,6 +2441,41 @@ export const pmsFormLibraryRevisions = pgTable("pms_form_library_revisions", {
 export type PmsFormLibraryRevision = typeof pmsFormLibraryRevisions.$inferSelect;
 export type InsertPmsFormLibraryRevision = typeof pmsFormLibraryRevisions.$inferInsert;
 
+// Forms on the Job (mig 199): one form required on one vessel Job, with its level and the Job's own copy of the file.
+// Synced office -> vessel (ONE_WAY_SHORE_TO_SHIP); the file travels by the file sync. No FKs on purpose.
+export const jobFormRequirements = pgTable("job_form_requirements", {
+  jfruuid: text("jfruuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  jobId: text("job_id").notNull(), // jobs.juuid
+  vesselId: text("vessel_id").notNull(), // vessels.vuuid
+  formUuid: text("form_uuid").notNull(), // pmsFormLibrary.fluuid (office only)
+  formId: text("form_id").notNull(),
+  formName: text("form_name").notNull(),
+  section: text("section").notNull(), // 'safety' | 'operational'
+  whenNeeded: text("when_needed").notNull(), // FORM_LEVELS
+  displayOrder: integer("display_order").notNull().default(0),
+  sourceRevisionNo: integer("source_revision_no").notNull(),
+  fileName: text("file_name").notNull(),
+  fileKey: text("file_key").notNull(),
+  storageBackend: text("storage_backend").notNull().default("local"),
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sha256: text("sha256").notNull(),
+  addedByUuid: text("added_by_uuid"),
+  addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+}, (table) => ({
+  jobIdx: index("idx_job_form_requirements_job").on(table.jobId, table.isDeleted),
+  formIdx: index("idx_job_form_requirements_form").on(table.formUuid, table.isDeleted),
+  vesselIdx: index("idx_job_form_requirements_vessel").on(table.vesselId),
+}));
+export type JobFormRequirement = typeof jobFormRequirements.$inferSelect;
+export type InsertJobFormRequirement = typeof jobFormRequirements.$inferInsert;
+
 // Component Class Regulatory Table - Classification and regulatory survey data (multiple rows per component)
 export const componentClassRegulatory = pgTable("component_class_regulatory", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),

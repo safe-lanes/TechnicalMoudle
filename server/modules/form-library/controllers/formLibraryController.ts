@@ -3,15 +3,17 @@
 import type { Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import * as svc from '../services/formLibraryService';
+import * as jobForms from '../services/jobFormService';
 import { FileScanError } from '../../../services/fileScanService';
 import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
-function actor(req: Request): svc.Actor {
+function actor(req: Request): jobForms.Actor {
   const r = req as AuthenticatedRequest;
   return {
     userUuid: r.user?.userUuid ?? null,
     role: r.rbac?.role ?? r.user?.role ?? '',
     userType: r.rbac?.userType ?? r.user?.userType ?? null,
+    vesselId: r.user?.vesselId ?? null,
   };
 }
 const uploaded = (req: Request) => (req as Request & { file?: Express.Multer.File }).file;
@@ -84,4 +86,36 @@ export async function renameGroup(req: Request, res: Response) {
 // DELETE /form-library/groups/:flguuid — refused while a form uses the group
 export async function deleteGroup(req: Request, res: Response) {
   res.json(await svc.deleteGroup(req.params.flguuid, actor(req)));
+}
+
+// ── Forms on the Job (Job form section A3, mig 199) ──
+
+// GET /jobs/:id/form-requirements — both sections, in the order added
+export async function listJobForms(req: Request, res: Response) {
+  res.json(await jobForms.listForJob(req.params.id, actor(req)));
+}
+// POST /jobs/:id/form-requirements { items: [{ formUuid, whenNeeded }] } — Add n forms, each with its level
+export async function addJobForms(req: Request, res: Response) {
+  res.status(201).json(await jobForms.addForms(req.params.id, req.body, actor(req)));
+}
+// PUT /jobs/:id/form-requirements/:jfruuid { whenNeeded } — Configure
+export async function configureJobForm(req: Request, res: Response) {
+  res.json(await jobForms.configure(req.params.id, req.params.jfruuid, req.body, actor(req)));
+}
+// DELETE /jobs/:id/form-requirements/:jfruuid — Remove from this Job only
+export async function removeJobForm(req: Request, res: Response) {
+  res.json(await jobForms.remove(req.params.id, req.params.jfruuid, actor(req)));
+}
+// GET /job-form-requirements/:jfruuid/download — the Job's own copy of the form file
+export async function downloadJobForm(req: Request, res: Response) {
+  const { buffer, fileName, contentType } = await jobForms.download(req.params.jfruuid, actor(req));
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(buffer);
+}
+// GET /form-library/forms/:fluuid/jobs?vesselId= — Job link: active Jobs of the vessel that use the form
+export async function formJobLinks(req: Request, res: Response) {
+  res.json(await jobForms.jobsUsingForm(req.params.fluuid, String(req.query.vesselId ?? ''), actor(req)));
 }
