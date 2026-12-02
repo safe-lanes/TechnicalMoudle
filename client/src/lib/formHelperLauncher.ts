@@ -7,6 +7,7 @@
 import { formLibraryError } from "@/lib/formLibraryApi";
 
 const API = "/technical/api";
+/** The installer comes from this SAIL server and carries this server's own address (worked out by the server). */
 export const FORM_HELPER_INSTALL_URL = `${API}/form-helper/installer`;
 
 type Toast = (options: { title: string; description?: string; variant?: "default" | "destructive" }) => unknown;

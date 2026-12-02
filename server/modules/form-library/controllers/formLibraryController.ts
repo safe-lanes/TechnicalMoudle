@@ -7,8 +7,7 @@ import * as jobForms from '../services/jobFormService';
 import * as woForms from '../services/workOrderFormService';
 import * as helperSessions from '../services/formHelperSessionService';
 import { captureTenantFromReq } from '../../../utils/tenantConnectionManager';
-import * as fs from 'fs';
-import * as path from 'path';
+import { formHelperInstallerTemplate, formHelperScript } from '../helper/helperAssets.generated';
 import { FileScanError } from '../../../services/fileScanService';
 import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
@@ -183,9 +182,16 @@ export async function addWorkOrderFormCopy(req: Request, res: Response) {
 // ── SAIL Form Helper (Stage 4): edit sessions ──
 
 const ORIGIN = /^https?:\/\/[A-Za-z0-9.\-]+(:\d{1,5})?$/;
-/** The address the user's browser reaches SAIL at; the helper on the same PC uses the same one. */
-function originOf(req: Request, given: unknown): string {
-  if (typeof given === 'string' && ORIGIN.test(given)) return given;
+/**
+ * The address of THIS SAIL server as the user's browser reaches it. It is written into the installer and into the
+ * Open / Edit link, and the helper will fetch and open files from it, so it must never come from a value a link can
+ * carry (query string, request body): a crafted link could otherwise produce an installer or an edit link pointing
+ * at somebody else's server. It is taken from the configured FORM_HELPER_PUBLIC_URL when set, otherwise from the
+ * host the request itself was addressed to.
+ */
+function originOf(req: Request): string {
+  const configured = (process.env.FORM_HELPER_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return ORIGIN.test(configured) ? configured : '';
   const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0].trim();
   const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
   const fallback = `${proto}://${host}`;
@@ -193,11 +199,10 @@ function originOf(req: Request, given: unknown): string {
 }
 const base64url = (text: string) => Buffer.from(text, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const sessionToken = (req: Request) => { const v = req.headers['x-form-session']; return typeof v === 'string' ? v : undefined; };
-const helperDir = () => path.resolve(process.cwd(), 'server', 'modules', 'form-library', 'helper');
 
-// POST /work-order-forms/:wofuuid/sessions { origin? } — Open / Edit: returns the link that starts the helper
+// POST /work-order-forms/:wofuuid/sessions — Open / Edit: returns the link that starts the helper
 export async function openWorkOrderFormSession(req: Request, res: Response) {
-  const origin = originOf(req, req.body?.origin);
+  const origin = originOf(req);
   if (!origin) return res.status(400).json({ error: 'The address of this SAIL server could not be worked out.' });
   const { token, fileName } = await helperSessions.openSession(req.params.wofuuid, woActor(req));
   const tenant = String((req as Request & { tenantDomain?: string }).tenantDomain || '');
@@ -233,13 +238,13 @@ export async function helperFinish(req: Request, res: Response) {
 export async function helperScript(_req: Request, res: Response) {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
-  res.send(fs.readFileSync(path.join(helperDir(), 'sail-form-helper.ps1')));
+  res.send(formHelperScript().replace(/\r?\n/g, '\r\n'));
 }
-// GET /form-helper/installer?origin= — the installer, with this SAIL server's address written into it
+// GET /form-helper/installer — the installer, with this SAIL server's address written into it
 export async function helperInstaller(req: Request, res: Response) {
-  const origin = originOf(req, req.query.origin);
+  const origin = originOf(req);
   if (!origin) return res.status(400).json({ error: 'The address of this SAIL server could not be worked out.' });
-  const template = fs.readFileSync(path.join(helperDir(), 'install-sail-form-helper.cmd.template'), 'utf8');
+  const template = formHelperInstallerTemplate();
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Disposition', 'attachment; filename="Install-SAIL-Form-Helper.cmd"');
   res.setHeader('Cache-Control', 'no-store');

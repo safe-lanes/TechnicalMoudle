@@ -4,7 +4,7 @@
 #   - keeps a copy of the form in the user's own folder only while the form is open, and removes it afterwards
 #   - changes no Windows or Office setting; needs no internet, only the SAIL server
 # Written for Windows PowerShell 2.0 and later (part of Windows). Version line is read by the installer:
-# HelperVersion: 1.0.0
+# HelperVersion: 1.0.1
 param(
   [string]$Link = '',
   [switch]$NoOpen,                # automated check: do not start Word or Excel
@@ -79,6 +79,17 @@ try {
   $parts = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)).Split('|')
   if ($parts.Length -lt 2 -or $parts[0] -notmatch '^https?://[A-Za-z0-9\.\-]+(:\d+)?(/[A-Za-z0-9\-_/]*)?$' -or $parts[1] -notmatch '^[0-9a-f]{64}$') { throw 'The link from SAIL is not valid.' }
   $script:server = $parts[0].TrimEnd('/'); $script:session = $parts[1]
+  # Only SAIL servers this helper was installed from are trusted: a link from anywhere else is refused, so a web
+  # page cannot make this PC fetch and open a file from another server.
+  $trusted = @()
+  $serversFile = Join-Path $root 'servers.txt'
+  if (Test-Path -LiteralPath $serversFile) { $trusted = @(Get-Content -LiteralPath $serversFile | ForEach-Object { $_.Trim().TrimEnd('/') } | Where-Object { $_ }) }
+  $known = $false
+  foreach ($t in $trusted) { if ([string]::Equals($t, $script:server, [StringComparison]::OrdinalIgnoreCase)) { $known = $true } }
+  if (-not $known) {
+    Say ("REFUSED: link to a server this helper was not installed from: " + $script:server)
+    throw 'This link does not come from the SAIL server this helper was installed from. Install SAIL Form Helper from this SAIL server first.'
+  }
   $script:tenant = ''; if ($parts.Length -ge 3) { $script:tenant = $parts[2] }
 
   $info = Call 'GET' '/form-helper/session' $null $null $null

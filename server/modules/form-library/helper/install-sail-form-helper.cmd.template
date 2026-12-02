@@ -26,6 +26,9 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+rem The helper only talks to SAIL servers it was installed from: remember this one.
+findstr /x /c:"%SERVER%" "%DIR%\servers.txt" >nul 2>&1
+if errorlevel 1 >>"%DIR%\servers.txt" echo %SERVER%
 reg add "HKCU\Software\Classes\sailform" /ve /d "URL:SAIL Form Helper" /f >nul
 reg add "HKCU\Software\Classes\sailform" /v "URL Protocol" /d "" /f >nul
 reg add "HKCU\Software\Classes\sailform\shell\open\command" /ve /d "\"%PS%\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%DIR%\sail-form-helper.ps1\" \"%%1\"" /f >nul
