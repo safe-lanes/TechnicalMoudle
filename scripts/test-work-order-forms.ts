@@ -115,7 +115,7 @@ let job: any = null; let hidden: string[] = [];
   const P = `${TAG}-PERMIT`; const C = `${TAG}-CHECK`; const G = `${TAG}-GAS`;
 
   hr('1. a Work Order generated on the vessel takes its own form list');
-  const gen = await call(SHIP, 'POST', `/jobs/${job.juuid}/generate-wo`, {}, CE);
+  const gen = await call(SHIP, 'POST', `/jobs/${job.juuid}/generate-wo`, { reason: 'Planning' }, CE);
   const wo = (shipSql(`SELECT wouuid||'|'||coalesce(work_order_no,'')||'|'||status FROM work_orders WHERE job_id='${job.juuid}' AND coalesce(is_deleted,false)=false ORDER BY created_at DESC LIMIT 1`) || '').split('|');
   const WO = wo[0]; const WONO = wo[1];
   check('work order generated on the vessel', gen.status < 300 && !!WO, { status: gen.status, body: gen.json ?? gen.text.slice(0, 200) });

@@ -1,4 +1,5 @@
 import { uploadDocumentWithScanFeedback, documentScanSuccess } from '@/lib/documentUploadScan';
+import WorkOrderFormsSection from "@/components/WorkOrderFormsSection";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { isVisibleMaintenanceHistory } from "@shared/workOrders/maintenanceHistoryVisibility";
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY, calculateMissedCycles, formatRelativeTime, formatRHWithSeparators, formatWorkOrderDateDDMMYYYY, workOrderOverdueCompletionMessage } from "@shared/dateUtils";
@@ -534,6 +535,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const [deleteDocumentDialogOpen, setDeleteDocumentDialogOpen] = useState(false);
   const [documentToDelete, setDocumentToDelete] = useState<{type: string, fileKey: string, documentId?: string} | null>(null);
   const [uploadingDocType, setUploadingDocType] = useState<string | null>(null);
+  // Migration 200: forms configured on the work order replace the B1.2 / B1.3 Yes / No / NA rows of their section.
+  const [woFormCounts, setWoFormCounts] = useState({ safety: 0, operational: 0 });
   const [woDocuments, setWoDocuments] = useState<Array<{id: string, workOrderId: string, documentType: string, fileName: string, fileKey: string, fileType: string, fileSize: number, uploadedBy: string, uploadedAt: string}>>([]);
   const [previewDoc, setPreviewDoc] = useState<{id: string, fileName: string, fileType: string, fileSize?: number, fetchUrl?: string} | null>(null);
   // Pending attachments (Unplanned WO create): files queued BEFORE a WO id exists, then flushed at
@@ -2795,8 +2798,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       if (!draftIntent) {
         const b1Warnings: string[] = [];
         if (executionData.riskAssessment === 'No') b1Warnings.push('Risk Assessment');
-        if (executionData.safetyChecklists === 'No') b1Warnings.push('Safety Checklists');
-        if (executionData.operationalForms === 'No') b1Warnings.push('Operational Forms');
+        if (executionData.safetyChecklists === 'No' && woFormCounts.safety === 0) b1Warnings.push('Safety Checklists');
+        if (executionData.operationalForms === 'No' && woFormCounts.operational === 0) b1Warnings.push('Operational Forms');
         if (b1Warnings.length > 0) {
           hardErrors.push(`${b1Warnings.join(', ')} ${b1Warnings.length === 1 ? 'is' : 'are'} marked as "No". Please complete the required assessments or select "NA" if not applicable.`);
         }
@@ -3696,8 +3699,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
       const b1Warnings: string[] = [];
       if (executionData.riskAssessment === 'No') b1Warnings.push('Risk Assessment');
-      if (executionData.safetyChecklists === 'No') b1Warnings.push('Safety Checklists');
-      if (executionData.operationalForms === 'No') b1Warnings.push('Operational Forms');
+      if (executionData.safetyChecklists === 'No' && woFormCounts.safety === 0) b1Warnings.push('Safety Checklists');
+      if (executionData.operationalForms === 'No' && woFormCounts.operational === 0) b1Warnings.push('Operational Forms');
       if (b1Warnings.length > 0) {
         submissionErrors.push(
           `${b1Warnings.join(', ')} ${b1Warnings.length === 1 ? 'is' : 'are'} marked as "No". Please complete the required assessments or select "NA" if not applicable.`
@@ -5769,7 +5772,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
               </div>
 
-              {/* B1.2 Safety Checklists */}
+              {/* B1.2 Safety Checklists (hidden when the work order has safety forms: they replace the Yes / No / NA) */}
+              {woFormCounts.safety === 0 && (
               <div className="flex items-center justify-between py-3 border-b border-gray-100" data-testid="WOF.B1.10"><Marker id="WOF.B1.10" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.11"><Marker id="WOF.B1.11" />B1.2 Safety Checklists Completed (As applicable): <span className="text-red-500">*</span></Label>
                 <div className="flex items-center gap-4">
@@ -5842,7 +5846,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
               </div>
 
-              {/* B1.3 Operational Forms */}
+              )}
+
+              {/* B1.3 Operational Forms (hidden when the work order has operational forms) */}
+              {woFormCounts.operational === 0 && (
               <div className="flex items-center justify-between py-3" data-testid="WOF.B1.17"><Marker id="WOF.B1.17" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.18"><Marker id="WOF.B1.18" />B1.3 Operational Forms Completed (As applicable): <span className="text-red-500">*</span></Label>
                 <div className="flex items-center gap-4">
@@ -5914,6 +5921,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                   {renderPendingItems('operationalForm')}
                 </div>
               </div>
+              )}
+
+              {/* Forms of the work order (migration 200): B1.2.n safety and B1.3.n operational forms */}
+              <WorkOrderFormsSection workOrderId={workOrderId} onCounts={setWoFormCounts} />
             </div>
           </SectionBlock>
 

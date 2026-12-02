@@ -1,6 +1,7 @@
 // Forms Master, reworked (mig 198, 2-Dec-2026): the form library. Office only (the service refuses on a vessel).
 // All paths start with /form-library and carry distinct segments, so no :param shadows another route.
-import { Router, type Request, type Response, type NextFunction } from 'express';
+import express, { Router, type Request, type Response, type NextFunction } from 'express';
+import { formHelperTenantGuard } from '../../middleware/formHelperTenantGuard';
 import multer from 'multer';
 import { asyncHandler } from '../shared/middleware';
 import { requirePermission } from '../../middleware/permissions';
@@ -62,5 +63,17 @@ router.post('/work-order-forms/:wofuuid/complete', asyncHandler(ctrl.completeWor
 router.post('/work-order-forms/:wofuuid/reopen', asyncHandler(ctrl.reopenWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/discard', asyncHandler(ctrl.discardWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/copies', asyncHandler(ctrl.addWorkOrderFormCopy));
+
+// ── SAIL Form Helper (Stage 4). The session is opened by the signed-in user from the browser; the /form-helper
+// routes are called by the helper program on the PC with the session code (no user login), and are routed to the
+// right company by formHelperTenantGuard on a multi-company installation.
+router.post('/work-order-forms/:wofuuid/sessions', asyncHandler(ctrl.openWorkOrderFormSession));
+const helperBody = express.raw({ type: 'application/octet-stream', limit: FORM_LIBRARY_MAX_FILE_BYTES + 1024 });
+router.get('/form-helper/installer', formHelperTenantGuard, asyncHandler(ctrl.helperInstaller));
+router.get('/form-helper/script', formHelperTenantGuard, asyncHandler(ctrl.helperScript));
+router.get('/form-helper/session', formHelperTenantGuard, asyncHandler(ctrl.helperSession));
+router.get('/form-helper/file', formHelperTenantGuard, asyncHandler(ctrl.helperFile));
+router.post('/form-helper/save', formHelperTenantGuard, helperBody, asyncHandler(ctrl.helperSave));
+router.post('/form-helper/finish', formHelperTenantGuard, asyncHandler(ctrl.helperFinish));
 
 export default router;

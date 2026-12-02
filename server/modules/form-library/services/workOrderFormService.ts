@@ -355,3 +355,15 @@ export async function addCopy(wofuuid: string, actor: Actor): Promise<WorkOrderF
   await addEvent(copy, 'copy_added', actor);
   return copy;
 }
+
+/**
+ * For the SAIL Form Helper: checks that the form can be edited here and now (same checks as a save) and says which
+ * file name the editor will see.
+ */
+export async function assertEditable(wofuuid: string, actor: Actor): Promise<{ fileName: string; formName: string; state: string }> {
+  const { row, wo } = await loadForWrite(wofuuid, actor);
+  if (row.state === 'completed') throw new ConflictError('The form is marked as completed. Use Reopen for editing to change it.', { code: 'WO_FORM_COMPLETED' });
+  const extension = await requiredExtension(row);
+  if (!extension) throw new NotFoundError('The blank form is not available.');
+  return { fileName: row.state !== 'blank' && row.fileName ? row.fileName : workOrderFileName(wo, row, extension), formName: row.formName, state: row.state };
+}

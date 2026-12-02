@@ -5,6 +5,10 @@ import type { AuthenticatedRequest } from '../../../middleware/auth';
 import * as svc from '../services/formLibraryService';
 import * as jobForms from '../services/jobFormService';
 import * as woForms from '../services/workOrderFormService';
+import * as helperSessions from '../services/formHelperSessionService';
+import { captureTenantFromReq } from '../../../utils/tenantConnectionManager';
+import * as fs from 'fs';
+import * as path from 'path';
 import { FileScanError } from '../../../services/fileScanService';
 import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
@@ -44,7 +48,7 @@ export async function formDetails(req: Request, res: Response) {
 export async function createForm(req: Request, res: Response) {
   const body = { formId: req.body?.formId, formName: req.body?.formName, category: req.body?.category,
     groupUuid: req.body?.groupUuid ? String(req.body.groupUuid) : null };
-  await withScan(res, (onScan) => svc.createForm(body, uploaded(req), actor(req), onScan), 201);
+  await withScan(res, (onScan) => captureTenantFromReq(req)(() => svc.createForm(body, uploaded(req), actor(req), onScan)), 201);
 }
 
 // PUT /form-library/forms/:fluuid { formId, formName, category, groupUuid }
@@ -59,7 +63,7 @@ export async function deleteForm(req: Request, res: Response) {
 
 // POST /form-library/forms/:fluuid/revisions (multipart: file) — Attach: the next revision
 export async function addRevision(req: Request, res: Response) {
-  await withScan(res, (onScan) => svc.addRevision(req.params.fluuid, uploaded(req), actor(req), onScan), 201);
+  await withScan(res, (onScan) => captureTenantFromReq(req)(() => svc.addRevision(req.params.fluuid, uploaded(req), actor(req), onScan)), 201);
 }
 
 // GET /form-library/revisions/:flruuid/download
@@ -149,8 +153,11 @@ export async function downloadWorkOrderForm(req: Request, res: Response) {
 // POST /work-order-forms/:wofuuid/upload (multipart: file) — "Cannot open in Word?": the filled form becomes a Draft
 export async function uploadWorkOrderForm(req: Request, res: Response) {
   try {
-    const row = await woForms.saveFile(req.params.wofuuid, uploaded(req), woActor(req), 'upload');
-    res.status(201).json(await formsOf(req, row.workOrderId));
+    const list = await captureTenantFromReq(req)(async () => {
+      const row = await woForms.saveFile(req.params.wofuuid, uploaded(req), woActor(req), 'upload');
+      return formsOf(req, row.workOrderId);
+    });
+    res.status(201).json(list);
   } catch (error) {
     if (!(error instanceof FileScanError)) throw error;
     res.status(error.statusCode).json({ error: error.message, code: error.code });
@@ -171,4 +178,70 @@ export async function discardWorkOrderForm(req: Request, res: Response) {
 // POST /work-order-forms/:wofuuid/copies — Save as new copy
 export async function addWorkOrderFormCopy(req: Request, res: Response) {
   res.status(201).json(await formsOf(req, (await woForms.addCopy(req.params.wofuuid, woActor(req))).workOrderId));
+}
+
+// ── SAIL Form Helper (Stage 4): edit sessions ──
+
+const ORIGIN = /^https?:\/\/[A-Za-z0-9.\-]+(:\d{1,5})?$/;
+/** The address the user's browser reaches SAIL at; the helper on the same PC uses the same one. */
+function originOf(req: Request, given: unknown): string {
+  if (typeof given === 'string' && ORIGIN.test(given)) return given;
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol).split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  const fallback = `${proto}://${host}`;
+  return ORIGIN.test(fallback) ? fallback : '';
+}
+const base64url = (text: string) => Buffer.from(text, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const sessionToken = (req: Request) => { const v = req.headers['x-form-session']; return typeof v === 'string' ? v : undefined; };
+const helperDir = () => path.resolve(process.cwd(), 'server', 'modules', 'form-library', 'helper');
+
+// POST /work-order-forms/:wofuuid/sessions { origin? } — Open / Edit: returns the link that starts the helper
+export async function openWorkOrderFormSession(req: Request, res: Response) {
+  const origin = originOf(req, req.body?.origin);
+  if (!origin) return res.status(400).json({ error: 'The address of this SAIL server could not be worked out.' });
+  const { token, fileName } = await helperSessions.openSession(req.params.wofuuid, woActor(req));
+  const tenant = String((req as Request & { tenantDomain?: string }).tenantDomain || '');
+  res.status(201).json({ launchUrl: `sailform://open?d=${base64url(`${origin}/technical/api|${token}|${tenant}`)}`, fileName });
+}
+// GET /form-helper/session — what the helper is editing (also its sign of life)
+export async function helperSession(req: Request, res: Response) {
+  res.json(await captureTenantFromReq(req)(() => helperSessions.describe(sessionToken(req))));
+}
+// GET /form-helper/file — the file to open
+export async function helperFile(req: Request, res: Response) {
+  const { buffer, contentType } = await captureTenantFromReq(req)(() => helperSessions.fetchFile(sessionToken(req)));
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buffer);
+}
+// POST /form-helper/save (raw body = the file, header X-Form-File-Name) — a Save in Word or Excel
+export async function helperSave(req: Request, res: Response) {
+  const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const name = typeof req.headers['x-form-file-name'] === 'string' ? req.headers['x-form-file-name'] : '';
+  try {
+    res.json(await captureTenantFromReq(req)(() => helperSessions.saveFromHelper(sessionToken(req), body, name)));
+  } catch (error) {
+    if (!(error instanceof FileScanError)) throw error;
+    res.status(error.statusCode === 422 ? 422 : 503).json({ error: error.message, code: error.code });
+  }
+}
+// POST /form-helper/finish — the editor was closed
+export async function helperFinish(req: Request, res: Response) {
+  res.json(await captureTenantFromReq(req)(() => helperSessions.finish(sessionToken(req))));
+}
+// GET /form-helper/script — the helper itself (the installer copies it to the PC)
+export async function helperScript(_req: Request, res: Response) {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(fs.readFileSync(path.join(helperDir(), 'sail-form-helper.ps1')));
+}
+// GET /form-helper/installer?origin= — the installer, with this SAIL server's address written into it
+export async function helperInstaller(req: Request, res: Response) {
+  const origin = originOf(req, req.query.origin);
+  if (!origin) return res.status(400).json({ error: 'The address of this SAIL server could not be worked out.' });
+  const template = fs.readFileSync(path.join(helperDir(), 'install-sail-form-helper.cmd.template'), 'utf8');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', 'attachment; filename="Install-SAIL-Form-Helper.cmd"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(template.replace('{{SERVER}}', `${origin}/technical/api`).replace(/\r?\n/g, '\r\n'));
 }
