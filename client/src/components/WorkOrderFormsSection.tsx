@@ -44,9 +44,14 @@ interface Props {
   workOrderId: string | undefined;
   /** Tells the page how many forms each section has, so it can hide the old Yes / No / NA rows. */
   onCounts?: (counts: { safety: number; operational: number }) => void;
+  /**
+   * Which part to draw, so each list sits at its own place in B1: the safety forms at B1.2, the operational forms
+   * at B1.3, and the lock notes after both. Without it everything is drawn together.
+   */
+  part?: "safety" | "operational" | "notes";
 }
 
-export default function WorkOrderFormsSection({ workOrderId, onCounts }: Props) {
+export default function WorkOrderFormsSection({ workOrderId, onCounts, part }: Props) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const listUrl = workOrderId ? `${API}/work-orders/${encodeURIComponent(workOrderId)}/forms` : null;
@@ -57,12 +62,14 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts }: Props) 
   useEffect(() => { onCounts?.({ safety, operational }); }, [safety, operational]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!workOrderId || !data || safety + operational === 0) return null;
+  if (part === "safety" && safety === 0) return null;
+  if (part === "operational" && operational === 0) return null;
   const all = [...data.safety, ...data.operational];
   const openForm = openId ? all.find((f) => f.wofuuid === openId) ?? null : null;
   const refresh = () => qc.invalidateQueries({ queryKey: [listUrl] });
 
   return <div className="space-y-4 pt-2" data-testid="work-order-forms-section">
-    {SECTIONS.map((section) => {
+    {SECTIONS.filter((section) => !part || part === section.key).map((section) => {
       const rows = data[section.key];
       if (rows.length === 0) return null;
       return <div key={section.key} className="border-b border-gray-100 pb-3 last:border-b-0">
@@ -83,12 +90,14 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts }: Props) 
         </div>
       </div>;
     })}
+    {(!part || part === "notes") && <>
     {!data.gate.workAllowed && <p className="flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="wo-forms-work-lock">
       <Lock className="h-4 w-4 shrink-0" />{data.gate.workLockReason}</p>}
     {data.gate.workAllowed && !data.gate.submitAllowed && <p className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900" data-testid="wo-forms-submit-block">
       <Info className="mt-0.5 h-4 w-4 shrink-0" />Before submitting: {data.gate.submitBlockReasons.join("; ")}.</p>}
     {data.gate.overrideWarnings.map((w) => <p key={w} className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"><Info className="mt-0.5 h-4 w-4 shrink-0" />{w}</p>)}
     {!data.editableHere && <p className="flex items-center gap-1 text-xs text-gray-500"><Info className="h-3 w-3" />These forms are filled on the vessel. The office can read a form once it is completed.</p>}
+    </>}
 
     {openForm && <FormDialog form={openForm} onClose={() => setOpenId(null)} onChanged={refresh} toast={toast} />}
   </div>;

@@ -5773,6 +5773,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               </div>
 
               {/* B1.2 Safety Checklists (hidden when the work order has safety forms: they replace the Yes / No / NA) */}
+              <WorkOrderFormsSection workOrderId={workOrderId} part="safety" onCounts={setWoFormCounts} />
               {woFormCounts.safety === 0 && (
               <div className="flex items-center justify-between py-3 border-b border-gray-100" data-testid="WOF.B1.10"><Marker id="WOF.B1.10" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.11"><Marker id="WOF.B1.11" />B1.2 Safety Checklists Completed (As applicable): <span className="text-red-500">*</span></Label>
@@ -5849,6 +5850,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               )}
 
               {/* B1.3 Operational Forms (hidden when the work order has operational forms) */}
+              <WorkOrderFormsSection workOrderId={workOrderId} part="operational" />
               {woFormCounts.operational === 0 && (
               <div className="flex items-center justify-between py-3" data-testid="WOF.B1.17"><Marker id="WOF.B1.17" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.18"><Marker id="WOF.B1.18" />B1.3 Operational Forms Completed (As applicable): <span className="text-red-500">*</span></Label>
@@ -5923,8 +5925,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               </div>
               )}
 
-              {/* Forms of the work order (migration 200): B1.2.n safety and B1.3.n operational forms */}
-              <WorkOrderFormsSection workOrderId={workOrderId} onCounts={setWoFormCounts} />
+              {/* Forms of the work order (migration 200): the lock notes, after both lists */}
+              <WorkOrderFormsSection workOrderId={workOrderId} part="notes" />
             </div>
           </SectionBlock>
 
