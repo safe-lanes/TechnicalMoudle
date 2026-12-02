@@ -2385,6 +2385,62 @@ export const insertJobWorkInstructionLinkSchema = createInsertSchema(jobWorkInst
 export type InsertJobWorkInstructionLink = z.infer<typeof insertJobWorkInstructionLinkSchema>;
 export type JobWorkInstructionLink = typeof jobWorkInstructionLinks.$inferSelect;
 
+// ── Forms Master, reworked (mig 198, 2-Dec-2026): the form library of the Office Review and Forms task ──
+// Office only: not synced to vessels (a vessel receives a form only through a Job that uses it). These tables do
+// not reference the earlier catalogue (pms_form_groups / pms_form_categories / pms_forms_master), which stays hidden.
+export const pmsFormLibraryGroups = pgTable("pms_form_library_groups", {
+  flguuid: text("flguuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  groupKey: text("group_key").notNull(), // A, B, C ... assigned by the server; never reused
+  groupName: text("group_name").notNull(),
+  displayOrder: integer("display_order").notNull().default(0),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+});
+export type PmsFormLibraryGroup = typeof pmsFormLibraryGroups.$inferSelect;
+export type InsertPmsFormLibraryGroup = typeof pmsFormLibraryGroups.$inferInsert;
+
+export const pmsFormLibrary = pgTable("pms_form_library", {
+  fluuid: text("fluuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  formId: text("form_id").notNull(), // typed by the user; unique among active forms
+  formName: text("form_name").notNull(),
+  groupUuid: text("group_uuid"), // pmsFormLibraryGroups.flguuid; null = no group
+  category: text("category").notNull(), // 'safety' | 'operational'
+  formType: text("form_type").notNull().default("file"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+}, (table) => ({
+  groupIdx: index("idx_form_library_group").on(table.groupUuid, table.isDeleted),
+  categoryIdx: index("idx_form_library_category").on(table.category, table.isDeleted),
+}));
+export type PmsFormLibraryForm = typeof pmsFormLibrary.$inferSelect;
+export type InsertPmsFormLibraryForm = typeof pmsFormLibrary.$inferInsert;
+
+// One row per revision of a form's Word or Excel file. Never deleted; exactly one current revision per form.
+export const pmsFormLibraryRevisions = pgTable("pms_form_library_revisions", {
+  flruuid: text("flruuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  formUuid: text("form_uuid").notNull(), // pmsFormLibrary.fluuid
+  revisionNo: integer("revision_no").notNull(), // 0, 1, 2 ...
+  revisionDate: timestamp("revision_date", { withTimezone: true }).notNull().defaultNow(),
+  fileName: text("file_name").notNull(),
+  fileKey: text("file_key").notNull(), // private storage key — never a public URL
+  storageBackend: text("storage_backend").notNull().default("local"), // 'local' | 'object'
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sha256: text("sha256").notNull(),
+  isCurrent: boolean("is_current").notNull().default(false),
+  uploadedByUuid: text("uploaded_by_uuid"),
+  uploadedAt: timestamp("uploaded_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+export type PmsFormLibraryRevision = typeof pmsFormLibraryRevisions.$inferSelect;
+export type InsertPmsFormLibraryRevision = typeof pmsFormLibraryRevisions.$inferInsert;
+
 // Component Class Regulatory Table - Classification and regulatory survey data (multiple rows per component)
 export const componentClassRegulatory = pgTable("component_class_regulatory", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),

@@ -112,6 +112,12 @@ import {
   type JobWorkInstructionLink,
   type InsertJobWorkInstructionFile,
   type InsertJobWorkInstructionLink,
+  type PmsFormLibraryGroup,
+  type InsertPmsFormLibraryGroup,
+  type PmsFormLibraryForm,
+  type InsertPmsFormLibraryForm,
+  type PmsFormLibraryRevision,
+  type InsertPmsFormLibraryRevision,
   componentClassRegulatory,
   type ComponentClassRegulatory,
   insertComponentClassRegulatorySchema,
@@ -577,6 +583,23 @@ export interface IStorage {
   findActiveJobWorkInstructionLink(jobId: string, fileUuid: string): Promise<JobWorkInstructionLink | undefined>;
   createJobWorkInstructionLink(data: InsertJobWorkInstructionLink): Promise<JobWorkInstructionLink>;
   setJobWorkInstructionLinkDeleted(jwluuid: string, isDeleted: boolean, actorUuid: string | null): Promise<JobWorkInstructionLink>;
+
+  // Forms Master, reworked (mig 198): the form library (office only, not synced)
+  listFormLibraryGroups(includeDeleted?: boolean): Promise<PmsFormLibraryGroup[]>;
+  getFormLibraryGroup(flguuid: string): Promise<PmsFormLibraryGroup | undefined>;
+  createFormLibraryGroup(groupName: string, nextKey: (usedKeys: string[]) => string, actorUuid: string | null): Promise<PmsFormLibraryGroup>;
+  updateFormLibraryGroup(flguuid: string, patch: Partial<Pick<InsertPmsFormLibraryGroup, 'groupName' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryGroup | undefined>;
+  countFormLibraryFormsInGroup(flguuid: string): Promise<number>;
+  listFormLibraryForms(filter: { search?: string; group?: string; category?: string; page: number; pageSize: number }): Promise<{
+    rows: Array<{ form: PmsFormLibraryForm; group: PmsFormLibraryGroup | null; revision: PmsFormLibraryRevision | null }>; total: number }>;
+  getFormLibraryForm(fluuid: string): Promise<{ form: PmsFormLibraryForm; group: PmsFormLibraryGroup | null } | undefined>;
+  findActiveFormLibraryFormByFormId(formId: string): Promise<PmsFormLibraryForm | undefined>;
+  createFormLibraryForm(data: InsertPmsFormLibraryForm): Promise<PmsFormLibraryForm>;
+  updateFormLibraryForm(fluuid: string, patch: Partial<Pick<InsertPmsFormLibraryForm, 'formId' | 'formName' | 'groupUuid' | 'category' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryForm | undefined>;
+  listFormLibraryRevisions(formUuid: string): Promise<PmsFormLibraryRevision[]>;
+  getFormLibraryRevision(flruuid: string): Promise<PmsFormLibraryRevision | undefined>;
+  addFormLibraryRevision(formUuid: string,
+    buildRow: (revisionNo: number) => Promise<Omit<InsertPmsFormLibraryRevision, 'formUuid' | 'revisionNo' | 'isCurrent'>>): Promise<PmsFormLibraryRevision>;
   
   // Component Class Regulatory methods
   getComponentClassRegulatory(componentId: string): Promise<any[]>;

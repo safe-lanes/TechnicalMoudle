@@ -1,0 +1,45 @@
+// Forms Master, reworked (mig 198, 2-Dec-2026): the form library. Office only (the service refuses on a vessel).
+// All paths start with /form-library and carry distinct segments, so no :param shadows another route.
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import multer from 'multer';
+import { asyncHandler } from '../shared/middleware';
+import { requirePermission } from '../../middleware/permissions';
+import * as ctrl from './controllers/formLibraryController';
+import { FORM_LIBRARY_MAX_FILE_BYTES } from '@shared/pmsFormLibraryContracts';
+
+const router = Router();
+
+// requirePermission passes through unless enforcement is switched on (see middleware/permissions.ts). The real
+// gate today is in the service: office installation and Office user. The resource name is the Forms Master menu id.
+const canCreate = requirePermission('pms-forms-master', 'create');
+const canEdit = requirePermission('pms-forms-master', 'edit');
+const canDelete = requirePermission('pms-forms-master', 'delete');
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: FORM_LIBRARY_MAX_FILE_BYTES, files: 1 } });
+/** One optional file in the field "file"; an oversize file is answered in plain words instead of a 500. */
+function formFile(req: Request, res: Response, next: NextFunction) {
+  upload.single('file')(req, res, (err: unknown) => {
+    if (!err) return next();
+    const code = (err as { code?: string })?.code;
+    if (code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ error: `The file is larger than ${FORM_LIBRARY_MAX_FILE_BYTES / 1024 / 1024} MB.`, details: { code: 'FORM_FILE_TOO_LARGE' } });
+    }
+    return res.status(400).json({ error: 'The upload could not be read. Choose one Word or Excel file.', details: { code: 'FORM_FILE_UPLOAD' } });
+  });
+}
+
+router.get('/form-library/groups', asyncHandler(ctrl.listGroups));
+router.post('/form-library/groups', canCreate, asyncHandler(ctrl.createGroup));
+router.put('/form-library/groups/:flguuid', canEdit, asyncHandler(ctrl.renameGroup));
+router.delete('/form-library/groups/:flguuid', canDelete, asyncHandler(ctrl.deleteGroup));
+
+router.get('/form-library/revisions/:flruuid/download', asyncHandler(ctrl.downloadRevision));
+
+router.get('/form-library/forms', asyncHandler(ctrl.listForms));
+router.post('/form-library/forms', canCreate, formFile, asyncHandler(ctrl.createForm));
+router.post('/form-library/forms/:fluuid/revisions', canEdit, formFile, asyncHandler(ctrl.addRevision));
+router.get('/form-library/forms/:fluuid', asyncHandler(ctrl.formDetails));
+router.put('/form-library/forms/:fluuid', canEdit, asyncHandler(ctrl.updateForm));
+router.delete('/form-library/forms/:fluuid', canDelete, asyncHandler(ctrl.deleteForm));
+
+export default router;

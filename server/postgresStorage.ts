@@ -52,6 +52,15 @@ import {
   type JobWorkInstructionLink,
   type InsertJobWorkInstructionFile,
   type InsertJobWorkInstructionLink,
+  pmsFormLibraryGroups,
+  pmsFormLibrary,
+  pmsFormLibraryRevisions,
+  type PmsFormLibraryGroup,
+  type InsertPmsFormLibraryGroup,
+  type PmsFormLibraryForm,
+  type InsertPmsFormLibraryForm,
+  type PmsFormLibraryRevision,
+  type InsertPmsFormLibraryRevision,
   componentClassRegulatory,
   componentMaintenanceHistory,
   componentRequisitions,
@@ -2446,6 +2455,132 @@ export class PostgresStorage {
     try { await logFieldChanges('job_work_instruction_links', row.jwluuid, row.vesselId, before, row, actorUuid || 'system'); }
     catch (e) { console.error('[FieldLogger] jwi link delete/restore:', e); }
     return row;
+  }
+
+  // ── Forms Master, reworked (mig 198): the form library. Office only, not synced, so no field logs. ──────────
+
+  async listFormLibraryGroups(includeDeleted = false): Promise<PmsFormLibraryGroup[]> {
+    const db = await getDb();
+    return db.select().from(pmsFormLibraryGroups)
+      .where(includeDeleted ? sql`true` : eq(pmsFormLibraryGroups.isDeleted, false))
+      .orderBy(asc(pmsFormLibraryGroups.displayOrder), asc(pmsFormLibraryGroups.groupKey));
+  }
+
+  async getFormLibraryGroup(flguuid: string): Promise<PmsFormLibraryGroup | undefined> {
+    const db = await getDb();
+    return (await db.select().from(pmsFormLibraryGroups).where(eq(pmsFormLibraryGroups.flguuid, flguuid)).limit(1))[0];
+  }
+
+  /** The key (A, B, C ...) is taken inside the transaction, so two simultaneous creates cannot get the same key. */
+  async createFormLibraryGroup(groupName: string, nextKey: (usedKeys: string[]) => string, actorUuid: string | null): Promise<PmsFormLibraryGroup> {
+    const db = await getDb();
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('pms_form_library_groups', 0))`);
+      const existing = await tx.select({ key: pmsFormLibraryGroups.groupKey, order: pmsFormLibraryGroups.displayOrder }).from(pmsFormLibraryGroups);
+      const [row] = await tx.insert(pmsFormLibraryGroups).values({
+        groupKey: nextKey(existing.map((e) => e.key)), groupName,
+        displayOrder: existing.reduce((max, e) => Math.max(max, e.order), 0) + 1,
+        createdByUuid: actorUuid, updatedByUuid: actorUuid,
+      }).returning();
+      return row;
+    });
+  }
+
+  async updateFormLibraryGroup(flguuid: string, patch: Partial<Pick<InsertPmsFormLibraryGroup, 'groupName' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryGroup | undefined> {
+    const db = await getDb();
+    const [row] = await db.update(pmsFormLibraryGroups).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid })
+      .where(eq(pmsFormLibraryGroups.flguuid, flguuid)).returning();
+    return row;
+  }
+
+  async countFormLibraryFormsInGroup(flguuid: string): Promise<number> {
+    const db = await getDb();
+    const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(pmsFormLibrary)
+      .where(and(eq(pmsFormLibrary.groupUuid, flguuid), eq(pmsFormLibrary.isDeleted, false)));
+    return r?.n ?? 0;
+  }
+
+  async listFormLibraryForms(filter: { search?: string; group?: string; category?: string; page: number; pageSize: number }) {
+    const db = await getDb();
+    const conditions = [eq(pmsFormLibrary.isDeleted, false)];
+    if (filter.category) conditions.push(eq(pmsFormLibrary.category, filter.category));
+    if (filter.group === 'none') conditions.push(isNull(pmsFormLibrary.groupUuid));
+    else if (filter.group) conditions.push(eq(pmsFormLibrary.groupUuid, filter.group));
+    const term = filter.search?.trim();
+    if (term) {
+      const like = `%${term.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+      conditions.push(or(ilike(pmsFormLibrary.formId, like), ilike(pmsFormLibrary.formName, like))!);
+    }
+    const where = and(...conditions);
+    const [count] = await db.select({ n: sql<number>`count(*)::int` }).from(pmsFormLibrary).where(where);
+    const rows = await db.select({ form: pmsFormLibrary, group: pmsFormLibraryGroups, revision: pmsFormLibraryRevisions })
+      .from(pmsFormLibrary)
+      .leftJoin(pmsFormLibraryGroups, eq(pmsFormLibraryGroups.flguuid, pmsFormLibrary.groupUuid))
+      .leftJoin(pmsFormLibraryRevisions, and(eq(pmsFormLibraryRevisions.formUuid, pmsFormLibrary.fluuid), eq(pmsFormLibraryRevisions.isCurrent, true)))
+      .where(where)
+      .orderBy(sql`lower(${pmsFormLibrary.formId})`)
+      .limit(filter.pageSize).offset((filter.page - 1) * filter.pageSize);
+    return { rows, total: count?.n ?? 0 };
+  }
+
+  async getFormLibraryForm(fluuid: string) {
+    const db = await getDb();
+    return (await db.select({ form: pmsFormLibrary, group: pmsFormLibraryGroups })
+      .from(pmsFormLibrary)
+      .leftJoin(pmsFormLibraryGroups, eq(pmsFormLibraryGroups.flguuid, pmsFormLibrary.groupUuid))
+      .where(eq(pmsFormLibrary.fluuid, fluuid)).limit(1))[0];
+  }
+
+  async findActiveFormLibraryFormByFormId(formId: string): Promise<PmsFormLibraryForm | undefined> {
+    const db = await getDb();
+    return (await db.select().from(pmsFormLibrary)
+      .where(and(eq(pmsFormLibrary.isDeleted, false), sql`lower(btrim(${pmsFormLibrary.formId})) = lower(btrim(${formId}))`))
+      .limit(1))[0];
+  }
+
+  async createFormLibraryForm(data: InsertPmsFormLibraryForm): Promise<PmsFormLibraryForm> {
+    const db = await getDb();
+    const [row] = await db.insert(pmsFormLibrary).values(data).returning();
+    return row;
+  }
+
+  async updateFormLibraryForm(fluuid: string, patch: Partial<Pick<InsertPmsFormLibraryForm, 'formId' | 'formName' | 'groupUuid' | 'category' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryForm | undefined> {
+    const db = await getDb();
+    const [row] = await db.update(pmsFormLibrary).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid })
+      .where(eq(pmsFormLibrary.fluuid, fluuid)).returning();
+    return row;
+  }
+
+  async listFormLibraryRevisions(formUuid: string): Promise<PmsFormLibraryRevision[]> {
+    const db = await getDb();
+    return db.select().from(pmsFormLibraryRevisions).where(eq(pmsFormLibraryRevisions.formUuid, formUuid))
+      .orderBy(desc(pmsFormLibraryRevisions.revisionNo));
+  }
+
+  async getFormLibraryRevision(flruuid: string): Promise<PmsFormLibraryRevision | undefined> {
+    const db = await getDb();
+    return (await db.select().from(pmsFormLibraryRevisions).where(eq(pmsFormLibraryRevisions.flruuid, flruuid)).limit(1))[0];
+  }
+
+  /**
+   * Adds the next revision of a form and makes it the current one. The number is taken inside the transaction
+   * (Rev 0 for the first file, then 1, 2 ...), so two simultaneous uploads cannot get the same number.
+   * `buildRow` receives the number, so the caller can put it in the storage key before the row is written.
+   */
+  async addFormLibraryRevision(formUuid: string,
+    buildRow: (revisionNo: number) => Promise<Omit<InsertPmsFormLibraryRevision, 'formUuid' | 'revisionNo' | 'isCurrent'>>): Promise<PmsFormLibraryRevision> {
+    const db = await getDb();
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'pms_form_library:' + formUuid}, 0))`);
+      const [last] = await tx.select({ n: sql<number | null>`max(${pmsFormLibraryRevisions.revisionNo})` })
+        .from(pmsFormLibraryRevisions).where(eq(pmsFormLibraryRevisions.formUuid, formUuid));
+      const revisionNo = last?.n == null ? 0 : Number(last.n) + 1;
+      const data = await buildRow(revisionNo);
+      await tx.update(pmsFormLibraryRevisions).set({ isCurrent: false })
+        .where(and(eq(pmsFormLibraryRevisions.formUuid, formUuid), eq(pmsFormLibraryRevisions.isCurrent, true)));
+      const [row] = await tx.insert(pmsFormLibraryRevisions).values({ ...data, formUuid, revisionNo, isCurrent: true }).returning();
+      return row;
+    });
   }
 
   // ============= MODULE 3: COMPONENT CLASS REGULATORY =============

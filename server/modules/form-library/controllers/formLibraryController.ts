@@ -1,0 +1,87 @@
+// Forms Master, reworked (mig 198) — parse input, call the service, shape the response. Errors carrying a statusCode
+// (NotFound / Validation / Conflict / Forbidden) and Zod errors are turned into responses by asyncHandler.
+import type { Request, Response } from 'express';
+import type { AuthenticatedRequest } from '../../../middleware/auth';
+import * as svc from '../services/formLibraryService';
+import { FileScanError } from '../../../services/fileScanService';
+import { setFileScanHeaders } from '../../../services/fileScanHeaders';
+
+function actor(req: Request): svc.Actor {
+  const r = req as AuthenticatedRequest;
+  return {
+    userUuid: r.user?.userUuid ?? null,
+    role: r.rbac?.role ?? r.user?.role ?? '',
+    userType: r.rbac?.userType ?? r.user?.userType ?? null,
+  };
+}
+const uploaded = (req: Request) => (req as Request & { file?: Express.Multer.File }).file;
+
+/** A file the scanner did not pass is answered with the scanner's status, code and reference. */
+async function withScan(res: Response, run: (onScan: Parameters<typeof svc.addRevision>[3]) => Promise<unknown>, status: number) {
+  try {
+    res.status(status).json(await run((summary) => setFileScanHeaders(res, summary)));
+  } catch (error) {
+    if (!(error instanceof FileScanError)) throw error;
+    if (error.scan) setFileScanHeaders(res, error.scan);
+    res.status(error.statusCode).json({ error: error.message, code: error.code, ...(error.scan ? { scanRef: error.scan.scanRef } : {}) });
+  }
+}
+
+// GET /form-library/forms?search=&group=&category=&page=&pageSize=
+export async function listForms(req: Request, res: Response) {
+  res.json(await svc.listForms(req.query, actor(req)));
+}
+
+// GET /form-library/forms/:fluuid — the form with its revision history, newest first
+export async function formDetails(req: Request, res: Response) {
+  res.json(await svc.formDetails(req.params.fluuid));
+}
+
+// POST /form-library/forms (multipart: formId, formName, category, groupUuid?, file?) — the file becomes Rev 0
+export async function createForm(req: Request, res: Response) {
+  const body = { formId: req.body?.formId, formName: req.body?.formName, category: req.body?.category,
+    groupUuid: req.body?.groupUuid ? String(req.body.groupUuid) : null };
+  await withScan(res, (onScan) => svc.createForm(body, uploaded(req), actor(req), onScan), 201);
+}
+
+// PUT /form-library/forms/:fluuid { formId, formName, category, groupUuid }
+export async function updateForm(req: Request, res: Response) {
+  res.json(await svc.updateForm(req.params.fluuid, req.body, actor(req)));
+}
+
+// DELETE /form-library/forms/:fluuid — soft delete; refused while a Job uses the form
+export async function deleteForm(req: Request, res: Response) {
+  res.json(await svc.deleteForm(req.params.fluuid, actor(req)));
+}
+
+// POST /form-library/forms/:fluuid/revisions (multipart: file) — Attach: the next revision
+export async function addRevision(req: Request, res: Response) {
+  await withScan(res, (onScan) => svc.addRevision(req.params.fluuid, uploaded(req), actor(req), onScan), 201);
+}
+
+// GET /form-library/revisions/:flruuid/download
+export async function downloadRevision(req: Request, res: Response) {
+  const { buffer, fileName, contentType } = await svc.downloadRevision(req.params.flruuid);
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(buffer);
+}
+
+// GET /form-library/groups
+export async function listGroups(_req: Request, res: Response) {
+  res.json(await svc.listGroups());
+}
+// POST /form-library/groups { groupName } — the key (A, B, C ...) is assigned by the server
+export async function createGroup(req: Request, res: Response) {
+  res.status(201).json(await svc.createGroup(req.body, actor(req)));
+}
+// PUT /form-library/groups/:flguuid { groupName }
+export async function renameGroup(req: Request, res: Response) {
+  res.json(await svc.renameGroup(req.params.flguuid, req.body, actor(req)));
+}
+// DELETE /form-library/groups/:flguuid — refused while a form uses the group
+export async function deleteGroup(req: Request, res: Response) {
+  res.json(await svc.deleteGroup(req.params.flguuid, actor(req)));
+}
