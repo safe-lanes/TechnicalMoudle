@@ -961,6 +961,8 @@ function ComponentEditorSession({
       const payload = {
         name: componentData.componentName || componentData.componentCode,
         componentCode: componentData.componentCode,
+        fleetEquipmentCode: componentData.fleetEquipmentCode || null,
+        fleetEquipmentName: componentData.fleetEquipmentName || null,
         parentId: componentData.parentComponent || null,
         componentCategory: componentData.eqptSystemCategory || null,
         maker: componentData.maker || null,
