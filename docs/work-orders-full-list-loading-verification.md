@@ -1,14 +1,15 @@
-# Work Orders full-list restoration: verification before restart
+# Work Orders full-list restoration: verification results
 
 ## Status and approval gate
 
 Implemented for the **main Work Orders list only**. The application was stopped
-before the first source/test edit and remains stopped. Restart, signed-in browser
-verification, publishing and task completion have not been performed.
+before the first source/test edit and remained stopped through TypeScript,
+focused tests and the production build.
 
-Owner approval is required before the restart/verification/completion stage.
-This report is not a claim that the external shore or ship installation has been
-tested, nor a guarantee of zero regressions.
+After the owner explicitly approved the verification stage, the application was
+restarted once and browser checks passed in the existing development context.
+Publishing was not performed. This report is not a claim that the external shore
+or ship installation has been tested, nor a guarantee of zero regressions.
 
 ## Changed behavior
 
@@ -58,6 +59,9 @@ new grid/export behavior. Review Queue still uses its existing filtered order.
 | Development hydration baseline | 682 legacy/projected rows; no differences in checked hydrated fields |
 | Read-only My Vessels comparison | 221 rows; complete membership, Pending Approval order/totals, badges and empty sentinel passed |
 | Production build | Passed; large-bundle warnings remain |
+| Approved application restart | Passed; port 5000 served, migrations applied: zero |
+| Browser list/navigation checks | Passed with 196 existing rows; no API failures or uncaught page exceptions |
+| Browser loading/error/empty states | Passed, including a browser-intercepted controlled 503 |
 
 Focused coverage includes seven tabs, metadata before paging, literal search,
 combined filters, browser-local periods across eastern/western timezones and DST,
@@ -112,11 +116,40 @@ not a browser benchmark; it identifies a risk of noticeable pauses for much
 larger scopes. Memory use and signed-in browser rendering still require browser
 measurement after approved startup.
 
-## Remaining verification
+## Approved browser checks
 
-After owner approval, restart once and inspect startup/browser logs, then verify
-the signed-in Work Orders screen, loading/error/empty states, navigation,
-off-page actions and network request counts without live business mutations.
-Authentication must remain intact; no fabricated identity or temporary bypass
-is authorized. External-server performance and offline transport behavior have
-not been measured here.
+The running app was exercised through its Replit development URL using the
+existing development user context. No identity/assignment storage was injected,
+no auth bypass was added, and no ship/shore environment setting was changed.
+
+- An existing vessel selected through the picker returned 196 rows. Tab counts
+  matched complete-array derivation: Scheduled 3, Due 3, Overdue 185,
+  Postponed 1, Unplanned 0, Pending Approval 1 and Completed 3.
+- After the initial default-scope and selected-vessel loads (two list requests),
+  visiting all seven tabs, moving to page 2, searching, clearing and sorting
+  left the list-request count at two. There were zero `/work-orders/paged`
+  requests, API failures or uncaught page exceptions in that journey.
+- A held browser-intercepted list response showed the grid loading overlay.
+  Returning a controlled 503 showed the error state, not the empty-success
+  message. This was a client-side verification response, not a server failure.
+- A subsequent genuine successful empty response showed the empty state.
+- Opening a Work Order from page 2 navigated to its detail route. Browser Back
+  restored page 2 and its row range.
+- One development-browser timing sample for the 196-row scope measured 669 ms
+  from selecting the vessel through visible rows and two animation frames;
+  its list request/response occupied 154 ms. An Overdue-tab change through
+  visible rows and paint measured 349 ms. These include Playwright interaction
+  and assertion waits, are not isolated React render times, and have no
+  before-change browser baseline.
+- Both browser journeys blocked non-read API methods as a safety measure. Zero
+  mutation attempts occurred; no live workflow actions were executed.
+
+Startup completed without a fatal error; zero migrations were applied. Existing
+AG Grid trial-license/instrumentation warnings remain outside this loading task.
+
+## Limits
+
+External-server performance, a real shore-user login, offline network transport,
+and browser rendering/memory behavior with 10,000 real Work Orders were not
+verified. Existing mutation handlers were left unchanged; their list-refresh
+wiring was tested with mocked invalidations, not live saves/approvals.
