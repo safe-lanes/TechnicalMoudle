@@ -10,12 +10,17 @@ import { cn } from "@/lib/utils";
 import { useAdminUrlState } from "@/hooks/useAdminUrlState";
 
 import { FORMS_MASTER_VISIBLE } from "@/lib/formsMasterVisibility";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 export default function PMSAdmin() {
-  const { uiRole, isSailAdmin, isClientAdmin, isExternal } = useUIRole();
+  const { uiRole, isSailAdmin, isClientAdmin, isExternal, isVessel } = useUIRole();
+  const { isShip } = useSyncInstanceInfo();
+  // Forms Master (form library, mig 198): every Office user on the office installation (Jeevan, 2-Dec-2026;
+  // Access Control can narrow it later). They get the Master Data tab with the Forms Master only.
+  const officeFormsMaster = !isShip && !isVessel && !isExternal;
   const showBulkDataImp = isSailAdmin || isClientAdmin || isExternal;
   const showFormsTab = false;
   // Non-admin users get only the Forms Master catalogue, not the existing masters.
-  const showMasterData = FORMS_MASTER_VISIBLE ? !isExternal : isSailAdmin;
+  const showMasterData = FORMS_MASTER_VISIBLE ? !isExternal : (isSailAdmin || officeFormsMaster);
   const [requestedTab, setActiveTab] = useAdminUrlState<string>(
     "tab", "", ["", "bulk-data-imp", "alerts", "forms", "admin-4"], true,
   );
@@ -134,7 +139,7 @@ export default function PMSAdmin() {
 
         {showMasterData && (
           <TabsContent value="admin-4" className={hideHeader ? "mt-0" : "mt-6"}>
-            <Admin4Dashboard onSubViewChange={handleSubViewChange} formsMasterOnly={FORMS_MASTER_VISIBLE && !isSailAdmin} />
+            <Admin4Dashboard onSubViewChange={handleSubViewChange} formsMasterOnly={!isSailAdmin} />
           </TabsContent>
         )}
       </Tabs>

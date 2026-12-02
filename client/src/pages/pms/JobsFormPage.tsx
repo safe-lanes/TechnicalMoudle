@@ -23,6 +23,7 @@ import {
 import { useLocation, useRoute } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import WorkInstructionsDialog from "@/components/WorkInstructionsDialog";
+import JobFormsSection from "@/components/JobFormsSection";
 import { SectionBlock } from "@/components/SectionBlock";
 import { PartHeader } from "@/components/PartHeader";
 import { StatusPill } from "@/components/StatusPill";
@@ -1742,27 +1743,31 @@ const JobsFormPage: React.FC = () => {
               </div>
             </SectionBlock>
 
-            {/* A3. Safety Requirements */}
+            {/* A3. Safety and Operation Requirements (renamed with the forms: A3.1 PPE, A3.2 / A3.3 forms, A3.4 other) */}
             <SectionBlock
               id="safety"
               number="A3"
-              title="Safety Requirements"
-              description="Safety requirements and permits for this job"
+              title="Safety and Operation Requirements"
+              description="Safety requirements, required forms and permits for this job"
               headerMarker="JF.A4.1"
               descriptionMarker="JF.A4.2"
               variant="inline"
             >
               {isEditMode ? (
+                <>
                 <JobSafetyRequirementsEditor
                   requirements={templateData.safetyRequirements}
                   draft={safetyDraft}
                   onChange={(field, value) => setSafetyDraft(prev => ({ ...prev, [field]: value }))}
                   disabled={isSaving}
                 />
+                {/* A3.2 / A3.3: forms are saved at once (like Work Instructions), not with the Job's Save. */}
+                <div className="mt-4 border-t pt-3"><JobFormsSection jobId={jobId} isEditMode /></div>
+                </>
               ) : (
               <div className="space-y-3">
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.3"><Marker id="JF.A4.3" />Personal Protective Equipment (PPE):</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.3"><Marker id="JF.A4.3" />A3.1 Personal Protective Equipment (PPE):</h3>
                   {(templateData.safetyRequirements?.ppeRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.4">
                       <Marker id="JF.A4.4" />
@@ -1777,9 +1782,11 @@ const JobsFormPage: React.FC = () => {
                     <p className="text-sm text-gray-500 italic ml-4" data-testid="JF.A4.4"><Marker id="JF.A4.4" />No PPE requirements specified</p>
                   )}
                 </div>
+
+                <JobFormsSection jobId={jobId} isEditMode={false} />
                 
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.5"><Marker id="JF.A4.5" />Permits Required:</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.5"><Marker id="JF.A4.5" />A3.4 Other Safety Procedures: Permits Required:</h3>
                   {(templateData.safetyRequirements?.permitRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.6">
                       <Marker id="JF.A4.6" />
@@ -1796,7 +1803,7 @@ const JobsFormPage: React.FC = () => {
                 </div>
                 
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.7"><Marker id="JF.A4.7" />Other Safety Requirements:</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.7"><Marker id="JF.A4.7" />A3.4 Other Safety Procedures: Other Safety Requirements:</h3>
                   {(templateData.safetyRequirements?.otherRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.8">
                       <Marker id="JF.A4.8" />

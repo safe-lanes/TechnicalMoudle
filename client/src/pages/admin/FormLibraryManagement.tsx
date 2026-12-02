@@ -15,12 +15,13 @@ import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { ChevronLeft, ChevronRight, Download, Eye, FileText, Paperclip, Pencil, Plus, Search, Settings2, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Eye, FileText, Link as LinkIcon, Paperclip, Pencil, Plus, Search, Settings2, Trash2 } from "lucide-react";
 import { downloadAuthedFile } from "@/lib/authedDownload";
 import { FORM_LIBRARY_API, formLibraryListUrl, formLibraryRequest, revisionDownloadUrl } from "@/lib/formLibraryApi";
 import FormLibraryFormDialog, { type FormLibraryFormValue } from "@/components/admin/FormLibraryFormDialog";
 import FormLibraryAttachDialog from "@/components/admin/FormLibraryAttachDialog";
 import FormLibraryGroupsDialog from "@/components/admin/FormLibraryGroupsDialog";
+import FormLibraryJobLinkDialog from "@/components/admin/FormLibraryJobLinkDialog";
 
 const PAGE_SIZE = 20;
 type Editor = { mode: "add" } | { mode: "edit" | "view"; fluuid: string };
@@ -37,6 +38,7 @@ export default function FormLibraryManagement({ onBack }: { onBack: () => void }
   const [attachTo, setAttachTo] = useState<FormLibraryFormView | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FormLibraryFormView | null>(null);
   const [groupsOpen, setGroupsOpen] = useState(false);
+  const [jobLinkFor, setJobLinkFor] = useState<FormLibraryFormView | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
 
@@ -152,6 +154,7 @@ export default function FormLibraryManagement({ onBack }: { onBack: () => void }
                       <Button size="icon" variant="ghost" title={form.currentRevision ? `Download Rev ${form.currentRevision.revisionNo}` : "No file yet"} aria-label={`Download ${form.formId}`}
                         disabled={!form.currentRevision} onClick={() => download(form)}><Download className="h-4 w-4" /></Button>
                       {caps.edit && <Button size="icon" variant="ghost" title="Attach (new revision)" aria-label={`Attach file to ${form.formId}`} onClick={() => { setSaveError(""); setAttachTo(form); }}><Paperclip className="h-4 w-4" /></Button>}
+                      <Button size="icon" variant="ghost" title={`Job link (${form.jobCount} Job${form.jobCount === 1 ? "" : "s"})`} aria-label={`Jobs using ${form.formId}`} onClick={() => setJobLinkFor(form)}><LinkIcon className="h-4 w-4" /></Button>
                       {caps.delete && <Button size="icon" variant="ghost" title="Delete" aria-label={`Delete ${form.formId}`} onClick={() => setDeleteTarget(form)}><Trash2 className="h-4 w-4" /></Button>}
                     </div></td>
                   </tr>)}
@@ -182,6 +185,7 @@ export default function FormLibraryManagement({ onBack }: { onBack: () => void }
       groups={groups} busy={busy} saveError={saveError} onClose={closeEditor} onSave={saveForm} />
     <FormLibraryAttachDialog open={!!attachTo} form={attachTo} busy={busy} saveError={saveError}
       onClose={() => { setAttachTo(null); setSaveError(""); }} onUpload={uploadRevision} />
+    <FormLibraryJobLinkDialog open={!!jobLinkFor} form={jobLinkFor} onClose={() => setJobLinkFor(null)} />
     <FormLibraryGroupsDialog open={groupsOpen} groups={groups} canEdit={caps.edit} onClose={() => setGroupsOpen(false)} onChanged={refresh} />
     <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
       <AlertDialogContent>
