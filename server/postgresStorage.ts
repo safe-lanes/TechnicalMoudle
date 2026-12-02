@@ -64,6 +64,21 @@ import {
   jobFormRequirements,
   type JobFormRequirement,
   type InsertJobFormRequirement,
+  workOrderForms,
+  workOrderFormVersions,
+  workOrderFormEvents,
+  workOrderFormSaves,
+  workOrderFormSessions,
+  type WorkOrderFormRow,
+  type InsertWorkOrderFormRow,
+  type WorkOrderFormVersion,
+  type InsertWorkOrderFormVersion,
+  type WorkOrderFormEvent,
+  type InsertWorkOrderFormEvent,
+  type WorkOrderFormSave,
+  type InsertWorkOrderFormSave,
+  type WorkOrderFormSession,
+  type InsertWorkOrderFormSession,
   componentClassRegulatory,
   componentMaintenanceHistory,
   componentRequisitions,
@@ -2647,6 +2662,136 @@ export class PostgresStorage {
     return out;
   }
 
+  // ── Forms on the Work Order (mig 200). The three synced tables are field-logged on every write (BOTH_EDITABLE);
+  //    saves and sessions are local to this installation and never logged. ──────────────────────────────────────
+
+  async listWorkOrderForms(workOrderId: string): Promise<WorkOrderFormRow[]> {
+    const db = await getDb();
+    return db.select().from(workOrderForms)
+      .where(and(eq(workOrderForms.workOrderId, workOrderId), eq(workOrderForms.isDeleted, false)))
+      .orderBy(asc(workOrderForms.displayOrder), asc(workOrderForms.copyNo), asc(workOrderForms.createdAt));
+  }
+
+  async listWorkOrderFormsByApproval(statuses: string[]): Promise<WorkOrderFormRow[]> {
+    if (statuses.length === 0) return [];
+    const db = await getDb();
+    return db.select().from(workOrderForms)
+      .where(and(inArray(workOrderForms.approvalStatus, statuses), eq(workOrderForms.isDeleted, false)))
+      .orderBy(asc(workOrderForms.completedAt));
+  }
+
+  async getWorkOrderForm(wofuuid: string): Promise<WorkOrderFormRow | undefined> {
+    const db = await getDb();
+    return (await db.select().from(workOrderForms).where(eq(workOrderForms.wofuuid, wofuuid)).limit(1))[0];
+  }
+
+  async createWorkOrderForm(data: InsertWorkOrderFormRow): Promise<WorkOrderFormRow> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderForms).values(data).returning();
+    try { await logFieldChanges('work_order_forms', row.wofuuid, row.vesselId, null, row, data.createdByUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form create:', e); }
+    return row;
+  }
+
+  /**
+   * Updates a form only when it is still in one of the `expectStates` (when given): the check and the write are one
+   * statement, so two requests at the same moment cannot both pass. Returns undefined when the state had changed.
+   */
+  async updateWorkOrderForm(wofuuid: string, patch: Partial<InsertWorkOrderFormRow>, actorUuid: string | null,
+    expectStates?: string[]): Promise<WorkOrderFormRow | undefined> {
+    const db = await getDb();
+    const before = await this.getWorkOrderForm(wofuuid);
+    if (!before) return undefined;
+    const where = expectStates && expectStates.length
+      ? and(eq(workOrderForms.wofuuid, wofuuid), inArray(workOrderForms.state, expectStates))
+      : eq(workOrderForms.wofuuid, wofuuid);
+    const [row] = await db.update(workOrderForms).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid }).where(where).returning();
+    if (!row) return undefined;
+    try { await logFieldChanges('work_order_forms', row.wofuuid, row.vesselId, before, row, actorUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form update:', e); }
+    return row;
+  }
+
+  async listWorkOrderFormVersions(workOrderFormUuid: string): Promise<WorkOrderFormVersion[]> {
+    const db = await getDb();
+    return db.select().from(workOrderFormVersions)
+      .where(and(eq(workOrderFormVersions.workOrderFormUuid, workOrderFormUuid), eq(workOrderFormVersions.isDeleted, false)))
+      .orderBy(desc(workOrderFormVersions.versionNo));
+  }
+
+  async createWorkOrderFormVersion(data: InsertWorkOrderFormVersion): Promise<WorkOrderFormVersion> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormVersions).values(data).returning();
+    try { await logFieldChanges('work_order_form_versions', row.wfvuuid, row.vesselId, null, row, data.completedByUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form version create:', e); }
+    return row;
+  }
+
+  async listWorkOrderFormEvents(workOrderId: string): Promise<WorkOrderFormEvent[]> {
+    const db = await getDb();
+    return db.select().from(workOrderFormEvents)
+      .where(and(eq(workOrderFormEvents.workOrderId, workOrderId), eq(workOrderFormEvents.isDeleted, false)))
+      .orderBy(asc(workOrderFormEvents.occurredAt), asc(workOrderFormEvents.createdAt));
+  }
+
+  async createWorkOrderFormEvent(data: InsertWorkOrderFormEvent): Promise<WorkOrderFormEvent> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormEvents).values(data).returning();
+    try { await logFieldChanges('work_order_form_events', row.wfeuuid, row.vesselId, null, row, data.actorUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form event create:', e); }
+    return row;
+  }
+
+  async listWorkOrderFormSaves(workOrderFormUuid: string): Promise<WorkOrderFormSave[]> {
+    const db = await getDb();
+    return db.select().from(workOrderFormSaves).where(eq(workOrderFormSaves.workOrderFormUuid, workOrderFormUuid))
+      .orderBy(desc(workOrderFormSaves.saveNo));
+  }
+
+  async createWorkOrderFormSave(data: InsertWorkOrderFormSave): Promise<WorkOrderFormSave> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormSaves).values(data).returning();
+    return row;
+  }
+
+  async discardWorkOrderFormSaves(workOrderFormUuid: string, reason: string): Promise<void> {
+    const db = await getDb();
+    await db.update(workOrderFormSaves).set({ discardedAt: new Date(), discardReason: reason })
+      .where(and(eq(workOrderFormSaves.workOrderFormUuid, workOrderFormUuid), isNull(workOrderFormSaves.discardedAt)));
+  }
+
+  async getOpenWorkOrderFormSession(workOrderFormUuid: string): Promise<WorkOrderFormSession | undefined> {
+    const db = await getDb();
+    return (await db.select().from(workOrderFormSessions)
+      .where(and(eq(workOrderFormSessions.workOrderFormUuid, workOrderFormUuid), isNull(workOrderFormSessions.closedAt))).limit(1))[0];
+  }
+
+  async getWorkOrderFormSessionByTokenHash(tokenHash: string): Promise<WorkOrderFormSession | undefined> {
+    const db = await getDb();
+    return (await db.select().from(workOrderFormSessions).where(eq(workOrderFormSessions.tokenHash, tokenHash)).limit(1))[0];
+  }
+
+  async createWorkOrderFormSession(data: InsertWorkOrderFormSession): Promise<WorkOrderFormSession> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormSessions).values(data).returning();
+    return row;
+  }
+
+  async touchWorkOrderFormSession(sessionUuid: string): Promise<void> {
+    const db = await getDb();
+    await db.update(workOrderFormSessions).set({ lastSeenAt: new Date() })
+      .where(and(eq(workOrderFormSessions.sessionUuid, sessionUuid), isNull(workOrderFormSessions.closedAt)));
+  }
+
+  /** Closes the open session(s) of a form; returns how many were closed. */
+  async closeWorkOrderFormSessions(workOrderFormUuid: string, reason: string, onlySessionUuid?: string): Promise<number> {
+    const db = await getDb();
+    const conditions = [eq(workOrderFormSessions.workOrderFormUuid, workOrderFormUuid), isNull(workOrderFormSessions.closedAt)];
+    if (onlySessionUuid) conditions.push(eq(workOrderFormSessions.sessionUuid, onlySessionUuid));
+    const rows = await db.update(workOrderFormSessions).set({ closedAt: new Date(), closeReason: reason }).where(and(...conditions)).returning();
+    return rows.length;
+  }
+
   // ============= MODULE 3: COMPONENT CLASS REGULATORY =============
 
   async getComponentClassRegulatory(componentId: string): Promise<ComponentClassRegulatory[]> {
@@ -3512,6 +3657,35 @@ export class PostgresStorage {
     }
   }
 
+  /**
+   * Migration 200: a new work order takes its OWN list of forms from the Job's forms (job_form_requirements) at the
+   * moment it is generated, whoever generates it (vessel daily scan, office Generate Now, manual, bulk). A later
+   * change on the Job affects only work orders generated afterwards. Each form starts Blank (no file of its own:
+   * a Blank form shows the Job's current copy). Fleet work orders and work orders without a Job get none.
+   * Never blocks WO creation: a failure is logged and the work order is created without forms.
+   */
+  private async copyJobFormsToNewWorkOrder(db: any, wo: WorkOrder | undefined): Promise<void> {
+    if (!wo || !wo.jobId || !wo.vesselId || !wo.wouuid || wo.dataScope === 'fleet') return;
+    try {
+      const job = (await db.select({ juuid: jobs.juuid }).from(jobs).where(or(eq(jobs.juuid, wo.jobId), eq(jobs.id, wo.jobId))).limit(1))[0];
+      if (!job) return;
+      const required: JobFormRequirement[] = await db.select().from(jobFormRequirements)
+        .where(and(eq(jobFormRequirements.jobId, job.juuid), eq(jobFormRequirements.isDeleted, false)))
+        .orderBy(asc(jobFormRequirements.displayOrder), asc(jobFormRequirements.addedAt));
+      for (const r of required) {
+        const [row] = await db.insert(workOrderForms).values({
+          workOrderId: wo.wouuid, vesselId: wo.vesselId, jobId: job.juuid, jobFormUuid: r.jfruuid, formUuid: r.formUuid,
+          formId: r.formId, formName: r.formName, section: r.section, whenNeeded: r.whenNeeded, displayOrder: r.displayOrder,
+          createdByUuid: 'system', updatedByUuid: 'system',
+        }).returning();
+        try { await logFieldChanges('work_order_forms', row.wofuuid, row.vesselId, null, row, 'system'); }
+        catch (e) { console.error('[FieldLogger] work order form create:', e); }
+      }
+    } catch (e) {
+      console.error(`[work-orders] could not copy the Job's forms to the new work order ${wo.wouuid} (job ${wo.jobId}):`, e);
+    }
+  }
+
   async createWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
     wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
@@ -3524,6 +3698,7 @@ export class PostgresStorage {
       dataScope: wo.dataScope || 'vessel',
       officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
     }).returning();
+    await this.copyJobFormsToNewWorkOrder(db, result[0]);
     return result[0];
   }
 
@@ -3584,6 +3759,7 @@ export class PostgresStorage {
         dataScope: wo.dataScope || 'vessel',
         officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
       }).returning();
+      await this.copyJobFormsToNewWorkOrder(db, result[0]);
       results.push(result[0]);
     }
     

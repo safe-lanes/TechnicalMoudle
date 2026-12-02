@@ -52,4 +52,15 @@ router.put('/jobs/:id/form-requirements/:jfruuid', jobFormWrite, asyncHandler(ct
 router.delete('/jobs/:id/form-requirements/:jfruuid', jobFormWrite, asyncHandler(ctrl.removeJobForm));
 router.get('/job-form-requirements/:jfruuid/download', asyncHandler(ctrl.downloadJobForm));
 
+// ── Forms on the Work Order (Work Order section B1, mig 200). Who may write is decided in the service: the
+// installation where the Work Order is worked, and not after submission or approval. Distinct path prefixes:
+// /work-orders/:workOrderId/forms (list) and /work-order-forms/:wofuuid/... (one form), so nothing is shadowed.
+router.get('/work-orders/:workOrderId/forms', asyncHandler(ctrl.listWorkOrderForms));
+router.get('/work-order-forms/:wofuuid/download', asyncHandler(ctrl.downloadWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/upload', formFile, asyncHandler(ctrl.uploadWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/complete', asyncHandler(ctrl.completeWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/reopen', asyncHandler(ctrl.reopenWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/discard', asyncHandler(ctrl.discardWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/copies', asyncHandler(ctrl.addWorkOrderFormCopy));
+
 export default router;

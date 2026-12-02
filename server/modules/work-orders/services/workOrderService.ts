@@ -1056,6 +1056,28 @@ export async function updateWorkOrder(id: string, body: any) {
     throw new NotFoundError('Work order not found');
   }
 
+  // ── Forms of the work order (migration 200) ───────────────────────────────────────────────
+  // Recording the work waits for the before-work forms; submitting waits for every required form.
+  // A work order without forms is never affected. Not applied to a work order that is already with
+  // the approver (office Part B correction, approval decisions) or already finished.
+  {
+    const submitting = body.status === 'Pending Approval' || !!body.completionDateTime || !!body.dateOfCompletion;
+    const recordingWork = body.draftExecutionData != null;
+    const stillWithCrew = !['Pending Approval', 'Pending Office Review', 'Completed', 'Approved'].includes(String(existingWO.status ?? ''));
+    if ((submitting || recordingWork) && stillWithCrew && !body.partBOfficeEdit && existingWO.wouuid) {
+      const { gateForWorkOrder } = await import('../../form-library/services/workOrderFormService');
+      const gate = await gateForWorkOrder(existingWO.wouuid);
+      if (!gate.workAllowed) {
+        throw new ValidationError(gate.workLockReason || 'Complete the before-work forms to record the work.',
+          { code: 'WO_FORMS_BEFORE_WORK', forms: gate.submitBlockReasons });
+      }
+      if (submitting && !gate.submitAllowed) {
+        throw new ValidationError(`The work order cannot be submitted yet. ${gate.submitBlockReasons.join('; ')}.`,
+          { code: 'WO_FORMS_BEFORE_SUBMIT', forms: gate.submitBlockReasons });
+      }
+    }
+  }
+
   const { findAttemptedWorkOrderSnapshotFields } = await import('../utils/workOrderPartADates');
   const attemptedSnapshotFields = findAttemptedWorkOrderSnapshotFields(body);
   if (attemptedSnapshotFields.length > 0) {

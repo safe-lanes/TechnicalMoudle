@@ -78,6 +78,7 @@ function getStorageDir(tableName: string): string {
     case 'component_documents': return COMPONENT_DOCS_DIR;
     case 'job_work_instruction_files': return JOB_DOCS_DIR;
     case 'job_form_requirements': return FORM_FILES_DIR; // Forms on the Job (mig 199)
+    case 'work_order_form_versions': return FORM_FILES_DIR; // completed Work Order forms (mig 200)
     case 'component_class_regulatory_attachments': return path.resolve(process.cwd(), '.private', 'component-class-regulatory');
     case 'defect_attachments':  return DEFECT_DOCS_DIR;
     case 'change_request_attachment': return CR_DOCS_DIR;

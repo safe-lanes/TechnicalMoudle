@@ -120,6 +120,16 @@ import {
   type InsertPmsFormLibraryRevision,
   type JobFormRequirement,
   type InsertJobFormRequirement,
+  type WorkOrderFormRow,
+  type InsertWorkOrderFormRow,
+  type WorkOrderFormVersion,
+  type InsertWorkOrderFormVersion,
+  type WorkOrderFormEvent,
+  type InsertWorkOrderFormEvent,
+  type WorkOrderFormSave,
+  type InsertWorkOrderFormSave,
+  type WorkOrderFormSession,
+  type InsertWorkOrderFormSession,
   componentClassRegulatory,
   type ComponentClassRegulatory,
   insertComponentClassRegulatorySchema,
@@ -610,6 +620,25 @@ export interface IStorage {
   updateJobFormRequirement(jfruuid: string, patch: Partial<InsertJobFormRequirement>, actorUuid: string | null): Promise<JobFormRequirement>;
   listJobFormRequirementsOfForm(formUuid: string, vesselId?: string): Promise<Array<{ requirement: JobFormRequirement; job: Job }>>;
   countJobsUsingForms(formUuids: string[]): Promise<Map<string, number>>;
+
+  // Forms on the Work Order (mig 200)
+  listWorkOrderForms(workOrderId: string): Promise<WorkOrderFormRow[]>;
+  listWorkOrderFormsByApproval(statuses: string[]): Promise<WorkOrderFormRow[]>;
+  getWorkOrderForm(wofuuid: string): Promise<WorkOrderFormRow | undefined>;
+  createWorkOrderForm(data: InsertWorkOrderFormRow): Promise<WorkOrderFormRow>;
+  updateWorkOrderForm(wofuuid: string, patch: Partial<InsertWorkOrderFormRow>, actorUuid: string | null, expectStates?: string[]): Promise<WorkOrderFormRow | undefined>;
+  listWorkOrderFormVersions(workOrderFormUuid: string): Promise<WorkOrderFormVersion[]>;
+  createWorkOrderFormVersion(data: InsertWorkOrderFormVersion): Promise<WorkOrderFormVersion>;
+  listWorkOrderFormEvents(workOrderId: string): Promise<WorkOrderFormEvent[]>;
+  createWorkOrderFormEvent(data: InsertWorkOrderFormEvent): Promise<WorkOrderFormEvent>;
+  listWorkOrderFormSaves(workOrderFormUuid: string): Promise<WorkOrderFormSave[]>;
+  createWorkOrderFormSave(data: InsertWorkOrderFormSave): Promise<WorkOrderFormSave>;
+  discardWorkOrderFormSaves(workOrderFormUuid: string, reason: string): Promise<void>;
+  getOpenWorkOrderFormSession(workOrderFormUuid: string): Promise<WorkOrderFormSession | undefined>;
+  getWorkOrderFormSessionByTokenHash(tokenHash: string): Promise<WorkOrderFormSession | undefined>;
+  createWorkOrderFormSession(data: InsertWorkOrderFormSession): Promise<WorkOrderFormSession>;
+  touchWorkOrderFormSession(sessionUuid: string): Promise<void>;
+  closeWorkOrderFormSessions(workOrderFormUuid: string, reason: string, onlySessionUuid?: string): Promise<number>;
   
   // Component Class Regulatory methods
   getComponentClassRegulatory(componentId: string): Promise<any[]>;

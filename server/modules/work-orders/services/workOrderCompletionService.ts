@@ -87,6 +87,16 @@ export async function completeWorkOrder(
   if (!workOrder) {
     throw new NotFoundError('Work order not found');
   }
+  // Forms of the work order (migration 200): a completion is refused while a required form is open.
+  // A work order without forms is never affected.
+  if (workOrder.wouuid) {
+    const { gateForWorkOrder } = await import('../../form-library/services/workOrderFormService');
+    const gate = await gateForWorkOrder(workOrder.wouuid);
+    if (!gate.submitAllowed) {
+      throw new ValidationError(`The work order cannot be completed yet. ${gate.submitBlockReasons.join('; ')}.`,
+        { code: 'WO_FORMS_BEFORE_SUBMIT', forms: gate.submitBlockReasons });
+    }
+  }
   // Validate the final state before component lookup, RH processing, claims,
   // or audits. The date chosen here is reused in the eventual update, so a
   // rejected completion cannot leave operational RH side effects behind.

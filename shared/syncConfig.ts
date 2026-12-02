@@ -766,6 +766,43 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
     businessRules: null,
     notes: 'WO attached documents. Text PK (id), no UUID identity column.',
   },
+  // Forms on the Work Order (mig 200, 2-Dec-2026). Filled where the Work Order is worked; the office decides approvals.
+  work_order_forms: {
+    tableName: 'work_order_forms',
+    category: 'BOTH_EDITABLE',
+    direction: 'bidirectional',
+    identityColumn: 'wofuuid',
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: true,
+    businessRules: null,
+    notes: 'One form on one work order: level, state (blank / draft / completed), current file, approval and Master override.',
+  },
+  work_order_form_versions: {
+    tableName: 'work_order_form_versions',
+    category: 'BOTH_EDITABLE',
+    direction: 'bidirectional',
+    identityColumn: 'wfvuuid',
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: true,
+    businessRules: null,
+    notes: 'One row per completed version of a work order form; its file travels by the file sync. Insert-only.',
+  },
+  work_order_form_events: {
+    tableName: 'work_order_form_events',
+    category: 'BOTH_EDITABLE',
+    direction: 'bidirectional',
+    identityColumn: 'wfeuuid',
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: true,
+    businessRules: null,
+    notes: 'History of a work order form (completed, reopened, discarded, approval decisions, override). Insert-only.',
+  },
 
   // ── Defects ──
 
@@ -1954,6 +1991,8 @@ export function getSyncPhaseOrder(): string[][] {
      'job_work_instruction_files', 'job_work_instruction_links',
      // 199: forms required on a Job (jobs are in an earlier phase).
      'job_form_requirements',
+     // 200: forms of a work order, their completed versions and history (work_orders is in Phase 3).
+     'work_order_forms', 'work_order_form_versions', 'work_order_form_events',
      'superintendent_notifications'],
     // Phase 5: SHIP_ONLY tables
     getTablesByCategory('SHIP_ONLY').map(t => t.tableName),

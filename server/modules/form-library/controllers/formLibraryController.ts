@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import * as svc from '../services/formLibraryService';
 import * as jobForms from '../services/jobFormService';
+import * as woForms from '../services/workOrderFormService';
 import { FileScanError } from '../../../services/fileScanService';
 import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
@@ -118,4 +119,56 @@ export async function downloadJobForm(req: Request, res: Response) {
 // GET /form-library/forms/:fluuid/jobs?vesselId= — Job link: active Jobs of the vessel that use the form
 export async function formJobLinks(req: Request, res: Response) {
   res.json(await jobForms.jobsUsingForm(req.params.fluuid, String(req.query.vesselId ?? ''), actor(req)));
+}
+
+// ── Forms on the Work Order (Work Order section B1, mig 200) ──
+
+function woActor(req: Request): woForms.Actor {
+  const r = req as AuthenticatedRequest;
+  return {
+    userUuid: r.user?.userUuid ?? null, name: r.user?.fullName ?? null,
+    position: r.user?.rank_name ?? r.user?.crewDesignation ?? null,
+    role: r.rbac?.role ?? r.user?.role ?? '', userType: r.rbac?.userType ?? r.user?.userType ?? null, vesselId: r.user?.vesselId ?? null,
+  };
+}
+const formsOf = async (req: Request, workOrderId: string) => woForms.listForWorkOrder(workOrderId, woActor(req));
+
+// GET /work-orders/:workOrderId/forms — both sections, each form with its state, what the user may do, and the locks
+export async function listWorkOrderForms(req: Request, res: Response) {
+  res.json(await formsOf(req, req.params.workOrderId));
+}
+// GET /work-order-forms/:wofuuid/download — the form's current file (the blank form while nothing was saved)
+export async function downloadWorkOrderForm(req: Request, res: Response) {
+  const { buffer, fileName, contentType } = await woForms.download(req.params.wofuuid, woActor(req));
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(buffer);
+}
+// POST /work-order-forms/:wofuuid/upload (multipart: file) — "Cannot open in Word?": the filled form becomes a Draft
+export async function uploadWorkOrderForm(req: Request, res: Response) {
+  try {
+    const row = await woForms.saveFile(req.params.wofuuid, uploaded(req), woActor(req), 'upload');
+    res.status(201).json(await formsOf(req, row.workOrderId));
+  } catch (error) {
+    if (!(error instanceof FileScanError)) throw error;
+    res.status(error.statusCode).json({ error: error.message, code: error.code });
+  }
+}
+// POST /work-order-forms/:wofuuid/complete — Mark form as completed
+export async function completeWorkOrderForm(req: Request, res: Response) {
+  res.json(await formsOf(req, (await woForms.complete(req.params.wofuuid, woActor(req))).workOrderId));
+}
+// POST /work-order-forms/:wofuuid/reopen — Reopen for editing
+export async function reopenWorkOrderForm(req: Request, res: Response) {
+  res.json(await formsOf(req, (await woForms.reopen(req.params.wofuuid, woActor(req))).workOrderId));
+}
+// POST /work-order-forms/:wofuuid/discard { reason } — Discard draft
+export async function discardWorkOrderForm(req: Request, res: Response) {
+  res.json(await formsOf(req, (await woForms.discard(req.params.wofuuid, req.body, woActor(req))).workOrderId));
+}
+// POST /work-order-forms/:wofuuid/copies — Save as new copy
+export async function addWorkOrderFormCopy(req: Request, res: Response) {
+  res.status(201).json(await formsOf(req, (await woForms.addCopy(req.params.wofuuid, woActor(req))).workOrderId));
 }

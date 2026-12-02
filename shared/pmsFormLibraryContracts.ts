@@ -123,3 +123,60 @@ export interface JobFormRequirementList {
 export interface FormLibraryJobLink {
   juuid: string; jobNo: string; componentName: string | null; jobTitle: string; jobInterval: string; whenNeededLabel: string;
 }
+
+// ── Forms on the Work Order (Work Order section B1, mig 200) ─────────────────────────────────────
+
+export const WO_FORM_STATES = ["blank", "draft", "completed"] as const;
+export type WorkOrderFormState = (typeof WO_FORM_STATES)[number];
+export const WO_FORM_APPROVAL = ["none", "awaiting", "approved", "rejected", "revoked"] as const;
+export type WorkOrderFormApproval = (typeof WO_FORM_APPROVAL)[number];
+
+/** Work Order statuses in which the crew is still working on the Work Order (forms can be filled). */
+export const WO_FORM_OPEN_STATUSES = ["Active", "Due", "Due (Grace P)", "Overdue", "Postponed", "Rejected", "Reopened"] as const;
+
+export const workOrderFormReasonInput = z.object({
+  reason: z.string().transform((v) => v.replace(/\s+/g, " ").trim()).pipe(z.string().min(3, "A reason is required.").max(500)),
+}).strict();
+
+/** What blocks the crew, worked out by the server from the forms of the Work Order. */
+export interface WorkOrderFormGate {
+  /** false = recording the work (B2) is locked; `workLockReason` says why. */
+  workAllowed: boolean; workLockReason: string | null;
+  /** false = the Work Order cannot be submitted yet; `submitBlockReasons` lists the forms. */
+  submitAllowed: boolean; submitBlockReasons: string[];
+  /** Forms unlocked by a Master override whose office decision is still open or negative. */
+  overrideWarnings: string[];
+}
+export interface WorkOrderFormEventView {
+  event: string; label: string; versionNo: number | null; remarks: string | null;
+  actorName: string | null; actorPosition: string | null; occurredAt: string;
+}
+export interface WorkOrderFormView {
+  wofuuid: string; workOrderId: string; formId: string; formName: string;
+  section: FormLibraryCategory; whenNeeded: FormLevel; whenNeededLabel: string;
+  /** Numbering inside the Work Order: 1, 2, 3 ... per section. */
+  position: number; copyNo: number;
+  state: WorkOrderFormState; stateLabel: string;
+  approvalStatus: WorkOrderFormApproval;
+  /** One line for the row: "Blank", "Draft, not completed", "Completed", "Awaiting approval", "Approved - form is locked" ... */
+  statusLine: string;
+  /** Whether the form counts as attached for its level. */
+  satisfied: boolean;
+  required: boolean;
+  revisionNo: number | null; fileName: string | null; fileSize: number | null;
+  /** false while the file to show has not reached this installation yet (it arrives by sync). */
+  fileAvailable: boolean;
+  completedAt: string | null; completedByName: string | null;
+  override: { at: string; byName: string | null; reason: string | null } | null;
+  /** What the signed-in user may do with this form here and now. */
+  can: { edit: boolean; upload: boolean; complete: boolean; reopen: boolean; discard: boolean; addCopy: boolean; download: boolean };
+  /** Why the form cannot be edited, in plain words; null when it can. */
+  lockedReason: string | null;
+  history: WorkOrderFormEventView[];
+}
+export interface WorkOrderFormList {
+  safety: WorkOrderFormView[]; operational: WorkOrderFormView[];
+  gate: WorkOrderFormGate;
+  /** true on the installation that owns the Work Order's forms (where the crew fills them). */
+  editableHere: boolean;
+}
