@@ -49,7 +49,6 @@ import {
 import { performImport, storeImportHistory } from '../services/importService';
 import { getImportHistory, getHistoryFile } from '../services/historyService';
 import { createRecordSnapshot } from '../services/undoService';
-import { getSparesExcelColumns } from '@shared/sparesTemplateFields';
 import { logFieldChanges } from '../../sync';
 
 // ── File Storage Helper ──
@@ -175,6 +174,19 @@ export async function getTemplate(req: Request, res: Response) {
   // Default to V001 if no vesselId provided
   const defaultVesselId = (vesselId as string) || 'V001';
 
+  // Spares has one canonical ExcelJS generation path, including live master lists.
+  if (type === 'spares') {
+    try {
+      const buffer = await captureTenantFromReq(req)(() => generateSparesTemplate(defaultVesselId));
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="spares_template.xlsx"');
+      return res.send(buffer);
+    } catch (error) {
+      console.error('Error generating spares template:', error);
+      return res.status(500).json({ error: 'Failed to generate template' });
+    }
+  }
+
   const workbook = XLSX.utils.book_new();
   let headers: string[] = [];
   let validValues: string[] = [];
@@ -205,29 +217,6 @@ export async function getTemplate(req: Request, res: Response) {
         'Text (e.g., V001)', 'Yes/No', 'Text (Additional notes)',
         'MASTER/INHERITED/NOT_RH_DRIVEN', 'Text (RH source)', 'Number >= 0', COMPONENT_LAST_UPDATED_GUIDE,
         'Yes/No (defaults to No)', 'Text (Unique stamp — required when Rotational Item is Yes)'
-      ];
-
-      example = [];
-      break;
-
-    case 'spares':
-      headers = [
-        // Vessel_Spare - 27 columns (per specification, includes reserved Column B, no Vessel Code)
-        'Part Code', '', 'Fleet Equipment Code', 'Fleet Equipment Name', 'Component Code', 'Component Name',
-        'Part Name', 'Part Number', 'UOM', 'Drawing Number', 'Position Number',
-        'Note', 'Specification', 'Maker', 'Maker Code', 'Manual Name', 'Page Number',
-        'Criticality', 'Total ROB', 'Location A', 'Location A - ROB',
-        'Location B', 'Location B - ROB', 'Minimum Stock', 'Is Active',
-        'IHM (Inventory of Hazardous Materials)', 'Evidence Type', 'Rotation Item', 'Spare Category', 'Optimum Qty'
-      ];
-
-      validValues = [
-        'Text (Part ID)', '(Reserved)', 'Text (Fleet ID)', 'Text (Fleet description)', 'Required (Must exist)', 'Text (Component name)',
-        'Required (Part name)', 'Text (P/N)', UOM_LIST.join('/').toUpperCase(), 'Text (Drawing ref)', 'Text (Position)',
-        'Text (Notes)', 'Text (Specs)', 'Text (Manufacturer)', 'Text (Maker ID)', 'Text (Manual name)', 'Text (Page #)',
-        'Yes/No', 'Number >= 0', 'Text (Location A)', 'Number >= 0',
-        'Text (Location B)', 'Number >= 0', 'Number >= 0', 'Yes/No',
-        'Yes/No', 'Text (Evidence type)', 'Yes/No', 'Required Master List category key or label', 'Whole number 1–2147483647 for Optimum only; otherwise blank'
       ];
 
       example = [];
@@ -443,62 +432,6 @@ export async function getTemplate(req: Request, res: Response) {
     });
   }
 
-  // Add data validation for spares (27-column format per specification)
-  // Columns: H=UOM, Q=Criticality, X=Is Active, Y=IHM
-  if (type === 'spares') {
-    if (!mainSheet['!dataValidation']) {
-      mainSheet['!dataValidation'] = [];
-    }
-
-    // UOM dropdown (Column H, starting from row 2)
-    mainSheet['!dataValidation'].push({
-      type: 'list',
-      operator: 'equal',
-      sqref: 'H2:H1000',
-      formulas: [`"${UOM_LIST.join(',')}"`],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: 'Invalid UOM',
-      error: `Please select from: ${UOM_LIST.join(', ')}`
-    });
-
-    // Criticality dropdown (Column Q, starting from row 2)
-    mainSheet['!dataValidation'].push({
-      type: 'list',
-      operator: 'equal',
-      sqref: 'Q2:Q1000',
-      formulas: ['"Yes,No"'],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: 'Invalid Value',
-      error: 'Please select Yes or No'
-    });
-
-    // Is Active dropdown (Column X, starting from row 2)
-    mainSheet['!dataValidation'].push({
-      type: 'list',
-      operator: 'equal',
-      sqref: 'X2:X1000',
-      formulas: ['"Yes,No"'],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: 'Invalid Value',
-      error: 'Please select Yes or No'
-    });
-
-    // IHM dropdown (Column Y, starting from row 2)
-    mainSheet['!dataValidation'].push({
-      type: 'list',
-      operator: 'equal',
-      sqref: 'Y2:Y1000',
-      formulas: ['"Yes,No"'],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: 'Invalid Value',
-      error: 'Please select Yes or No'
-    });
-  }
-
   // Add data validation for stores (11-column format per user specification)
   // Columns: A=Item Code, B=IMPA Code, C=Item Name, D=UOM, E=Category, F=Total ROB, G=Location A, H=Location A - ROB, I=Location B, J=Location B - ROB, K=Min
   if (type === 'stores') {
@@ -672,20 +605,6 @@ export async function getTemplate(req: Request, res: Response) {
     }
   }
 
-  // For spares, use exceljs to generate template with prepopulated components
-  if (type === 'spares') {
-    try {
-      const buffer = await generateSparesTemplate(defaultVesselId);
-      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.setHeader('Content-Disposition', `attachment; filename="${type}_template.xlsx"`);
-      res.send(buffer);
-      return;
-    } catch (error) {
-      console.error('Error generating spares template:', error);
-      return res.status(500).json({ error: 'Failed to generate template' });
-    }
-  }
-
   // Create meta sheet with instructions (for non-work-orders, non-jobs, and non-spares templates)
   const metaData = [
     ['Template Type', type],
@@ -816,7 +735,7 @@ export async function dryRun(req: Request, res: Response) {
         });
       }
       
-      const versionCheck = checkTemplateVersion(targetSheet);
+      const versionCheck = checkTemplateVersion(targetSheet, { scanHeader: type === 'spares' });
       if (!versionCheck.valid) {
         return res.status(400).json({ 
           error: versionCheck.message || 'Template version is outdated. Please download the latest template.',
@@ -827,7 +746,7 @@ export async function dryRun(req: Request, res: Response) {
       }
       
       // Use custom extractor to preserve raw numeric date values
-      data = extractRawExcelData(targetSheet);
+      data = extractRawExcelData(targetSheet, { skipTemplateMetadata: type === 'spares' });
     } else {
       return res.status(400).json({ error: 'Unsupported file format' });
     }

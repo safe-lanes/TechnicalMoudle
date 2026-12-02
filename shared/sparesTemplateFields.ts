@@ -1,15 +1,16 @@
 /**
  * Single Source of Truth: Vessel_Spare Template Fields
  * 
- * This file defines the canonical 27-column specification for the Spares template.
+ * This file defines the canonical business columns for the vessel Spares template.
  * Both frontend (field mappings display) and backend (Excel template generation)
  * MUST use these definitions to ensure consistency.
  * 
- * Column Order: Part Code, (Reserved), Fleet Equipment Code, Fleet Equipment Name, Component Code,
+ * Column Order: Part Code, Fleet Equipment Code, Fleet Equipment Name, Component Code,
  * Component Name, Part Name, Part Number, UOM, Drawing Number, Position Number, Note,
  * Specification, Maker, Maker Code, Manual Name, Page Number, Criticality, Total ROB,
  * Location A, Location A - ROB, Location B, Location B - ROB, Minimum Stock, Is Active,
- * IHM (Inventory of Hazardous Materials), Evidence Type
+ * IHM (Inventory of Hazardous Materials), Evidence Type, Rotation Item, Spare Category, Optimum Qty.
+ * Template-version metadata belongs immediately AFTER these business columns.
  */
 
 export interface SparesTemplateField {
@@ -21,20 +22,17 @@ export interface SparesTemplateField {
 }
 
 /**
- * Canonical 27-column Vessel_Spare specification
- * DO NOT modify the order - this matches the exact template specification
- * Note: Column B is reserved/empty to match the standard template format
+ * Canonical Vessel_Spare specification (legacy Reserved-column uploads remain header-mapped).
  */
 export const SPARES_TEMPLATE_FIELDS: SparesTemplateField[] = [
   { header: 'Part Code', key: 'partCode', width: 18, required: false, description: 'Auto-generated PT-XXXXXX if not provided' },
-  { header: 'Reserved', key: 'reserved', width: 5, required: false, description: 'Reserved column' },
   { header: 'Fleet Equipment Code', key: 'fleetEquipmentCode', width: 20, required: false, description: 'Links to fleet master equipment' },
   { header: 'Fleet Equipment Name', key: 'fleetEquipmentName', width: 28, required: false, description: 'Fleet equipment reference name' },
   { header: 'Component Code', key: 'componentCode', width: 18, required: true, description: 'Must exist in system' },
   { header: 'Component Name', key: 'componentName', width: 28, required: false, description: 'Auto-filled from component' },
   { header: 'Part Name', key: 'partName', width: 32, required: true, description: 'Spare part description' },
   { header: 'Part Number', key: 'partNumber', width: 18, required: false, description: 'Manufacturer part number' },
-  { header: 'UOM', key: 'uom', width: 12, required: false, description: 'Unit of Measurement (PCS, KG, LTR, etc.)' },
+  { header: 'UOM', key: 'uom', width: 12, required: false, description: 'Active Unit of Measurement Master List value from Spares' },
   { header: 'Drawing Number', key: 'drawingNumber', width: 18, required: false, description: 'Drawing reference' },
   { header: 'Position Number', key: 'positionNumber', width: 16, required: false, description: 'Assembly position number' },
   { header: 'Note', key: 'note', width: 35, required: false, description: 'Additional notes' },
@@ -61,11 +59,9 @@ export const SPARES_TEMPLATE_FIELDS: SparesTemplateField[] = [
 /**
  * Helper to get field mappings for frontend display
  * Returns array with field names and descriptions for UI
- * Note: Filters out the reserved empty column
  */
 export function getSparesFieldMappings() {
   return SPARES_TEMPLATE_FIELDS
-    .filter(f => f.key !== 'reserved')
     .map(f => ({
       field: f.header,
       required: f.required,
