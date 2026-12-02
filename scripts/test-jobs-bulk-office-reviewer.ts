@@ -20,6 +20,7 @@ const check = (label: string, ok: boolean) => { console.log(`   ${ok ? 'PASS' : 
 const hr = (t: string) => console.log(`\n── ${t}`);
 
 let backup: any = null;
+const addedMasterListIds: number[] = [];
 
 (async () => {
   hr('0. fixture');
@@ -37,6 +38,17 @@ let backup: any = null;
   backup = (await sql(`SELECT * FROM jobs WHERE juuid=$1`, [job.juuid]))[0];
   await sql(`UPDATE jobs SET office_reviewer_role_ruids='[]'::jsonb, office_reviewer_rule='any' WHERE juuid=$1`, [job.juuid]);
   console.log(`   Job ${job.job_no} on ${job.vessel_code_x}, component ${job.comp_code_x}`);
+  // Since the 1-Dec-2026 base the Jobs import refuses a row when the Task Type or Department Master List has no
+  // active value. A test database may have neither list, so add the two values this Job needs and remove them at the end.
+  for (const [listType, value] of [['taskType', job.maintenance_type], ['jobsDepartment', job.department || 'Engine']] as const) {
+    if (!value) continue;
+    const have = await sql(`SELECT 1 FROM master_lists WHERE list_type=$1 AND lower(list_value)=lower($2) AND is_active=true AND coalesce(is_deleted,false)=false`, [listType, value]);
+    if (have.length) continue;
+    const row = (await sql(`INSERT INTO master_lists (id, list_type, list_key, list_value, display_order, is_active)
+      SELECT (SELECT COALESCE(MAX(id), 0) + 1 FROM master_lists), $1, $2, $2, 1, true RETURNING id`, [listType, value]))[0];
+    addedMasterListIds.push(row.id);
+    console.log(`   added Master List value for the run: ${listType} = ${value}`);
+  }
 
   hr('1. the template has the two columns');
   const tpl = await fetch(`${BASE}/bulk/template?type=jobs&vesselId=${job.vessel_id}`, { headers: idHeaders });
@@ -120,6 +132,10 @@ let backup: any = null;
       await sql(`UPDATE jobs SET ${keys.map((k, i) => `"${k}"=$${i + 2}${jsonCols.has(k) ? '::jsonb' : ''}`).join(', ')} WHERE juuid=$1`,
         [backup.juuid, ...keys.map((k) => (jsonCols.has(k) && backup[k] != null ? JSON.stringify(backup[k]) : backup[k]))])
         .then(() => console.log('\n   Job row restored')).catch((e) => console.error('RESTORE FAILED', e));
+    }
+    if (addedMasterListIds.length) {
+      await sql(`DELETE FROM master_lists WHERE id = ANY($1::int[])`, [addedMasterListIds])
+        .then(() => console.log('   Master List values added for the run removed')).catch((e) => console.error('MASTER LIST CLEANUP FAILED', e));
     }
     console.log(`\n${passes} passed, ${fails} failed`);
     await pool.end();
