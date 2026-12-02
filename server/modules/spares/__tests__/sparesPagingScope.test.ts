@@ -16,7 +16,7 @@ function request(vesselId: string, query: Record<string, unknown>, userType: "Sh
 describe("Spares paging vessel scope without assignment-table reads", () => {
   it("uses a selected Ship vessel without querying master_user_vessels", async () => {
     vi.mocked(getDb).mockClear();
-    const query = await parse(request("vessel-2", { kind: "inventory" }));
+    const query = await parse(request("vessel-2", { kind: "inventory" }, "Ship"));
     expect(query).toMatchObject({
       scope: "my",
       vesselIds: "vessel-2",

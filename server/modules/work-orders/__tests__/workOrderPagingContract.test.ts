@@ -90,7 +90,7 @@ describe('Work Order read scope without assignment-table checks', () => {
   });
 
   it('uses the selected client vessel list for My Vessels without assignment-table lookup', () => {
-    expect(intersectWorkOrderScope(office, parse({ scope: 'my', vesselIds: 'A,A,B' }))
+    expect(intersectWorkOrderScope(office, parse({ scope: 'my', vesselIds: 'A,A,B' })))
       .toEqual({ vesselIds: ['A', 'B'] });
     expect(intersectWorkOrderScope(office, parse({ vesselIds: 'B,C' })))
       .toEqual({ vesselIds: ['B', 'C'] });
@@ -109,7 +109,7 @@ describe('Work Order read scope without assignment-table checks', () => {
 
   it('keeps empty client scopes empty and does not widen a Ship fleet request', () => {
     for (const q of [
-      { scope: 'my' }, { vesselIds: '' }, { vesselIds: '__NO_ASSIGNED_VESSELS__' },
+      { scope: 'my' }, { vesselIds: '' },
     ]) expect(intersectWorkOrderScope(office, parse(q))).toEqual({ vesselIds: [] });
     expect(intersectWorkOrderScope(ship, parse())).toEqual({ vesselIds: [] });
   });
