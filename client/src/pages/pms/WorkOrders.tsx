@@ -1340,7 +1340,7 @@ const WorkOrders: React.FC = () => {
               >
                 <Marker id={markerId} />
                 {tab.label}
-                {tab.count > 0 && (
+                {tab.id !== "Completed" && tab.count > 0 && (
                   <span className="ml-2 px-1.5 py-0.5 bg-red-500 text-white rounded-full text-xs">
                     {tab.count}
                   </span>
