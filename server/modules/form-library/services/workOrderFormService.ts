@@ -45,7 +45,7 @@ export interface UploadedFile { originalname: string; mimetype?: string | null; 
 
 /** Persisted Work Order statuses in which the Work Order is with an approver or finished: its forms are locked. */
 const SUBMITTED_STATUSES = new Set(['Pending Approval', 'Pending Office Review', 'Completed', 'Approved', 'Cancelled']);
-export const workOrderIsSubmitted = (wo: Pick<WorkOrder, 'status'>) => SUBMITTED_STATUSES.has(String(wo.status ?? ''));
+export const workOrderIsSubmitted = (wo: { status?: string | null }) => SUBMITTED_STATUSES.has(String(wo.status ?? ''));
 
 const isShipUser = (actor: Actor) => actor.role === 'Ship' || actor.userType === 'Ship';
 const extensionOf = (fileName: string) => { const dot = fileName.lastIndexOf('.'); return dot >= 0 ? fileName.slice(dot).toLowerCase() : ''; };
@@ -53,7 +53,7 @@ const extensionOf = (fileName: string) => { const dot = fileName.lastIndexOf('.'
 const EVENT_LABELS: Record<string, string> = {
   completed: 'Marked as completed', reopened: 'Reopened for editing', discarded: 'Draft discarded', copy_added: 'New copy added',
   approval_requested: 'Sent for office approval', approved: 'Approved', rejected: 'Rejected', withdrawn: 'Approval request withdrawn',
-  revoked: 'Approval revoked', overridden: 'Overridden by Master',
+  revoked: 'Approval revoked', overridden: 'Overridden by Master', role_approved: 'Approved by reviewer', role_rejected: 'Rejected by reviewer',
 };
 
 // ── who may edit, and where ───────────────────────────────────────────────────────────────────────
@@ -148,7 +148,7 @@ async function fileToShow(row: WorkOrderFormRow) {
   return { fileKey: template.fileKey, backend: template.storageBackend, fileName: null, fileSize: template.fileSize, revisionNo: template.sourceRevisionNo };
 }
 
-async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, editableHere: boolean, events: WorkOrderFormEvent[]): Promise<WorkOrderFormView> {
+async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, editableHere: boolean, events: WorkOrderFormEvent[], actor: Actor): Promise<WorkOrderFormView> {
   const level = row.whenNeeded as FormLevel;
   const state = row.state as WorkOrderFormState;
   const file = await fileToShow(row);
@@ -171,6 +171,7 @@ async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, edit
     },
     lockedReason: locked,
     history: events.filter((e) => e.workOrderFormUuid === row.wofuuid).map(eventView),
+    approval: await (await import('./workOrderFormApprovalService')).approvalView(row, actor, wo),
   };
 }
 
@@ -186,7 +187,7 @@ export async function listForWorkOrder(workOrderId: string, actor: Actor): Promi
     const out: WorkOrderFormView[] = [];
     for (const r of rows.filter((x) => x.section === key)) {
       const origin = base.findIndex((b) => b.jobFormUuid === r.jobFormUuid && b.formId === r.formId);
-      out.push(await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events));
+      out.push(await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor));
     }
     return out;
   };
@@ -308,6 +309,12 @@ export async function complete(wofuuid: string, actor: Actor): Promise<WorkOrder
   // Only a completed version leaves the installation where it was filled (best effort: never blocks the action).
   try { await FileSyncProcessor.queueFileForSync('work_order_form_versions', version.wfvuuid, version.fileKey, version.fileName, version.fileSize, version.vesselId); }
   catch (e) { console.error('[WorkOrderForms] file sync queue failed (non-fatal):', e); }
+  // Where the form is filled in the office the approval request starts at once; from a vessel it starts when the
+  // completed form arrives in the office by sync.
+  if (needsApproval && !(await isShipInstance())) {
+    const approvals = await import('./workOrderFormApprovalService');
+    await approvals.startFormApproval(updated, actor.userUuid);
+  }
   return updated;
 }
 
@@ -322,7 +329,11 @@ export async function reopen(wofuuid: string, actor: Actor): Promise<WorkOrderFo
   }, actor.userUuid, ['completed']);
   if (!updated) throw frozen();
   await addEvent(updated, 'reopened', actor, { versionNo: row.completedVersionNo });
-  if (wasAwaiting) await addEvent(updated, 'withdrawn', actor, { versionNo: row.completedVersionNo, approvalRound: row.approvalRound });
+  if (wasAwaiting) {
+    await addEvent(updated, 'withdrawn', actor, { versionNo: row.completedVersionNo, approvalRound: row.approvalRound });
+    const approvals = await import('./workOrderFormApprovalService');
+    await approvals.onFormNoLongerWaiting(updated, 'The form was reopened for editing');
+  }
   return updated;
 }
 

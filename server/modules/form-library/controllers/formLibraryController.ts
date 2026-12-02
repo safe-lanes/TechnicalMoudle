@@ -6,6 +6,7 @@ import * as svc from '../services/formLibraryService';
 import * as jobForms from '../services/jobFormService';
 import * as woForms from '../services/workOrderFormService';
 import * as helperSessions from '../services/formHelperSessionService';
+import * as formApprovals from '../services/workOrderFormApprovalService';
 import { captureTenantFromReq } from '../../../utils/tenantConnectionManager';
 import { formHelperInstallerTemplate, formHelperScript } from '../helper/helperAssets.generated';
 import { FileScanError } from '../../../services/fileScanService';
@@ -177,6 +178,31 @@ export async function discardWorkOrderForm(req: Request, res: Response) {
 // POST /work-order-forms/:wofuuid/copies — Save as new copy
 export async function addWorkOrderFormCopy(req: Request, res: Response) {
   res.status(201).json(await formsOf(req, (await woForms.addCopy(req.params.wofuuid, woActor(req))).workOrderId));
+}
+
+// ── Form approval (Stage 5) ──
+
+// POST /work-order-forms/:wofuuid/approve { remarks? } — one Office Reviewer role's approval
+export async function approveWorkOrderForm(req: Request, res: Response) {
+  const r = await formApprovals.decide(req.params.wofuuid, 'approve', req.body?.remarks, woActor(req));
+  res.json({ ...r, forms: await formsOf(req, r.workOrderId) });
+}
+// POST /work-order-forms/:wofuuid/reject { remarks } — remarks mandatory
+export async function rejectWorkOrderForm(req: Request, res: Response) {
+  const r = await formApprovals.decide(req.params.wofuuid, 'reject', req.body?.remarks, woActor(req));
+  res.json({ ...r, forms: await formsOf(req, r.workOrderId) });
+}
+// POST /work-order-forms/:wofuuid/revoke { reason } — the office approver revokes an approval
+export async function revokeWorkOrderForm(req: Request, res: Response) {
+  res.json(await formsOf(req, (await formApprovals.revoke(req.params.wofuuid, req.body, woActor(req))).workOrderId));
+}
+// POST /work-order-forms/:wofuuid/override { reason } — Master override on the vessel
+export async function overrideWorkOrderForm(req: Request, res: Response) {
+  res.json(await formsOf(req, (await formApprovals.override(req.params.wofuuid, req.body, woActor(req))).workOrderId));
+}
+// GET /form-approvals/running — Operation Dashboard: form approvals running, with whether this user can act
+export async function runningFormApprovals(req: Request, res: Response) {
+  res.json(await formApprovals.listRunning(woActor(req)));
 }
 
 // ── SAIL Form Helper (Stage 4): edit sessions ──

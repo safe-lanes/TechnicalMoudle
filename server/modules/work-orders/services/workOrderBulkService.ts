@@ -37,6 +37,11 @@ export async function bulkApprove(workOrderIds: string[], approver?: string, app
         results.failed.push({ id: workOrderId, error: "Work order not found" });
         continue;
       }
+      // Migration 200 (Jeevan, 2-Dec-2026): after a Master override the work order waits for the office's approval of the form.
+      if (existingWO.wouuid) {
+        const { assertVesselApproverMayApprove } = await import('../../form-library/services/workOrderFormApprovalService');
+        await assertVesselApproverMayApprove(existingWO.wouuid);
+      }
 
       // Only approve work orders in 'Pending Approval' status
       if (existingWO.status !== 'Pending Approval') {

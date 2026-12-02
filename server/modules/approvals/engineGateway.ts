@@ -274,7 +274,7 @@ export function approvalActorCanDecide(
     if (empty) return { canDecide: true, slotId: `${empty.nodeKey}:${empty.slotOrdinal}` };
     // 19-Nov-2026 (Jeevan C1): mirrors the card's adminMayDecide — Sail Admin on WO office review.
     if (!doneHere && active.length > 0 && request.scope.moduleId === TECHNICAL_MODULE_ID
-      && request.scope.screenId === 'pms-wo-office-review' && role === 'Sail Admin') {
+      && (request.scope.screenId === 'pms-wo-office-review' || request.scope.screenId === 'pms-wo-form-approval') && role === 'Sail Admin') {
       return { canDecide: true, slotId: `${active[0].nodeKey}:${active[0].slotOrdinal}` };
     }
   }
@@ -332,6 +332,19 @@ export function recordOfficeReviewStepFromEvent(evt: EngineEvent): void {
     vesselId: evt.vesselId, subjectType: 'wo-completion', subjectRef: evt.subjectRef,
     eventType: evt.decision === 'approve' ? 'approved' : 'rejected', stepLabel: `Office review — ${who}`, remarks,
   });
+}
+
+/**
+ * 2-Dec-2026: work order form approval — each role's decision goes into the form's own history, whichever route
+ * the decision came through. A Sail Admin deciding in place of the roles is shown as that.
+ */
+export function recordFormApprovalStepFromEvent(evt: EngineEvent): void {
+  if (evt.type !== 'slot-decided' || evt.scope.moduleId !== TECHNICAL_MODULE_ID || evt.scope.screenId !== 'pms-wo-form-approval') return;
+  const who = evt.adminOverride ? 'Sail Admin (override)' : (evt.roleLabel ?? evt.nodeLabel ?? 'Reviewer');
+  const remarks = (evt.remarks ?? '').replace(/^\[ADMIN OVERRIDE[^\]]*\]\s*/, '') || null;
+  void import('../form-library/services/workOrderFormApprovalService')
+    .then((forms) => forms.recordRoleDecision(evt.subjectRef, evt.decision, who, remarks, evt.decidedBy ?? null))
+    .catch((e) => console.error('[form-approval] could not record a role decision in the form history (non-fatal):', e));
 }
 
 /** Record one approval-step decision (approved / rejected, with the step name) in the approval history. */
@@ -421,6 +434,16 @@ export async function approvalArrivalSweep(vesselId: string): Promise<{ submitte
     submitted += await sweepOfficeReviews(vesselId);
   } catch (e) {
     console.error(`[approvals] office review arrival sweep failed for vessel ${vesselId} (non-fatal):`, e);
+  }
+
+  // ── WO form approval leg (2-Dec-2026) ─────────────────────────────────────────
+  // Forms completed on the vessel arrive waiting for approval; start their request here. Also closes requests
+  // whose form was reopened on the vessel.
+  try {
+    const { sweepFormApprovals } = await import('../form-library/services/workOrderFormApprovalService');
+    submitted += await sweepFormApprovals(vesselId);
+  } catch (e) {
+    console.error(`[approvals] form approval arrival sweep failed for vessel ${vesselId} (non-fatal):`, e);
   }
 
   // ── Defects leg (second integration, 03-Sep-2026) ─────────────────────────────

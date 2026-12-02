@@ -94,6 +94,7 @@ const APPROVAL_MODULES: ModuleNode[] = [
           { id: "pms-wo-postponement", name: "WO Postponement" },
           { id: "pms-wo-re-postponement", name: "WO Re-Postponement" },
           { id: "pms-wo-office-review", name: "WO Office Review" },
+          { id: "pms-wo-form-approval", name: "WO Form Approval" },
         ],
       },
     ],

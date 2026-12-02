@@ -30,6 +30,7 @@ const DEFAULT_REMINDER_AFTER_MS = 24 * 60 * 60 * 1000;
 /** Actions that get reminders, with the words used in the reminder. */
 const REMINDER_SCREENS: Record<string, string> = {
   'pms-wo-office-review': 'Work Order Office Review',
+  'pms-wo-form-approval': 'Work Order Form Approval',
 };
 
 const db = () => {

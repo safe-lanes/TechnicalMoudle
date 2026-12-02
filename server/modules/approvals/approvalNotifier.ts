@@ -34,6 +34,7 @@ const SCREEN_LABEL: Record<string, string> = {
   'pms-wo-postponement': 'Work Order Postponement',
   'pms-wo-re-postponement': 'Work Order Re-Postponement',
   'pms-wo-office-review': 'Work Order Office Review',
+  'pms-wo-form-approval': 'Work Order Form Approval',
   'defects-extension': 'Defect Target Date Extension',
   'defects-verification': 'Defect Verification',
 };

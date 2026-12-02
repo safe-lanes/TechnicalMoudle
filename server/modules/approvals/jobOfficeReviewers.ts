@@ -26,6 +26,10 @@ export const JOB_OFFICE_REVIEWERS_ROLE = 'job:office-reviewers';
 export const JOB_OFFICE_REVIEWERS_LABEL = "Job's Office Reviewers";
 export const OFFICE_REVIEW_SCREEN = 'pms-wo-office-review';
 export const OFFICE_REVIEW_CLASSIFICATION = 'Office Review';
+/** 2-Dec-2026: approval of a work order form set to "Office Approval Before Starting Work". The subject is the
+ *  form (work_order_forms.wofuuid); who approves comes from the form's WORK ORDER, exactly as for office review. */
+export const FORM_APPROVAL_SCREEN = 'pms-wo-form-approval';
+export const FORM_APPROVAL_CLASSIFICATION = 'Form Approval';
 /** 19-Nov-2026 (Jeevan, C1): the role that may complete an office review in place of the assigned roles. */
 export const OFFICE_REVIEW_DIRECT_APPROVER_ROLE = 'Sail Admin';
 

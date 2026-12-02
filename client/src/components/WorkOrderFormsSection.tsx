@@ -78,7 +78,7 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts }: Props) 
             {form.can.edit && <Button type="button" size="sm" onClick={() => void openFormInHelper(form.wofuuid, toast, refresh)} data-testid={`button-open-edit-${form.formId}-${form.copyNo}`}>
               <FileText className="mr-1 h-4 w-4" />Open / Edit</Button>}
             <Button type="button" size="sm" variant="outline" onClick={() => setOpenId(form.wofuuid)} data-testid={`button-form-details-${form.formId}-${form.copyNo}`}>
-              {form.can.edit || form.can.complete || form.can.reopen ? "Form" : "View"}</Button>
+              {form.approval.canDecide ? "Review" : form.can.edit || form.can.complete || form.can.reopen ? "Form" : "View"}</Button>
           </div>)}
         </div>
       </div>;
@@ -100,6 +100,15 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
   const [showFallback, setShowFallback] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [reason, setReason] = useState("");
+  // One action at a time needs a written reason: reject, revoke approval, Master override.
+  const [asking, setAsking] = useState<null | "reject" | "revoke" | "override">(null);
+  const [askText, setAskText] = useState("");
+  const ASK = {
+    reject: { label: "Remarks for rejecting the form", button: "Reject form", done: "Form rejected", send: () => post(`${base}/reject`, { remarks: askText }) },
+    revoke: { label: "Reason for revoking the approval", button: "Revoke approval", done: "Approval revoked", send: () => post(`${base}/revoke`, { reason: askText }) },
+    override: { label: "Reason for the Master override", button: "Override", done: "Form overridden by Master", send: () => post(`${base}/override`, { reason: askText }) },
+  } as const;
+  const approval = form.approval;
   const fileInput = useRef<HTMLInputElement>(null);
   const base = `${API}/work-order-forms/${form.wofuuid}`;
   const level = FORM_LEVEL_INFO[form.whenNeeded];
@@ -135,6 +144,38 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
         {form.override && <div className="mt-1 text-xs text-red-700">Overridden by Master · {form.override.byName || "—"} · {when(form.override.at)} · {form.override.reason}</div>}
         {form.lockedReason && <div className="mt-2 flex items-center gap-1 text-xs text-gray-600"><Lock className="h-3 w-3" />{form.lockedReason}</div>}
       </div>
+
+      {form.whenNeeded === "office_approval" && form.copyNo === 1 && <section className="rounded-md border p-3 text-sm" data-testid="wo-form-approval">
+        <div className="font-semibold" style={{ color: "#1E3A5F" }}>Office approval{approval.rule ? ` (${approval.rule === "all" ? "all" : "any one"})` : ""}</div>
+        {approval.roles.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+          {approval.roles.map((r, i) => <span key={i} title={r.remarks ?? undefined}
+            className={`rounded-md border px-2 py-1 text-xs ${r.state === "approved" ? "border-emerald-300 bg-emerald-50 text-emerald-800" : r.state === "rejected" ? "border-red-300 bg-red-50 text-red-700" : r.state === "waiting" ? "border-blue-300 bg-blue-50 text-blue-800" : "border-gray-200 bg-gray-50 text-gray-500"}`}>
+            {r.roleName}: {r.state === "approved" ? `Approved${r.byName ? ` by ${r.byName}` : ""}` : r.state === "rejected" ? `Rejected${r.byName ? ` by ${r.byName}` : ""}` : r.state === "waiting" ? (r.noApprover ? "Waiting (no user holds this role for the vessel)" : "Waiting") : "Not required"}
+          </span>)}
+        </div>}
+        {approval.note && <p className="mt-2 flex items-start gap-1 text-xs text-muted-foreground"><Info className="mt-0.5 h-3 w-3 shrink-0" />{approval.note}</p>}
+        <div className="mt-2 flex flex-wrap gap-2">
+          {approval.canDecide && <Button type="button" size="sm" disabled={busy || !form.fileAvailable} className="bg-emerald-600 hover:bg-emerald-700" data-testid="button-approve-form"
+            onClick={() => void run(() => post(`${base}/approve`, {}), "Approval recorded")}>Approve</Button>}
+          {approval.canDecide && <Button type="button" size="sm" variant="outline" disabled={busy} className="text-destructive" data-testid="button-reject-form"
+            onClick={() => { setAsking("reject"); setAskText(""); setError(""); }}>Reject</Button>}
+          {approval.canRevoke && <Button type="button" size="sm" variant="outline" disabled={busy} data-testid="button-revoke-form"
+            onClick={() => { setAsking("revoke"); setAskText(""); setError(""); }}>Revoke approval</Button>}
+          {approval.canOverride && <Button type="button" size="sm" variant="outline" disabled={busy} className="text-red-700" data-testid="button-override-form"
+            onClick={() => { setAsking("override"); setAskText(""); setError(""); }}>Master override</Button>}
+        </div>
+        {approval.canDecide && !form.fileAvailable && <p className="mt-1 text-xs text-muted-foreground">The completed form has not arrived yet. Approve is available once the file is here.</p>}
+        {asking && <div className="mt-2 rounded-md border border-destructive/30 p-3">
+          <label className="text-sm font-semibold">{ASK[asking].label}: <span className="text-destructive">*</span>
+            <textarea value={askText} maxLength={500} onChange={(e) => setAskText(e.target.value)} rows={2} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm font-normal" data-testid="input-approval-reason" />
+          </label>
+          <div className="mt-2 flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setAsking(null)}>Cancel</Button>
+            <Button type="button" size="sm" variant="destructive" disabled={busy || askText.trim().length < 3} data-testid="button-approval-reason-confirm"
+              onClick={() => void run(ASK[asking].send, ASK[asking].done).then((ok) => ok && setAsking(null))}>{ASK[asking].button}</Button>
+          </div>
+        </div>}
+      </section>}
 
       <div className="flex flex-wrap gap-2">
         {form.can.edit && <Button type="button" disabled={busy} onClick={() => void openFormInHelper(form.wofuuid, toast, onChanged)} data-testid="button-dialog-open-edit">

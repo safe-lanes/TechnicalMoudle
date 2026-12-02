@@ -21,13 +21,14 @@ import type { ApprovalCard, DecisionNotice, Scope } from '../approval-engine';
 import { EngineError } from '../approval-engine';
 import { getPostgresClient } from '../../postgresClient';
 import { getCurrentTenantContext } from '../../utils/asyncLocalStorage';
-import { admnRoleMaster, masterUsers, masterUserVessels, mocApprovers, changeRequest, workOrders, vessels } from '@shared/schema';
+import { admnRoleMaster, masterUsers, masterUserVessels, mocApprovers, changeRequest, workOrders, workOrderForms, vessels } from '@shared/schema';
 import { isVesselScopeStrict } from './vesselScopeFlag';
 import { classifyChangeRequestScope } from '../change-requests/services/changeRequestsService';
 import { classifyWoForPostponement, classifyWoForRePostponement } from '../work-orders/services/workOrderService';
 import { AppError } from '../shared/errors';
 import {
   JOB_OFFICE_REVIEWERS_LABEL, JOB_OFFICE_REVIEWERS_ROLE, OFFICE_REVIEW_CLASSIFICATION, OFFICE_REVIEW_DIRECT_APPROVER_ROLE, OFFICE_REVIEW_SCREEN,
+  FORM_APPROVAL_CLASSIFICATION, FORM_APPROVAL_SCREEN,
   jobOfficeReviewersExpansion,
 } from './jobOfficeReviewers';
 
@@ -48,11 +49,16 @@ const db = () => {
 /** The subject payload Technical hands to submit(). */
 export type TechnicalSubject =
   | { kind: 'cr'; targetType: string | null; targetId: string | null }
-  | { kind: 'wo'; workOrderId: string };
+  | { kind: 'wo'; workOrderId: string }
+  | { kind: 'wo-form'; workOrderFormId: string; workOrderId: string };
 
 async function subjectVesselId(scope: Scope, subjectRef: string): Promise<string | null> {
   if (scope.screenId.endsWith('-cr')) {
     const rows = await db().select({ v: changeRequest.vesselId }).from(changeRequest).where(eq(changeRequest.cruuid, subjectRef)).limit(1);
+    return rows[0]?.v ?? null;
+  }
+  if (scope.screenId === FORM_APPROVAL_SCREEN) {
+    const rows = await db().select({ v: workOrderForms.vesselId }).from(workOrderForms).where(eq(workOrderForms.wofuuid, subjectRef)).limit(1);
     return rows[0]?.v ?? null;
   }
   const rows = await db().select({ v: workOrders.vesselId }).from(workOrders).where(eq(workOrders.wouuid, subjectRef)).limit(1);
@@ -107,6 +113,10 @@ export const technicalApprovalCard: ApprovalCard = {
     // the Job via the special approver "Job's Office Reviewers" (roles + Any one / All).
     { screenId: OFFICE_REVIEW_SCREEN, actionId: '', label: 'Work Order Office Review',
       classifications: [{ id: OFFICE_REVIEW_CLASSIFICATION, label: OFFICE_REVIEW_CLASSIFICATION }] },
+    // 2-Dec-2026: approval of a work order form set to "Office Approval Before Starting Work". Same special
+    // approver "Job's Office Reviewers" (the roles and rule of the form's work order).
+    { screenId: FORM_APPROVAL_SCREEN, actionId: '', label: 'Work Order Form Approval',
+      classifications: [{ id: FORM_APPROVAL_CLASSIFICATION, label: FORM_APPROVAL_CLASSIFICATION }] },
   ],
 
   async listRoles(_ctx, scope: Scope) {
@@ -115,7 +125,7 @@ export const technicalApprovalCard: ApprovalCard = {
       .where(and(eq(admnRoleMaster.isActive, true), eq(admnRoleMaster.isDeleted, false)));
     return [
       // The special approver is offered only where the subject has a Job (WO Office Review).
-      ...(scope?.screenId === OFFICE_REVIEW_SCREEN ? [{ roleId: JOB_OFFICE_REVIEWERS_ROLE, roleLabel: JOB_OFFICE_REVIEWERS_LABEL }] : []),
+      ...(scope?.screenId === OFFICE_REVIEW_SCREEN || scope?.screenId === FORM_APPROVAL_SCREEN ? [{ roleId: JOB_OFFICE_REVIEWERS_ROLE, roleLabel: JOB_OFFICE_REVIEWERS_LABEL }] : []),
       ...roles.map((r) => ({ roleId: r.ruid, roleLabel: r.name })),
       { roleId: MOC_POOL_ROLE_L1, roleLabel: 'Approver Pool — Level 1 (moc list)' },
       { roleId: MOC_POOL_ROLE_L2, roleLabel: 'Approver Pool — Level 2 (moc list)' },
@@ -131,6 +141,15 @@ export const technicalApprovalCard: ApprovalCard = {
       throw new EngineError(400, '[approvals] subject.workOrderId does not match subjectRef', 'SUBJECT_MISMATCH');
     }
     if (slot.roleId !== JOB_OFFICE_REVIEWERS_ROLE) return null;
+    if (scope.screenId === FORM_APPROVAL_SCREEN) {
+      // The work order is read from the form row itself (the request's subject), never from the payload.
+      const form = (await db().select({ wo: workOrderForms.workOrderId }).from(workOrderForms).where(eq(workOrderForms.wofuuid, subjectRef)).limit(1))[0];
+      if (!form) throw new EngineError(404, '[approvals] work order form not found', 'NOT_FOUND');
+      if (s?.kind === 'wo-form' && (s.workOrderFormId !== subjectRef || s.workOrderId !== form.wo)) {
+        throw new EngineError(400, '[approvals] subject does not match the work order form', 'SUBJECT_MISMATCH');
+      }
+      return jobOfficeReviewersExpansion(form.wo);
+    }
     return jobOfficeReviewersExpansion(subjectRef);
   },
 
@@ -138,7 +157,8 @@ export const technicalApprovalCard: ApprovalCard = {
   // in place of the assigned roles (e.g. when they have not acted). Office review ONLY: change
   // requests, postponements and defects keep the narrow rule (admin decides a stuck step only).
   async adminMayDecide(_ctx, info) {
-    return info.scope.screenId === OFFICE_REVIEW_SCREEN && info.actor.role === OFFICE_REVIEW_DIRECT_APPROVER_ROLE;
+    // 20-Nov-2026 (Ghazi): the same Sail Admin power covers form approval.
+    return (info.scope.screenId === OFFICE_REVIEW_SCREEN || info.scope.screenId === FORM_APPROVAL_SCREEN) && info.actor.role === OFFICE_REVIEW_DIRECT_APPROVER_ROLE;
   },
 
   // 19-Nov-2026: office review preconditions, checked BEFORE the decision is recorded.
@@ -147,6 +167,10 @@ export const technicalApprovalCard: ApprovalCard = {
   //     applies (still Pending Office Review, Superintendent lock), so an approval is never
   //     recorded and then left unfinished. A partial approval (All, other roles waiting) is not held.
   async beforeDecide(_ctx, info) {
+    if (info.scope.screenId === FORM_APPROVAL_SCREEN) {
+      if (info.decision === 'reject' && !info.remarks?.trim()) throw new EngineError(400, 'Remarks are required to reject a form.', 'REMARKS_REQUIRED');
+      return;
+    }
     if (info.scope.screenId !== OFFICE_REVIEW_SCREEN) return;
     if (info.decision === 'reject') {
       if (!info.remarks?.trim()) throw new EngineError(400, 'Remarks are required to reject an office review.', 'REMARKS_REQUIRED');
@@ -169,6 +193,12 @@ export const technicalApprovalCard: ApprovalCard = {
         throw new AppError(400, `[approvals] CR target does not classify into ${scope.screenId} (got ${cls.functionId ?? 'none'})`);
       }
       return cls.variableName;
+    }
+    if (scope.screenId === FORM_APPROVAL_SCREEN) {
+      if (s?.kind !== 'wo-form') throw new AppError(400, `[approvals] form approval needs a {kind:'wo-form'} subject`);
+      const form = await db().select({ id: workOrderForms.wofuuid }).from(workOrderForms).where(eq(workOrderForms.wofuuid, s.workOrderFormId)).limit(1);
+      if (!form[0]) throw new AppError(404, `[approvals] work order form ${s.workOrderFormId} not found`);
+      return FORM_APPROVAL_CLASSIFICATION;
     }
     if (s?.kind !== 'wo') throw new AppError(400, `[approvals] WO scope needs a {kind:'wo'} subject`);
     const rows = await db().select().from(workOrders).where(eq(workOrders.wouuid, s.workOrderId)).limit(1);
@@ -212,6 +242,10 @@ export const technicalApprovalCard: ApprovalCard = {
         const crService = await import('../change-requests/services/changeRequestsService');
         if (approve) await crService.approveChangeRequest(cr.id, { comment: remarks, reviewerId: notice.decidedBy, role: 'Office' }, { viaEngine: true });
         else await crService.rejectChangeRequest(cr.id, { comment: remarks, reviewerId: notice.decidedBy, role: 'Office' }, { viaEngine: true });
+      } else if (notice.scope.screenId === FORM_APPROVAL_SCREEN) {
+        // Form approval: the final decision is written on the form row (and reaches the vessel by sync).
+        const forms = await import('../form-library/services/workOrderFormApprovalService');
+        await forms.applyDecision(notice.subjectRef, approve ? 'approved' : 'rejected', notice.remarks ?? null, notice.decidedBy);
       } else if (notice.scope.screenId === OFFICE_REVIEW_SCREEN) {
         // Office review: the engine's final decision applies today's reviewer approve / reopen.
         const wo = (await db().select({ id: workOrders.id }).from(workOrders)

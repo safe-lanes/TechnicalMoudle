@@ -31,6 +31,20 @@ const isShipUser = (actor: Actor) => actor.role === 'Ship' || actor.userType ===
 const OFFICE_APPROVAL_NEEDS_REVIEWER =
   'Office Approval Before Starting Work needs an Office Reviewer. Select at least one Office Reviewer on the Job first.';
 
+const OFFICE_APPROVAL_NEEDS_WORKFLOW =
+  'Office Approval Before Starting Work needs the form approval to be set up first (Admin > Approval Workflow > WO Form Approval).';
+/** Office only: null when the company has set up and switched on WO Form Approval. A vessel does not judge this. */
+async function formApprovalBlockedReason(): Promise<string | null> {
+  if (await isShipInstance()) return null;
+  const { formApprovalConfigured } = await import('./workOrderFormApprovalService');
+  return (await formApprovalConfigured()) ? null : OFFICE_APPROVAL_NEEDS_WORKFLOW;
+}
+async function assertOfficeApprovalAllowed(job: Job): Promise<void> {
+  if (officeReviewerRoles(job).length === 0) throw new ValidationError(OFFICE_APPROVAL_NEEDS_REVIEWER, { code: 'OFFICE_REVIEWER_REQUIRED' });
+  const blocked = await formApprovalBlockedReason();
+  if (blocked) throw new ValidationError(blocked, { code: 'FORM_APPROVAL_NOT_SET_UP' });
+}
+
 function officeReviewerRoles(job: Job): string[] {
   const value = job.officeReviewerRoleRuids as unknown;
   return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
@@ -102,7 +116,7 @@ export async function listForJob(jobId: string, actor: Actor): Promise<JobFormRe
   return {
     safety: bySection('safety'), operational: bySection('operational'),
     canEdit: vesselJob && !(await isShipInstance()) && !isShipUser(actor),
-    officeApprovalBlockedReason: officeReviewerRoles(job).length === 0 ? OFFICE_APPROVAL_NEEDS_REVIEWER : null,
+    officeApprovalBlockedReason: officeReviewerRoles(job).length === 0 ? OFFICE_APPROVAL_NEEDS_REVIEWER : await formApprovalBlockedReason(),
   };
 }
 
@@ -148,9 +162,7 @@ export async function addForms(jobId: string, body: unknown, actor: Actor): Prom
     }
     const revision = (await repo.listRevisions(form.fluuid)).find((r) => r.isCurrent);
     if (!revision) throw new ValidationError(`Form "${form.formId}" has no file yet. Attach its file in the Forms Master first.`, { code: 'FORM_HAS_NO_FILE' });
-    if (item.whenNeeded === 'office_approval' && officeReviewerRoles(job).length === 0) {
-      throw new ValidationError(OFFICE_APPROVAL_NEEDS_REVIEWER, { code: 'OFFICE_REVIEWER_REQUIRED' });
-    }
+    if (item.whenNeeded === 'office_approval') await assertOfficeApprovalAllowed(job);
     prepared.push({ form, revision, level: item.whenNeeded });
   }
   const nextOrder = (section: string) => existing.filter((r) => r.section === section).reduce((max, r) => Math.max(max, r.displayOrder), 0) + 1;
@@ -187,9 +199,7 @@ export async function configure(jobId: string, jfruuid: string, body: unknown, a
   await assertOfficeWrite(actor);
   const input = jobFormConfigureInput.parse(body);
   const { job, row } = await loadJobForm(jobId, jfruuid);
-  if (input.whenNeeded === 'office_approval' && officeReviewerRoles(job).length === 0) {
-    throw new ValidationError(OFFICE_APPROVAL_NEEDS_REVIEWER, { code: 'OFFICE_REVIEWER_REQUIRED' });
-  }
+  if (input.whenNeeded === 'office_approval') await assertOfficeApprovalAllowed(job);
   if (row.whenNeeded !== input.whenNeeded) await repo.updateJobForm(jfruuid, { whenNeeded: input.whenNeeded }, actor.userUuid);
   return listForJob(job.juuid, actor);
 }

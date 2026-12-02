@@ -1078,6 +1078,13 @@ export async function updateWorkOrder(id: string, body: any) {
     }
   }
 
+  // Jeevan, 2-Dec-2026: after a Master override the approver on the vessel cannot approve the work order until
+  // the office has approved the form.
+  if (existingWO.status === 'Pending Approval' && body.approvalAction === 'approved' && existingWO.wouuid) {
+    const { assertVesselApproverMayApprove } = await import('../../form-library/services/workOrderFormApprovalService');
+    await assertVesselApproverMayApprove(existingWO.wouuid);
+  }
+
   const { findAttemptedWorkOrderSnapshotFields } = await import('../utils/workOrderPartADates');
   const attemptedSnapshotFields = findAttemptedWorkOrderSnapshotFields(body);
   if (attemptedSnapshotFields.length > 0) {

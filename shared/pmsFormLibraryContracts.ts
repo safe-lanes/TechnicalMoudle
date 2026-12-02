@@ -173,6 +173,16 @@ export interface WorkOrderFormView {
   /** Why the form cannot be edited, in plain words; null when it can. */
   lockedReason: string | null;
   history: WorkOrderFormEventView[];
+  /** Office approval of the form (only for Office Approval Before Starting Work). */
+  approval: WorkOrderFormApprovalView;
+}
+export interface WorkOrderFormApprovalView {
+  /** workflow = a request is running or has run · none = no approval needed or not started · office = this is a vessel. */
+  mode: 'workflow' | 'none' | 'office';
+  rule: 'any' | 'all' | null;
+  roles: Array<{ roleName: string; state: 'waiting' | 'approved' | 'rejected' | 'not-required'; byName: string | null; at: string | null; remarks: string | null; noApprover: boolean }>;
+  canDecide: boolean; canRevoke: boolean; canOverride: boolean;
+  note: string | null;
 }
 export interface WorkOrderFormList {
   safety: WorkOrderFormView[]; operational: WorkOrderFormView[];

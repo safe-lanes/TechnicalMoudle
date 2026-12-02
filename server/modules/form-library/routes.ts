@@ -63,6 +63,13 @@ router.post('/work-order-forms/:wofuuid/complete', asyncHandler(ctrl.completeWor
 router.post('/work-order-forms/:wofuuid/reopen', asyncHandler(ctrl.reopenWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/discard', asyncHandler(ctrl.discardWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/copies', asyncHandler(ctrl.addWorkOrderFormCopy));
+// Form approval (Stage 5): decisions in the office; revoke by an Office Reviewer of the work order; Master override
+// on the vessel. Who may act is decided in the service.
+router.post('/work-order-forms/:wofuuid/approve', asyncHandler(ctrl.approveWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/reject', asyncHandler(ctrl.rejectWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/revoke', asyncHandler(ctrl.revokeWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/override', asyncHandler(ctrl.overrideWorkOrderForm));
+router.get('/form-approvals/running', asyncHandler(ctrl.runningFormApprovals));
 
 // ── SAIL Form Helper (Stage 4). The session is opened by the signed-in user from the browser; the /form-helper
 // routes are called by the helper program on the PC with the session code (no user login), and are routed to the
