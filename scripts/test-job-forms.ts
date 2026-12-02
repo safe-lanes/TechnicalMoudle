@@ -94,6 +94,8 @@ const FILES_DIR = process.env.AE_TEST_FORM_FILES_DIR || path.resolve(process.cwd
   await sql(`UPDATE jobs SET office_reviewer_role_ruids='[]'::jsonb WHERE juuid=$1`, [job.juuid]);
   const shoreRole = (await sql(`SELECT ruid FROM admn_role_master WHERE is_active=true AND coalesce(is_deleted,false)=false AND roletype<>'Ship' ORDER BY assigned_role LIMIT 1`))[0];
   console.log(`   Job ${job.job_no} (${job.juuid})`);
+  // An earlier run removes its office rows directly, so the throwaway vessel can still hold that run's rows for this Job.
+  try { shipSql(`DELETE FROM job_form_requirements WHERE job_id='${job.juuid}'`); } catch { /* no vessel container */ }
 
   const word0 = wordLike(`${TAG} permit rev 0`); const word1 = wordLike(`${TAG} permit rev 1`);
   const wb = new ExcelJS.Workbook(); wb.addWorksheet('Readings').addRow(['Time', 'O2 %']);
