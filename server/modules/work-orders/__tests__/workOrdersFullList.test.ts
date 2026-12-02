@@ -184,10 +184,12 @@ describe("full-list transport and retained screen operations", () => {
     await expect(options.queryFn({ signal: new AbortController().signal })).rejects.toThrow("Invalid Work Orders");
   });
 
-  it("keeps the page wired to the scoped no-page API, existing grid behavior, exports and queue", () => {
+  it("keeps the table wired to isolated server paging, existing grid behavior, exports and queue", () => {
     const source = readFileSync("client/src/pages/pms/WorkOrders.tsx", "utf8");
-    expect(source).toContain("applyVesselScope(listParams)");
-    expect(source).toContain("`/technical/api/work-orders?${listParams.toString()}`");
+    expect(source).toContain("const listParams = getReadParams()");
+    expect(source).toContain("`/technical/api/work-orders/list-page?${listParams.toString()}`");
+    expect(source).not.toContain("fullWorkOrderListQuery");
+    expect(source).not.toContain("filteredWorkOrders.slice");
     expect(source).not.toContain("/technical/api/work-orders/paged");
     expect(source).toContain("(!isMyVessels || assignedVesselIds.length > 0)");
     expect(source).toContain("loading={vesselScopeReady && (isLoading || isFetching)}");

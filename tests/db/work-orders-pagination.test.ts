@@ -22,6 +22,7 @@ import { compareWorkOrderListDefault, filterWorkOrderList, summarizeWorkOrderLis
 import { workOrderProjection, workOrderSqlDate } from '../../server/modules/work-orders/repositories/workOrderPagingProjection';
 import { resolveWorkOrderReadScope } from '../../server/modules/work-orders/repositories/workOrderPagingScope';
 import { readWorkOrderQueue, readComponentJobsAvailability } from '../../server/modules/work-orders/services/workOrderPagingReadService';
+import { readWorkOrderTablePage } from '../../server/modules/work-orders/services/workOrderTableListService';
 import { createWorkOrderExport } from '../../server/modules/work-orders/services/workOrderPagingExportService';
 import { buildComponentJobsWorkbook } from '../../client/src/pages/pms/componentJobsExport';
 
@@ -156,6 +157,10 @@ try {
             const result = await queryWorkOrderPage(scope, q);
             assert.deepEqual(ids(result.items), ids(expected), `${timeZone}/${encoded}`);
             assert.equal(result.total, expected.length);
+            const tablePage = await readWorkOrderTablePage(q);
+            assert.deepEqual(tablePage.items.map(row => row.wouuid), expected.map(row => row.wouuid),
+              `table ${timeZone}/${encoded}`);
+            assert.equal(tablePage.total, expected.length);
             const queue = await readWorkOrderQueue(scope, q);
             assert.deepEqual([...queue.ids].sort(), expected.map(row => row.id).sort());
             if (period === periods[0]) {
@@ -302,6 +307,25 @@ try {
             exportExpected.map(row => row.workOrderNo || row.templateCode || '-'));
         } finally { await rm(file.directory, { recursive: true, force: true }); }
       } finally { await client.query('DROP TABLE IF EXISTS pg_temp.wo_full_list_projection'); }
+    });
+    await check('isolated table paging reuses real enrichment and preserves every tab and selected scope', async () => {
+      for (const status of WORK_ORDER_TABS) {
+        const q = parse({ vesselId: 'fixture-A', status, pageSize: 7 });
+        const expected = filterWorkOrderList(baseline, { activeTab: status });
+        const first = await readWorkOrderTablePage(q);
+        assert.deepEqual(first.items, expected.slice(0, 7));
+        assert.equal(first.total, expected.length);
+        assert.deepEqual(first.statusCounts, counts);
+        assert.deepEqual(first.rankOptions, summarizeWorkOrderList(baseline).rankOptions);
+        const last = await readWorkOrderTablePage({ ...q, page: Math.max(first.totalPages, 1) });
+        assert.deepEqual(last.items, expected.slice((last.page - 1) * 7, last.page * 7));
+        assert.deepEqual((await readWorkOrderTablePage({ ...q, page: 9999 })).items, []);
+      }
+      const empty = await readWorkOrderTablePage(parse({ vesselId: 'all', scope: 'my', vesselIds: '' }));
+      assert.equal(empty.total, 0);
+      const mixed = await readWorkOrderTablePage(parse({ vesselId: 'all', vesselIds: 'fixture-A,fixture-B', pageSize: 200 }));
+      assert.ok(mixed.items.every(row => ['fixture-A', 'fixture-B'].includes(row.vesselId)));
+      assert.equal(mixed.total, filterWorkOrderList(await listWorkOrders('all', ['fixture-A', 'fixture-B']), {}).length);
     });
     await check('off-page ordered queue is complete across the 200-record batch boundary', async () => {
       const q = parse({ vesselId: 'fixture-A', status: 'Pending Approval', sortBy: 'workOrderNo', sortDir: 'desc' });

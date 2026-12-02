@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/select";
 import { PeriodFilter, PeriodFilterValue } from "@/components/filters/PeriodFilter";
 import { getDisplayStatus, getDisplayedWorkOrderDueDate, getEffectiveStatus, isDisplayedWorkOrderDueDateExpected, shouldShowNextDueHourColumn } from "@shared/utils/workOrderFilters";
-import { countWorkOrderListTiers, filterWorkOrderList, fullWorkOrderListQuery, summarizeWorkOrderList } from "./workOrdersList";
+import { workOrderTablePageQuery } from "./workOrdersList";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -263,7 +263,7 @@ const WorkOrders: React.FC = () => {
   const { isSuperintendentLockEnabled } = useApprovalPolicy();
   const { data: vessels = [] } = useVessels();
   
-  // Retain the existing debounce for local filtering and server-backed exports.
+  // Retain the existing debounce for table paging and server-backed exports.
   // Seed with the (possibly restored) searchTerm so the ""→restored transition
   // 300ms after mount doesn't trip the page-1 reset effect below.
   const [debouncedSearch, setDebouncedSearch] = useState(searchTerm);
@@ -276,32 +276,6 @@ const WorkOrders: React.FC = () => {
     () => Array.from(criticalitySelections).sort().join(','),
     [criticalitySelections]
   );
-
-  // Load the complete selected scope once. All list navigation/filtering stays
-  // local; exports, queue and availability retain their separate server APIs.
-  const listParams = new URLSearchParams();
-  applyVesselScope(listParams);
-  const { data: fullWorkOrders, isLoading, isFetching, error } = useQuery(
-    fullWorkOrderListQuery<WorkOrderWithHydratedData>(
-      accountScopeKey, vesselScopeKey,
-      `/technical/api/work-orders?${listParams.toString()}`, vesselScopeReady,
-    ),
-  );
-  const workOrders = useMemo(() => vesselScopeReady ? fullWorkOrders ?? [] : [], [fullWorkOrders, vesselScopeReady]);
-  const { statusCounts, rankOptions: uniqueRanks } = useMemo(() => summarizeWorkOrderList(workOrders), [workOrders]);
-  const filteredWorkOrders = useMemo(() => filterWorkOrderList(workOrders, {
-    activeTab, search: debouncedSearch, period: periodFilter, rank: selectedRank,
-    criticality: criticalityParam.split(',').filter(Boolean), postponementReason: selectedPostponementReason,
-    sortField: woSortField, sortDir: woSortDir,
-  }), [workOrders, activeTab, debouncedSearch, periodFilter, selectedRank, criticalityParam, selectedPostponementReason, woSortField, woSortDir]);
-  const totalItems = filteredWorkOrders.length;
-  const paginatedWorkOrders = useMemo(
-    () => filteredWorkOrders.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage),
-    [filteredWorkOrders, currentPage, itemsPerPage],
-  );
-  const approvalTierCounts = useMemo(() => countWorkOrderListTiers(filteredWorkOrders,
-    wo => effectiveApprovalTier(wo.approvalTier, isSuperintendentLockEnabled(wo.vesselId))),
-  [filteredWorkOrders, isSuperintendentLockEnabled]);
 
   const getReadParams = useCallback(() => {
     const params = new URLSearchParams();
@@ -322,6 +296,23 @@ const WorkOrders: React.FC = () => {
   readStampRef.current = readStamp;
   const completeReadAbort = useRef<AbortController | null>(null);
   useEffect(() => () => { completeReadAbort.current?.abort(); }, [readStamp]);
+
+  // Only the main table uses application-server paging. Independent SQL reads
+  // (exports, review queue and availability) retain their existing paths.
+  const listParams = getReadParams();
+  listParams.set('page', String(currentPage));
+  listParams.set('pageSize', String(itemsPerPage));
+  const { data: listPage, isLoading, isFetching, error } = useQuery(
+    workOrderTablePageQuery<WorkOrderWithHydratedData>(
+      accountScopeKey, vesselScopeKey,
+      `/technical/api/work-orders/list-page?${listParams.toString()}`, vesselScopeReady,
+    ),
+  );
+  const paginatedWorkOrders = vesselScopeReady ? listPage?.items ?? [] : [];
+  const totalItems = vesselScopeReady ? listPage?.total ?? 0 : 0;
+  const statusCounts = vesselScopeReady ? listPage?.statusCounts ?? {} : {};
+  const uniqueRanks = vesselScopeReady ? listPage?.rankOptions ?? [] : [];
+  const approvalTierCounts = vesselScopeReady ? listPage?.approvalTierCounts : undefined;
 
   const { data: componentJobsAvailability, isError: componentJobsLoadError } = useQuery<{ count: number }>({
     queryKey: ['/technical/api/work-orders/component-jobs-availability', accountScopeKey, vesselScopeKey],
@@ -454,7 +445,7 @@ const WorkOrders: React.FC = () => {
     }
   }, [location, setLocation]);
 
-  // Tab badges use the complete fetched scope, independently of toolbar filters.
+  // Server metadata counts the complete selected scope, independently of filters.
   const tabs = [
     { id: "Planned", label: "Scheduled", count: statusCounts["Planned"] ?? 0 },
     { id: "Due", label: "Due", count: statusCounts["Due"] ?? 0 },
@@ -914,7 +905,7 @@ const WorkOrders: React.FC = () => {
     }
   };
 
-  // Pagination is applied after complete-scope filtering and approved ordering.
+  // The server selects a page after complete-scope filtering and approved ordering.
   const totalPages = Math.ceil(totalItems / itemsPerPage);
   
   // Reset to page 1 when filters or sort CHANGE. Two non-changes must be

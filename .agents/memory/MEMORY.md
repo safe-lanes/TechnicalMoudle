@@ -15,7 +15,7 @@
 - [Spare classification policy](spare-classification-policy.md) — approved category/quantity scope, fleet inheritance, and unresolved legacy-import exception.
 - [Stores pagination scope](stores-pagination-scope.md) — change loading only; preserve full-dataset behavior through APIs, never page-only actions or hidden full downloads.
 - [Spares pagination direction](spares-pagination-scope.md) — follow the Stores pagination structure while retaining Spares-specific business behavior.
-- [Work Order loading scope](work-order-pagination-scope.md) — approved main-list full-loading reversal; preserve independent APIs, observer, existing scopes and approved ordering.
+- [Work Order loading scope](work-order-pagination-scope.md) — application-server paging for the table only; preserve recent SQL APIs, observer, existing scopes and approved ordering.
 - [Running Hours loading scope](running-hours-loading-scope.md) — justify pagination per view; do not automatically paginate Overview or change RH business functionality.
 - [Certificates pagination scope](certificates-pagination-scope.md) — Certificates first; follow Spares loading principles without changing existing filters or exports.
 - [Survey pagination scope](survey-pagination-scope.md) — preserve existing search/filter behaviour; ordinary Survey sorting has its own scoped approval.
