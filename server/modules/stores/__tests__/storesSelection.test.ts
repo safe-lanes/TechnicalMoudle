@@ -12,7 +12,7 @@ vi.mock("../services/storesService", () => ({
 }));
 vi.mock("../repositories/storesRepository", () => ({ getStoresItem: vi.fn() }));
 
-describe("Table-free Stores selection with actual SQL and trusted vessel resolution", () => {
+describe("Table-free Stores selection with actual SQL and selected-vessel scope", () => {
   let client: PoolClient;
   let pool: Awaited<ReturnType<typeof getPool>>;
   let db: ReturnType<typeof drizzle>;
@@ -23,14 +23,12 @@ describe("Table-free Stores selection with actual SQL and trusted vessel resolut
       category text,rob numeric,rob_location_a numeric,rob_location_b numeric,min numeric,
       location_a text,location_b text,deleted boolean,is_active boolean
     )`);
-    await client.query(`CREATE TEMP TABLE master_user_vessels(user_uuid text,vessel_id text,is_active boolean)`);
-    await client.query(`INSERT INTO master_user_vessels VALUES('ship-user','v1',true)`);
     // Public tenant tables are deliberately invisible. Any legacy selection SQL fails.
     await client.query(`SET search_path=pg_temp`);
     expect((await client.query(`SELECT to_regclass('stores_operation_targets') AS table_name`)).rows[0].table_name).toBeNull();
   });
   afterAll(async () => {
-    if (client) { await client.query(`DROP TABLE IF EXISTS pg_temp.stores_items,pg_temp.master_user_vessels; RESET search_path`); client.release(); }
+    if (client) { await client.query(`DROP TABLE IF EXISTS pg_temp.stores_items; RESET search_path`); client.release(); }
     await pool?.end();
   });
   beforeEach(async () => {
@@ -77,10 +75,12 @@ describe("Table-free Stores selection with actual SQL and trusted vessel resolut
     const res = await call(controller.capture, { version: 2, ids: [1, 1, 3, 5, 999] });
     expect(res.body.data.targets).toEqual([target(1)]);
   });
-  it("uses server assignments for Ship capture and rejects a foreign vessel", async () => {
+  it("uses the selected vessel scope for Ship without an assignment table", async () => {
     const res = await call(controller.capture, { version: 2 }, { vesselIds: "v1,v2" }, "all", "Ship");
-    expect(res.body.data.targets).toEqual([target(1), target(2)]);
-    expect((await call(controller.capture, { version: 2 }, {}, "v2", "Ship")).statusCode).toBe(403);
+    expect(res.body.data.targets).toEqual([target(1), target(2), target(5, "v2")]);
+    const selected = await call(controller.capture, { version: 2 }, {}, "v2", "Ship");
+    expect(selected.statusCode).toBe(200);
+    expect(selected.body.data.targets).toEqual([target(5, "v2")]);
   });
   it("an empty My Vessels request matches nothing, never every vessel", async () => {
     const res = await call(controller.capture, { version: 2 }, { scope: "my", vesselIds: "" }, "all");
@@ -119,7 +119,7 @@ describe("Table-free Stores selection with actual SQL and trusted vessel resolut
     const res = await call(controller.inactivateTargets, selection([bad]));
     expect(res.statusCode).toBe(403); expect(service.inactivateStoresItem).not.toHaveBeenCalled();
   });
-  it("revalidates permissions for previously captured all-vessel targets", async () => {
+  it("does not widen an empty Ship fleet scope for previously captured targets", async () => {
     const res = await call(controller.inactivateTargets, selection([target(5, "v2")]), {}, "all", "Ship");
     expect(res.statusCode).toBe(403);
   });

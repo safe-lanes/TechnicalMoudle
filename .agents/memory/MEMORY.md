@@ -28,3 +28,4 @@
 - [Forms Master domain policy](forms-master-domain-policy.md) — global replication and a Replit-only AuthContext default; all other environments require real verified users.
 - [Job Department master list](job-department-master-policy.md) — vessel Add/Edit Job Department uses the Jobs/WO list, with no hardcoded fallback choices.
 - [Verification environment](verification-environment.md) — distinguish unavailable test helpers and browser/config mismatches from application regressions.
+- [Vessel-assignment check approval](vessel-assignment-check-approval.md) — get owner approval before adding server-side permission or assignment checks; state Ship/Shore effects.

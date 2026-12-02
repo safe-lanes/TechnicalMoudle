@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { workOrderPageQuery } from '@shared/workOrdersPagination';
+import { getDb } from '../../../db';
 import {
   intersectWorkOrderScope,
   resolveWorkOrderReadScope,
@@ -81,44 +82,52 @@ describe('proposed Work Order paged transport contract', () => {
   });
 });
 
-describe('proposed trusted Work Order read scope', () => {
+describe('Work Order read scope without assignment-table checks', () => {
   it('preserves authorized Office fleet and selected-vessel reads', () => {
-    expect(intersectWorkOrderScope(office, parse(), [])).toEqual({ vesselIds: null });
-    expect(intersectWorkOrderScope(office, parse({ vesselId: 'B' }), ['A']))
+    expect(intersectWorkOrderScope(office, parse())).toEqual({ vesselIds: null });
+    expect(intersectWorkOrderScope(office, parse({ vesselId: 'B' })))
       .toEqual({ vesselIds: ['B'] });
   });
 
-  it('uses active assignments, never a client list, for My Vessels authority', () => {
-    expect(intersectWorkOrderScope(office, parse({ scope: 'my' }), ['A', 'A', 'B']))
+  it('uses the selected client vessel list for My Vessels without assignment-table lookup', () => {
+    expect(intersectWorkOrderScope(office, parse({ scope: 'my', vesselIds: 'A,A,B' }))
       .toEqual({ vesselIds: ['A', 'B'] });
-    expect(intersectWorkOrderScope(office, parse({ vesselIds: 'B,C' }), ['A', 'B']))
-      .toEqual({ vesselIds: ['B'] });
-    expect(intersectWorkOrderScope(office, parse({ scope: 'my', vesselId: 'C' }), ['A']))
+    expect(intersectWorkOrderScope(office, parse({ vesselIds: 'B,C' })))
+      .toEqual({ vesselIds: ['B', 'C'] });
+    expect(intersectWorkOrderScope(office, parse({ scope: 'my', vesselId: 'C', vesselIds: 'A' })))
       .toEqual({ vesselIds: [] });
   });
 
-  it('does not let scope=all or a fleet selector widen Ship access', () => {
-    expect(intersectWorkOrderScope(ship, parse({ scope: 'all' }), ['A']))
-      .toEqual({ vesselIds: ['A'] });
-    expect(intersectWorkOrderScope(ship, parse({ vesselIds: 'A,B' }), ['A']))
-      .toEqual({ vesselIds: ['A'] });
-    expect(() => intersectWorkOrderScope(ship, parse({ vesselId: 'B' }), ['A']))
-      .toThrow('Vessel is not assigned');
+  it('uses the requested vessel scope for Ship without checking assignments', () => {
+    expect(intersectWorkOrderScope(ship, parse({ vesselId: 'B' })))
+      .toEqual({ vesselIds: ['B'] });
+    expect(intersectWorkOrderScope(ship, parse({ vesselId: 'B', vesselIds: 'A,B' })))
+      .toEqual({ vesselIds: ['B'] });
+    expect(intersectWorkOrderScope(ship, parse({ vesselIds: 'A,B' })))
+      .toEqual({ vesselIds: ['A', 'B'] });
   });
 
-  it('keeps empty assignments, explicit lists and the legacy empty sentinel empty', () => {
+  it('keeps empty client scopes empty and does not widen a Ship fleet request', () => {
     for (const q of [
       { scope: 'my' }, { vesselIds: '' }, { vesselIds: '__NO_ASSIGNED_VESSELS__' },
-      { scope: 'my', vesselId: 'A' },
-    ]) expect(intersectWorkOrderScope(office, parse(q), [])).toEqual({ vesselIds: [] });
-    expect(intersectWorkOrderScope(ship, parse(), [])).toEqual({ vesselIds: [] });
+    ]) expect(intersectWorkOrderScope(office, parse(q))).toEqual({ vesselIds: [] });
+    expect(intersectWorkOrderScope(ship, parse())).toEqual({ vesselIds: [] });
   });
 
-  it('does not trust the legacy mock user role when RBAC identity is missing', async () => {
-    expect(() => intersectWorkOrderScope(undefined, parse(), ['A'])).toThrow('trusted');
-    await expect(resolveWorkOrderReadScope({}, parse())).rejects.toThrow('trusted');
-    await expect(resolveWorkOrderReadScope({ rbac: office }, parse({ scope: 'my' })))
-      .resolves.toEqual({ vesselIds: [] });
+  it('requires a trusted Office or Ship identity but never reads master_user_vessels', () => {
+    expect(() => intersectWorkOrderScope(undefined, parse())).toThrow('trusted');
+    expect(() => resolveWorkOrderReadScope({}, parse())).toThrow('trusted');
+    vi.mocked(getDb).mockClear();
+    expect(resolveWorkOrderReadScope({ rbac: office }, parse({ scope: 'my', vesselIds: 'A' })))
+      .toEqual({ vesselIds: ['A'] });
+    expect(resolveWorkOrderReadScope({ rbac: ship }, parse({ vesselId: 'A' })))
+      .toEqual({ vesselIds: ['A'] });
+    expect(getDb).not.toHaveBeenCalled();
+  });
+
+  it('keeps an omitted My Vessels list empty instead of widening it', () => {
+    expect(resolveWorkOrderReadScope({ rbac: office }, parse({ scope: 'my' })))
+      .toEqual({ vesselIds: [] });
   });
 
   it('compiles vessel scope with bound parameters and explicit TRUE/FALSE', () => {
