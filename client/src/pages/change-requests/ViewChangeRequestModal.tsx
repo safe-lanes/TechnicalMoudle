@@ -23,6 +23,7 @@ import {
   Edit2
 } from "lucide-react";
 import { useState } from "react";
+import { officeReviewerRuleLabel } from "@shared/officeReviewer";
 import type { ChangeRequest } from "@shared/schema";
 import { normalizeOfficeReviewerRoleRuids, officeReviewerRoleLabel, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 
@@ -326,16 +327,20 @@ export default function ViewChangeRequestModal({ open, onClose, requestId }: Vie
                         const currentRawValue = getCurrentValue(change.field);
                         const currentDbValue = isOfficeReviewerField
                           ? (currentRawValue === undefined ? "—" : formatReviewerRoles(currentRawValue))
+                          : change.field === "officeReviewerRule" ? (currentRawValue === undefined ? "—" : officeReviewerRuleLabel(currentRawValue))
                           : currentRawValue === null || currentRawValue === undefined
                             ? "-"
                             : typeof currentRawValue === "boolean"
                               ? (currentRawValue ? "Yes" : "No")
                               : String(currentRawValue);
+                        const isReviewerRuleField = change.field === "officeReviewerRule";
                         const originalValue = isOfficeReviewerField
                           ? formatReviewerRoles(change.oldValue)
+                          : isReviewerRuleField ? officeReviewerRuleLabel(change.oldValue)
                           : String(change.oldValue ?? '-');
                         const proposedValue = isOfficeReviewerField
                           ? formatReviewerRoles(change.newValue)
+                          : isReviewerRuleField ? officeReviewerRuleLabel(change.newValue)
                           : String(change.newValue ?? '-');
                         
                         // Normalize for comparison (handle boolean variants and type differences)
@@ -358,7 +363,7 @@ export default function ViewChangeRequestModal({ open, onClose, requestId }: Vie
                             <div className="col-span-3 grid grid-cols-2 gap-4">
                               <div>
                                 <Label className="text-xs text-gray-600">Field</Label>
-                                <p className="font-medium">{isOfficeReviewerField ? "Office Reviewer" : change.field}</p>
+                                <p className="font-medium">{isOfficeReviewerField ? "Office Reviewer" : isReviewerRuleField ? "Office Reviewer — Approval rule" : change.field}</p>
                               </div>
                               <div>
                                 <Label className="text-xs text-gray-600">Justification</Label>

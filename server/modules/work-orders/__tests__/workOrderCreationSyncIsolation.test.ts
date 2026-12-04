@@ -72,7 +72,9 @@ function storage(before: boolean) {
   let source = method('server/postgresStorage.ts');
   if (before) source = source.replace('InsertWorkOrder & { id?: string }', 'InsertWorkOrder')
     .replace('workOrderNo: sql`default`,', '');
-  const instance = evaluate(`class Storage { ${source} }\nnew Storage();`, {
+  // createWorkOrder also asks for the Job's Office Reviewer copy (Office Review). The probe runs
+  // the method alone, so that helper is stood in here: no Job, no copy.
+  const instance = evaluate(`class Storage { async officeReviewConfigForNewWorkOrder() { return null; } async copyJobFormsToNewWorkOrder() { /* migration 200: no forms in this probe */ } ${source} }\nnew Storage();`, {
     getDb: async () => db, workOrders: schema.workOrders, sql, withoutWorkOrderObservation,
     randomUUID: () => 'generated-canonical-uuid',
   });

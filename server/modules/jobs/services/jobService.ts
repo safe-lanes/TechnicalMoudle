@@ -1,4 +1,4 @@
-import { validateReviewerSelection } from './officeReviewerValidation';
+import { validateReviewerRule, validateReviewerSelection } from './officeReviewerValidation';
 import { officeReviewerRoleRuidsSchema } from '@shared/officeReviewer';
 import * as repo from '../repositories/jobRepository';
 import { isVisibleMaintenanceHistory } from '@shared/workOrders/maintenanceHistoryVisibility';
@@ -105,6 +105,9 @@ export async function createJob(body: any) {
   createInput.officeReviewerRoleRuids = await validateReviewerSelection(
     Object.prototype.hasOwnProperty.call(createInput, 'officeReviewerRoleRuids') ? createInput.officeReviewerRoleRuids : []
   );
+  // 19-Nov-2026: Approval rule of the Office Reviewer roles (Any one / All); absent = Any one.
+  if (createInput.officeReviewerRule != null) createInput.officeReviewerRule = validateReviewerRule(createInput.officeReviewerRule);
+  else delete createInput.officeReviewerRule;
   if (!Object.prototype.hasOwnProperty.call(createInput, 'lastDoneDate')) {
     if (Object.prototype.hasOwnProperty.call(createInput, 'lastCompletedDate')) {
       createInput.lastDoneDate = createInput.lastCompletedDate;
@@ -300,6 +303,9 @@ export async function updateJob(id: string, body: any) {
     if (!result.success) throw new ValidationError('Office Reviewer must be an array of unique nonempty role IDs');
     updateData.officeReviewerRoleRuids = result.data.slice().sort();
   }
+  if (Object.prototype.hasOwnProperty.call(updateData, 'officeReviewerRule')) {
+    updateData.officeReviewerRule = validateReviewerRule(updateData.officeReviewerRule);
+  }
   if (!Object.prototype.hasOwnProperty.call(updateData, 'lastDoneDate')) {
     if (Object.prototype.hasOwnProperty.call(updateData, 'lastCompletedDate')) {
       updateData.lastDoneDate = updateData.lastCompletedDate;
@@ -347,6 +353,17 @@ export async function updateJob(id: string, body: any) {
     updateData.officeReviewerRoleRuids = await validateReviewerSelection(
       updateData.officeReviewerRoleRuids, existingJob.officeReviewerRoleRuids
     );
+    // Migration 199: the last Office Reviewer cannot be removed while a form of this Job needs office approval
+    // (nobody could approve it). Change the form's level first.
+    if ((updateData.officeReviewerRoleRuids ?? []).length === 0 && existingJob.juuid) {
+      const { formsNeedingOfficeApproval } = await import('../../form-library/services/jobFormService');
+      const names = await formsNeedingOfficeApproval(existingJob.juuid);
+      if (names.length > 0) {
+        throw new ValidationError(
+          `The Office Reviewer cannot be removed: ${names.join(', ')} ${names.length === 1 ? 'needs' : 'need'} Office Approval Before Starting Work. Change the level of the form first.`,
+          { code: 'OFFICE_REVIEWER_NEEDED_BY_FORM', forms: names });
+      }
+    }
   }
 
   // Validate jobNo if it is being changed: blank values are not allowed

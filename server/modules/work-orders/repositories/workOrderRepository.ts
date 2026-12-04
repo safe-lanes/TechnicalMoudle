@@ -1,7 +1,7 @@
 import { storage } from '../../../storage';
 import { getDb } from '../../../db';
-import { componentMaintenanceHistory } from '@shared/schema';
-import { eq, or } from 'drizzle-orm';
+import { componentMaintenanceHistory, workOrders } from '@shared/schema';
+import { and, eq, or } from 'drizzle-orm';
 
 // ── Core Work Order Methods ──
 
@@ -17,6 +17,19 @@ export async function findAlertCandidateWorkOrders() {
 
 export async function findById(id: string) {
   return storage.getWorkOrder(id);
+}
+
+/** 19-Nov-2026: vessel work orders waiting in Pending Office Review (office review sweep). */
+/** Active roles (name per role ID) - used to show the WO's Office Reviewer roles by name. */
+export async function findActiveRoles() {
+  return storage.getActiveRoles();
+}
+
+export async function findPendingOfficeReviewByVessel(vesselId: string) {
+  const db = await getDb();
+  const rows = await db.select().from(workOrders)
+    .where(and(eq(workOrders.vesselId, vesselId), eq(workOrders.status, 'Pending Office Review')));
+  return rows.filter((w: { isDeleted?: boolean | null }) => !w.isDeleted);
 }
 
 export async function findByCode(code: string) {

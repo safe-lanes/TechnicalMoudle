@@ -112,6 +112,24 @@ import {
   type JobWorkInstructionLink,
   type InsertJobWorkInstructionFile,
   type InsertJobWorkInstructionLink,
+  type PmsFormLibraryGroup,
+  type InsertPmsFormLibraryGroup,
+  type PmsFormLibraryForm,
+  type InsertPmsFormLibraryForm,
+  type PmsFormLibraryRevision,
+  type InsertPmsFormLibraryRevision,
+  type JobFormRequirement,
+  type InsertJobFormRequirement,
+  type WorkOrderFormRow,
+  type InsertWorkOrderFormRow,
+  type WorkOrderFormVersion,
+  type InsertWorkOrderFormVersion,
+  type WorkOrderFormEvent,
+  type InsertWorkOrderFormEvent,
+  type WorkOrderFormSave,
+  type InsertWorkOrderFormSave,
+  type WorkOrderFormSession,
+  type InsertWorkOrderFormSession,
   componentClassRegulatory,
   type ComponentClassRegulatory,
   insertComponentClassRegulatorySchema,
@@ -577,6 +595,50 @@ export interface IStorage {
   findActiveJobWorkInstructionLink(jobId: string, fileUuid: string): Promise<JobWorkInstructionLink | undefined>;
   createJobWorkInstructionLink(data: InsertJobWorkInstructionLink): Promise<JobWorkInstructionLink>;
   setJobWorkInstructionLinkDeleted(jwluuid: string, isDeleted: boolean, actorUuid: string | null): Promise<JobWorkInstructionLink>;
+
+  // Forms Master, reworked (mig 198): the form library (office only, not synced)
+  listFormLibraryGroups(includeDeleted?: boolean): Promise<PmsFormLibraryGroup[]>;
+  getFormLibraryGroup(flguuid: string): Promise<PmsFormLibraryGroup | undefined>;
+  createFormLibraryGroup(groupName: string, nextKey: (usedKeys: string[]) => string, actorUuid: string | null): Promise<PmsFormLibraryGroup>;
+  updateFormLibraryGroup(flguuid: string, patch: Partial<Pick<InsertPmsFormLibraryGroup, 'groupName' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryGroup | undefined>;
+  countFormLibraryFormsInGroup(flguuid: string): Promise<number>;
+  listFormLibraryForms(filter: { search?: string; group?: string; category?: string; page: number; pageSize: number }): Promise<{
+    rows: Array<{ form: PmsFormLibraryForm; group: PmsFormLibraryGroup | null; revision: PmsFormLibraryRevision | null }>; total: number }>;
+  getFormLibraryForm(fluuid: string): Promise<{ form: PmsFormLibraryForm; group: PmsFormLibraryGroup | null } | undefined>;
+  findActiveFormLibraryFormByFormId(formId: string): Promise<PmsFormLibraryForm | undefined>;
+  createFormLibraryForm(data: InsertPmsFormLibraryForm): Promise<PmsFormLibraryForm>;
+  updateFormLibraryForm(fluuid: string, patch: Partial<Pick<InsertPmsFormLibraryForm, 'formId' | 'formName' | 'groupUuid' | 'category' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryForm | undefined>;
+  listFormLibraryRevisions(formUuid: string): Promise<PmsFormLibraryRevision[]>;
+  getFormLibraryRevision(flruuid: string): Promise<PmsFormLibraryRevision | undefined>;
+  addFormLibraryRevision(formUuid: string,
+    buildRow: (revisionNo: number) => Promise<Omit<InsertPmsFormLibraryRevision, 'formUuid' | 'revisionNo' | 'isCurrent'>>): Promise<PmsFormLibraryRevision>;
+
+  // Forms on the Job (mig 199): synced office -> vessel
+  listJobFormRequirements(jobId: string): Promise<JobFormRequirement[]>;
+  getJobFormRequirement(jfruuid: string): Promise<JobFormRequirement | undefined>;
+  createJobFormRequirement(data: InsertJobFormRequirement): Promise<JobFormRequirement>;
+  updateJobFormRequirement(jfruuid: string, patch: Partial<InsertJobFormRequirement>, actorUuid: string | null): Promise<JobFormRequirement>;
+  listJobFormRequirementsOfForm(formUuid: string, vesselId?: string): Promise<Array<{ requirement: JobFormRequirement; job: Job }>>;
+  countJobsUsingForms(formUuids: string[]): Promise<Map<string, number>>;
+
+  // Forms on the Work Order (mig 200)
+  listWorkOrderForms(workOrderId: string): Promise<WorkOrderFormRow[]>;
+  listWorkOrderFormsByApproval(statuses: string[]): Promise<WorkOrderFormRow[]>;
+  getWorkOrderForm(wofuuid: string): Promise<WorkOrderFormRow | undefined>;
+  createWorkOrderForm(data: InsertWorkOrderFormRow): Promise<WorkOrderFormRow>;
+  updateWorkOrderForm(wofuuid: string, patch: Partial<InsertWorkOrderFormRow>, actorUuid: string | null, expectStates?: string[]): Promise<WorkOrderFormRow | undefined>;
+  listWorkOrderFormVersions(workOrderFormUuid: string): Promise<WorkOrderFormVersion[]>;
+  createWorkOrderFormVersion(data: InsertWorkOrderFormVersion): Promise<WorkOrderFormVersion>;
+  listWorkOrderFormEvents(workOrderId: string): Promise<WorkOrderFormEvent[]>;
+  createWorkOrderFormEvent(data: InsertWorkOrderFormEvent): Promise<WorkOrderFormEvent>;
+  listWorkOrderFormSaves(workOrderFormUuid: string): Promise<WorkOrderFormSave[]>;
+  createWorkOrderFormSave(data: InsertWorkOrderFormSave): Promise<WorkOrderFormSave>;
+  discardWorkOrderFormSaves(workOrderFormUuid: string, reason: string): Promise<void>;
+  getOpenWorkOrderFormSession(workOrderFormUuid: string): Promise<WorkOrderFormSession | undefined>;
+  getWorkOrderFormSessionByTokenHash(tokenHash: string): Promise<WorkOrderFormSession | undefined>;
+  createWorkOrderFormSession(data: InsertWorkOrderFormSession): Promise<WorkOrderFormSession>;
+  touchWorkOrderFormSession(sessionUuid: string): Promise<void>;
+  closeWorkOrderFormSessions(workOrderFormUuid: string, reason: string, onlySessionUuid?: string): Promise<number>;
   
   // Component Class Regulatory methods
   getComponentClassRegulatory(componentId: string): Promise<any[]>;

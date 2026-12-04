@@ -1,0 +1,59 @@
+@echo off
+rem SAIL Form Helper - installer for this Windows user (no administrator rights needed).
+rem It copies one script into the user's own folder and registers the link type "sailform:" for this user,
+rem so the "Open / Edit" button in SAIL can open a form in Word or Excel. It changes no Office setting.
+rem To remove it: delete the folder %LOCALAPPDATA%\SAILFormHelper and run
+rem   reg delete "HKCU\Software\Classes\sailform" /f
+setlocal
+set "SERVER={{SERVER}}"
+set "DIR=%LOCALAPPDATA%\SAILFormHelper"
+set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+echo.
+echo  SAIL Form Helper
+echo  ----------------
+if not exist "%PS%" (
+  echo  Windows PowerShell was not found on this PC. The helper cannot be installed.
+  echo  You can still use "Cannot open in Word?" in SAIL to download and upload a form.
+  pause
+  exit /b 1
+)
+if not exist "%DIR%" mkdir "%DIR%"
+echo  Copying the helper from %SERVER% ...
+"%PS%" -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }; (New-Object Net.WebClient).DownloadFile('%SERVER%/form-helper/script', (Join-Path $env:LOCALAPPDATA 'SAILFormHelper\sail-form-helper.ps1'))"
+if errorlevel 1 (
+  echo.
+  echo  The helper could not be copied from the SAIL server. Check that SAIL opens in the browser, then try again.
+  pause
+  exit /b 1
+)
+rem The helper only talks to SAIL servers it was installed from: remember this one.
+findstr /x /c:"%SERVER%" "%DIR%\servers.txt" >nul 2>&1
+if errorlevel 1 >>"%DIR%\servers.txt" echo %SERVER%
+reg add "HKCU\Software\Classes\sailform" /ve /d "URL:SAIL Form Helper" /f >nul
+reg add "HKCU\Software\Classes\sailform" /v "URL Protocol" /d "" /f >nul
+rem The browser shows this name in its "Open ...?" question instead of "Windows PowerShell".
+reg add "HKCU\Software\Classes\sailform\shell\open" /v "FriendlyAppName" /d "SAIL Form Helper" /f >nul
+rem Started through the headless console host so no black window flashes when Open / Edit is pressed
+rem (conhost --headless: Windows 10 1809 and later). Without it, PowerShell is started directly.
+set "CH=%SystemRoot%\System32\conhost.exe"
+set "BUILD=0"
+rem "ver" prints e.g. "Microsoft Windows [Version 10.0.26200.1234]": the 6th piece is the build number.
+for /f "tokens=6 delims=.[] " %%b in ('ver') do set "BUILD=%%b"
+set "HEADLESS=0"
+if exist "%CH%" if %BUILD% GEQ 17763 set "HEADLESS=1"
+if "%HEADLESS%"=="1" (
+  reg add "HKCU\Software\Classes\sailform\shell\open\command" /ve /d "\"%CH%\" --headless \"%PS%\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%DIR%\sail-form-helper.ps1\" \"%%1\"" /f >nul
+) else (
+  reg add "HKCU\Software\Classes\sailform\shell\open\command" /ve /d "\"%PS%\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%DIR%\sail-form-helper.ps1\" \"%%1\"" /f >nul
+)
+if errorlevel 1 (
+  echo.
+  echo  The link type could not be registered. Ask the person who looks after this PC.
+  pause
+  exit /b 1
+)
+echo.
+echo  Installed. Go back to SAIL and press Open / Edit on the form.
+echo  The first time, the browser asks whether SAIL may open "SAIL Form Helper": allow it.
+echo.
+pause

@@ -23,6 +23,7 @@ import { validateComponentDepartment } from './componentDepartmentMaster';
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY } from '@shared/dateUtils';
 import { getAllRanks } from '../../ranks/service';
 import { resolveJobAttachmentNames } from '../../jobs/services/jobWorkInstructionService';
+import { resolveOfficeReviewerCells } from '../../jobs/services/officeReviewerValidation';
 import {
   loadVesselMasterListSnapshot,
   validateMasterListField,
@@ -1979,6 +1980,13 @@ export async function validateData(
         } else {
           normalized['Job attachments'] = String(jobAttachmentsVal).trim();
         }
+      }
+
+      // Office Reviewer (shore role names, ';' separated) + Office Reviewer Rule (Any one / All) - optional.
+      // A bad value fails the row here, in the preview; the importer re-checks before writing.
+      {
+        const reviewers = await resolveOfficeReviewerCells(row['Office Reviewer'], row['Office Reviewer Rule']);
+        if (reviewers.error) errors.push(`Row ${rowNum}: ${reviewers.error}`);
       }
       
     } else if (type === 'makers') {

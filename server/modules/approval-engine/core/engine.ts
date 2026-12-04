@@ -5,8 +5,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import type {
-  ApprovalCard, DecideInput, DecideResult, EngineCtx, EngineEvent, PendingItem,
-  RequestRow, RequestSlotRow, Scope, SlotUpdate, StoredWorkflow, StoredWorkflowSummary,
+  ApprovalCard, DecideInput, DecideResult, EngineCtx, EngineEvent, NodeDef, PendingItem,
+  RequestRow, RequestSlotRow, RoleSlotDef, Scope, SlotUpdate, StoredWorkflow, StoredWorkflowSummary,
   SubmitInput, SubmitOutcome, WorkflowDefInput,
 } from './types';
 import { CardRegistry } from './registry';
@@ -139,6 +139,12 @@ export class ApprovalEngine {
     const already = await repo.findPendingBySubject(input.scope, input.subjectRef);
     if (already) return { outcome: 'ALREADY_PENDING', requuid: already.requuid };
 
+    // 18-Nov-2026: subject-defined slots (card.expandSlot, optional). Cards without the hook get
+    // the workflow's nodes unchanged — the same object as before this change.
+    const nodes = card.expandSlot
+      ? await this.expandNodes(ctx, card, input.scope, wf.nodes, input.subject, input.subjectRef)
+      : wf.nodes;
+
     const requuid = randomUUID();
     const now = this.nowIso();
     const request: RequestRow = {
@@ -147,7 +153,7 @@ export class ApprovalEngine {
       classification,
       subjectRef: input.subjectRef,
       vesselId: input.vesselId ?? null,
-      snapshot: { scope: wf.scope, classification: wf.classification, mode: wf.mode, label: wf.label, nodes: wf.nodes, edges: wf.edges, wfuuid: wf.wfuuid, version: wf.version },
+      snapshot: { scope: wf.scope, classification: wf.classification, mode: wf.mode, label: wf.label, nodes, edges: wf.edges, wfuuid: wf.wfuuid, version: wf.version },
       status: 'pending',
       currentNodeKey: null,
       submittedBy: ctx.actor.userId,
@@ -155,7 +161,7 @@ export class ApprovalEngine {
       finalizedAt: null,
     };
     const slots: RequestSlotRow[] = [];
-    for (const n of wf.nodes) {
+    for (const n of nodes) {
       if (n.type !== 'approval-step') continue;
       (n.slots ?? []).forEach((s, i) => slots.push({
         requuid, nodeKey: n.key, slotOrdinal: i, roleId: s.roleId, roleLabel: s.roleLabel,
@@ -166,6 +172,46 @@ export class ApprovalEngine {
     const entry = entryNodeKey(wf);
     await this.activateNode(ctx, card, request, entry);
     return { outcome: 'STARTED', requuid, activeNodeKey: entry };
+  }
+
+  /**
+   * Replace subject-defined slots (card.expandSlot) with the subject's own roles. Returns NEW node
+   * objects; the stored workflow is never modified.
+   *   - a slot the card expands → its roles, one slot each (duplicates dropped, first kept)
+   *   - an expansion with no roles → 400 EMPTY_SLOT_EXPANSION (the subject has nobody to ask)
+   *   - the subject's AND/OR (expansion.quorum) becomes the step rule only when the special slot
+   *     was the step's ONLY slot; otherwise the step keeps its configured rule. An 'nOfM' rule
+   *     larger than the expanded slot count is lowered to the slot count.
+   */
+  private async expandNodes(ctx: EngineCtx, card: ApprovalCard, scope: Scope, nodes: NodeDef[], subject: unknown, subjectRef: string): Promise<NodeDef[]> {
+    const out: NodeDef[] = [];
+    for (const n of nodes) {
+      if (n.type !== 'approval-step' || !n.slots?.length) { out.push(n); continue; }
+      const slots: RoleSlotDef[] = [];
+      const seen = new Set<string>();
+      let quorum = n.quorum;
+      let expanded = false;
+      for (const s of n.slots) {
+        const exp = await card.expandSlot!({ tenantId: ctx.tenantId }, scope, s, subject, subjectRef);
+        if (!exp) {
+          if (!seen.has(s.roleId)) { seen.add(s.roleId); slots.push(s); }
+          continue;
+        }
+        expanded = true;
+        if (!exp.slots.length) {
+          err(400, 'EMPTY_SLOT_EXPANSION', `step '${n.label || n.key}': "${s.roleLabel}" has no roles on this record`);
+        }
+        for (const e of exp.slots) {
+          if (!e.roleId?.trim()) err(500, 'BAD_EXPANSION', `card expanded "${s.roleLabel}" to a slot without a roleId`);
+          if (!seen.has(e.roleId)) { seen.add(e.roleId); slots.push({ roleId: e.roleId, roleLabel: e.roleLabel }); }
+        }
+        if (exp.quorum && n.slots.length === 1) quorum = { rule: exp.quorum.rule };
+      }
+      if (!expanded) { out.push(n); continue; }
+      if (quorum?.rule === 'nOfM' && (quorum.n ?? 0) > slots.length) quorum = { rule: 'nOfM', n: slots.length };
+      out.push({ ...n, slots, quorum });
+    }
+    return out;
   }
 
   /** Resolve approvers per slot of the node, mark them active, move the pointer, emit. */
@@ -287,6 +333,16 @@ export class ApprovalEngine {
       const emptySlot = stuckEmptySlot(request!.snapshot.nodes, slots);
       if (emptySlot) { mine = emptySlot; adminOverride = true; }
     }
+    // 19-Nov-2026: a card may allow an admin to decide the active step in place of its assigned
+    // approvers (card.adminMayDecide). Approve then completes the whole step, whatever its rule.
+    let adminDirect = false;
+    if (!mine && isAdminActor && !alreadyApprovedHere && active.length > 0 && card.adminMayDecide) {
+      const allowed = await card.adminMayDecide({ tenantId: ctx.tenantId }, {
+        scope: request!.scope, classification: request!.classification, subjectRef: request!.subjectRef,
+        actor: { userId: ctx.actor.userId, role: ctx.actor.role },
+      });
+      if (allowed) { mine = active[0]; adminOverride = true; adminDirect = true; }
+    }
     if (!mine && alreadyApprovedHere) {
       err(403, 'ALREADY_APPROVED_THIS_STEP', 'you have already approved this step; the remaining approval must come from a different person');
     }
@@ -294,15 +350,32 @@ export class ApprovalEngine {
       err(403, 'NOT_YOUR_TURN', 'you are not an approver for the currently active step of this request');
     }
     const effRemarks: string | null = adminOverride
-      ? `[ADMIN OVERRIDE — ${ctx.actor.role ?? 'admin'}; step had no resolved approver]${input.remarks ? ' ' + input.remarks : ''}`
+      ? `[ADMIN OVERRIDE — ${ctx.actor.role ?? 'admin'}; ${adminDirect ? 'decided in place of the assigned approvers' : 'step had no resolved approver'}]${input.remarks ? ' ' + input.remarks : ''}`
       : (input.remarks ?? null);
     if (adminOverride) {
-      console.warn(`[approval-engine] ADMIN OVERRIDE decide — request ${requuid} node ${mine!.nodeKey} by ${ctx.actor.userId} (${ctx.actor.role}); the step had zero resolved approvers.`);
+      console.warn(`[approval-engine] ADMIN OVERRIDE decide — request ${requuid} node ${mine!.nodeKey} by ${ctx.actor.userId} (${ctx.actor.role}); ${adminDirect ? 'decided in place of the assigned approvers (card.adminMayDecide)' : 'the step had zero resolved approvers'}.`);
     }
     const now = this.nowIso();
     const nodeKey = mine!.nodeKey;
     const node = request!.snapshot.nodes.find((n) => n.key === nodeKey)!;
     const nodeSlots = slots.filter((s) => s.nodeKey === nodeKey);
+    const slotRole = { roleId: mine!.roleId ?? null, roleLabel: mine!.roleLabel ?? null };
+
+    // 19-Nov-2026: the module's own preconditions, before anything is recorded (card.beforeDecide).
+    if (card.beforeDecide) {
+      let completesRequest = false;
+      if (input.decision === 'approve') {
+        const wouldSatisfy = adminDirect
+          || nodeSlots.filter((s) => s.status === 'approved').length + 1 >= quorumNeeded(node.quorum!, nodeSlots.length);
+        const after = wouldSatisfy ? request!.snapshot.nodes.find((n) => n.key === nextNodeKey(request!.snapshot, nodeKey)!) : undefined;
+        completesRequest = wouldSatisfy && (!after || after.type === 'end');
+      }
+      await card.beforeDecide({ tenantId: ctx.tenantId }, {
+        scope: request!.scope, classification: request!.classification, subjectRef: request!.subjectRef,
+        decision: input.decision, remarks: input.remarks ?? null, completesRequest,
+        actor: { userId: ctx.actor.userId, role: ctx.actor.role },
+      });
+    }
 
     if (input.decision === 'reject') {
       const updates: SlotUpdate[] = [
@@ -314,7 +387,7 @@ export class ApprovalEngine {
           .map((s) => ({ nodeKey: s.nodeKey, slotOrdinal: s.slotOrdinal, status: 'superseded' as const })),
       ];
       await repo.applySlotUpdates(requuid, updates, null);
-      this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'reject', effRemarks, adminOverride);
+      this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'reject', effRemarks, adminOverride, slotRole);
       return this.finalize(ctx, card, request!, 'returned', ctx.actor.userId, effRemarks, nodeKey);
     }
 
@@ -324,7 +397,7 @@ export class ApprovalEngine {
     ];
     const approvedCount = nodeSlots.filter((s) => s.status === 'approved').length + 1;
     const needed = quorumNeeded(node.quorum!, nodeSlots.length);
-    const satisfied = approvedCount >= needed;
+    const satisfied = adminDirect || approvedCount >= needed;
     if (satisfied) {
       for (const s of nodeSlots) {
         if (s.slotOrdinal === mine!.slotOrdinal) continue;
@@ -332,7 +405,7 @@ export class ApprovalEngine {
       }
     }
     await repo.applySlotUpdates(requuid, updates, undefined);
-    this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'approve', effRemarks, adminOverride);
+    this.emitSlotDecided(ctx, request!, nodeKey, node?.label ?? null, 'approve', effRemarks, adminOverride, slotRole);
     if (!satisfied) {
       return { requuid, requestStatus: 'pending', nodeKey, nodeSatisfied: false, activatedNodeKey: null };
     }
@@ -346,9 +419,11 @@ export class ApprovalEngine {
   }
 
   private emitSlotDecided(ctx: EngineCtx, request: RequestRow, nodeKey: string, nodeLabel: string | null,
-    decision: 'approve' | 'reject', remarks: string | null, adminOverride: boolean) {
+    decision: 'approve' | 'reject', remarks: string | null, adminOverride: boolean,
+    slotRole: { roleId: string | null; roleLabel: string | null } = { roleId: null, roleLabel: null }) {
     this.emit({ type: 'slot-decided', tenantId: ctx.tenantId, requuid: request.requuid, scope: request.scope, subjectRef: request.subjectRef,
-      vesselId: request.vesselId ?? null, nodeKey, nodeLabel, decision, decidedBy: ctx.actor.userId, remarks, adminOverride });
+      vesselId: request.vesselId ?? null, nodeKey, nodeLabel, decision, decidedBy: ctx.actor.userId, remarks, adminOverride,
+      roleId: slotRole.roleId, roleLabel: slotRole.roleLabel });
   }
 
   /** Terminal transition + exactly-once onDecision (guarded by the repository transition). */

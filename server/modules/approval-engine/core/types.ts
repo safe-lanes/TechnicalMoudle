@@ -144,7 +144,9 @@ export type EngineEvent =
   /** 28-Sep-2026: the SENDER withdrew a pending request; approverUserIds = the active step's approvers. */
   | { type: 'request-withdrawn'; tenantId: string; requuid: string; scope: Scope; subjectRef: string; withdrawnBy: string; approverUserIds: string[]; reason: string | null }
   /** 22-Oct-2026 (Jeevan #9): one approver approved / rejected one step — hosts record per-step history from it. */
-  | { type: 'slot-decided'; tenantId: string; requuid: string; scope: Scope; subjectRef: string; vesselId: string | null; nodeKey: string; nodeLabel: string | null; decision: 'approve' | 'reject'; decidedBy: string; remarks: string | null; adminOverride: boolean };
+  | { type: 'slot-decided'; tenantId: string; requuid: string; scope: Scope; subjectRef: string; vesselId: string | null; nodeKey: string; nodeLabel: string | null; decision: 'approve' | 'reject'; decidedBy: string; remarks: string | null; adminOverride: boolean;
+      /** 19-Nov-2026: the role of the slot that was decided (label as snapshotted at submit). */
+      roleId?: string | null; roleLabel?: string | null };
 
 // ── Card contract (v3 §A4) — the module adapter ─────────────────────────────
 export interface CardScope {
@@ -164,10 +166,45 @@ export interface DecisionNotice {
   decidedBy: string;
   remarks: string | null;
 }
+/**
+ * 18-Nov-2026 — a "subject-defined" slot. A card may let a workflow step name a special role
+ * (e.g. "the Job's Office Reviewers") that is replaced, when a request is submitted, by the real
+ * roles held on the subject (one slot per role), optionally with the step's AND/OR rule taken
+ * from the subject too. The replacement is written into the request's snapshot, so the request
+ * keeps it for its whole life; later edits to the subject or the workflow never change it.
+ */
+export interface SlotExpansion {
+  /** The roles that replace the special slot (one slot each). Must not be empty. */
+  slots: RoleSlotDef[];
+  /** Step rule from the subject. Applied only when the special slot is the step's ONLY slot. */
+  quorum?: { rule: 'all' | 'any' };
+}
 export interface ApprovalCard {
   moduleId: string;
   label: string;
   scopes: CardScope[];
+  /**
+   * OPTIONAL. Called at submit for every slot of every approval step. Return null to keep the
+   * slot as configured, or a SlotExpansion to replace it. Cards without this hook behave exactly
+   * as before.
+   */
+  expandSlot?(ctx: CardCtx, scope: Scope, slot: RoleSlotDef, subject: unknown, subjectRef: string): Promise<SlotExpansion | null>;
+  /**
+   * OPTIONAL (19-Nov-2026). Lets a host admin (ctx.actor.isAdmin) decide the ACTIVE step in place
+   * of its assigned approvers, even when those approvers exist. Asked only when the admin is not
+   * an approver of the step and the step is not stuck (the stuck-step rule needs no hook). On
+   * approve, the whole step is completed whatever its rule; the decision is recorded as an admin
+   * override. Cards without this hook keep the narrow rule: admins decide stuck steps only.
+   */
+  adminMayDecide?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; actor: { userId: string; role: string | null } }): Promise<boolean>;
+  /**
+   * OPTIONAL (19-Nov-2026). Called after the engine has confirmed the actor may decide, BEFORE
+   * anything is recorded. Throw an EngineError to refuse the decision (nothing is written, the
+   * request stays as it was). Use it for the module's own preconditions, so an approval is never
+   * recorded and then left unapplied. `completesRequest` = this approve would finish the request.
+   */
+  beforeDecide?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; decision: 'approve' | 'reject';
+    remarks: string | null; completesRequest: boolean; actor: { userId: string; role: string | null } }): Promise<void>;
   /** Roles offered to the builder + resolved for slots. Stable ids, display labels. */
   listRoles(ctx: CardCtx, scope: Scope): Promise<RoleOption[]>;
   /** Maps a subject to one of the scope's classification ids. */

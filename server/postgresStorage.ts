@@ -14,6 +14,7 @@ import {
   sameOfficeReviewerRoles,
 } from '../shared/officeReviewer';
 import { eq, and, desc, sql, inArray, or, ilike, asc, gte, lte, lt, gt, isNull, not, getTableColumns } from 'drizzle-orm';
+import { officeReviewConfigFromJob } from '@shared/officeReviewer';
 import { masterUsers } from '@shared/schema'; // 28-Oct-2026: Work Instructions "who" names (getMasterUserNamesByIds)
 import { levelsMatch } from '@shared/approvals/level';
 import { getDb } from './db';
@@ -51,6 +52,33 @@ import {
   type JobWorkInstructionLink,
   type InsertJobWorkInstructionFile,
   type InsertJobWorkInstructionLink,
+  pmsFormLibraryGroups,
+  pmsFormLibrary,
+  pmsFormLibraryRevisions,
+  type PmsFormLibraryGroup,
+  type InsertPmsFormLibraryGroup,
+  type PmsFormLibraryForm,
+  type InsertPmsFormLibraryForm,
+  type PmsFormLibraryRevision,
+  type InsertPmsFormLibraryRevision,
+  jobFormRequirements,
+  type JobFormRequirement,
+  type InsertJobFormRequirement,
+  workOrderForms,
+  workOrderFormVersions,
+  workOrderFormEvents,
+  workOrderFormSaves,
+  workOrderFormSessions,
+  type WorkOrderFormRow,
+  type InsertWorkOrderFormRow,
+  type WorkOrderFormVersion,
+  type InsertWorkOrderFormVersion,
+  type WorkOrderFormEvent,
+  type InsertWorkOrderFormEvent,
+  type WorkOrderFormSave,
+  type InsertWorkOrderFormSave,
+  type WorkOrderFormSession,
+  type InsertWorkOrderFormSession,
   componentClassRegulatory,
   componentMaintenanceHistory,
   componentRequisitions,
@@ -2447,6 +2475,323 @@ export class PostgresStorage {
     return row;
   }
 
+  // ── Forms Master, reworked (mig 198): the form library. Office only, not synced, so no field logs. ──────────
+
+  async listFormLibraryGroups(includeDeleted = false): Promise<PmsFormLibraryGroup[]> {
+    const db = await getDb();
+    return db.select().from(pmsFormLibraryGroups)
+      .where(includeDeleted ? sql`true` : eq(pmsFormLibraryGroups.isDeleted, false))
+      .orderBy(asc(pmsFormLibraryGroups.displayOrder), asc(pmsFormLibraryGroups.groupKey));
+  }
+
+  async getFormLibraryGroup(flguuid: string): Promise<PmsFormLibraryGroup | undefined> {
+    const db = await getDb();
+    return (await db.select().from(pmsFormLibraryGroups).where(eq(pmsFormLibraryGroups.flguuid, flguuid)).limit(1))[0];
+  }
+
+  /** The key (A, B, C ...) is taken inside the transaction, so two simultaneous creates cannot get the same key. */
+  async createFormLibraryGroup(groupName: string, nextKey: (usedKeys: string[]) => string, actorUuid: string | null): Promise<PmsFormLibraryGroup> {
+    const db = await getDb();
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('pms_form_library_groups', 0))`);
+      const existing = await tx.select({ key: pmsFormLibraryGroups.groupKey, order: pmsFormLibraryGroups.displayOrder }).from(pmsFormLibraryGroups);
+      const [row] = await tx.insert(pmsFormLibraryGroups).values({
+        groupKey: nextKey(existing.map((e) => e.key)), groupName,
+        displayOrder: existing.reduce((max, e) => Math.max(max, e.order), 0) + 1,
+        createdByUuid: actorUuid, updatedByUuid: actorUuid,
+      }).returning();
+      return row;
+    });
+  }
+
+  async updateFormLibraryGroup(flguuid: string, patch: Partial<Pick<InsertPmsFormLibraryGroup, 'groupName' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryGroup | undefined> {
+    const db = await getDb();
+    const [row] = await db.update(pmsFormLibraryGroups).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid })
+      .where(eq(pmsFormLibraryGroups.flguuid, flguuid)).returning();
+    return row;
+  }
+
+  async countFormLibraryFormsInGroup(flguuid: string): Promise<number> {
+    const db = await getDb();
+    const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(pmsFormLibrary)
+      .where(and(eq(pmsFormLibrary.groupUuid, flguuid), eq(pmsFormLibrary.isDeleted, false)));
+    return r?.n ?? 0;
+  }
+
+  async listFormLibraryForms(filter: { search?: string; group?: string; category?: string; page: number; pageSize: number }) {
+    const db = await getDb();
+    const conditions = [eq(pmsFormLibrary.isDeleted, false)];
+    if (filter.category) conditions.push(eq(pmsFormLibrary.category, filter.category));
+    if (filter.group === 'none') conditions.push(isNull(pmsFormLibrary.groupUuid));
+    else if (filter.group) conditions.push(eq(pmsFormLibrary.groupUuid, filter.group));
+    const term = filter.search?.trim();
+    if (term) {
+      const like = `%${term.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+      conditions.push(or(ilike(pmsFormLibrary.formId, like), ilike(pmsFormLibrary.formName, like))!);
+    }
+    const where = and(...conditions);
+    const [count] = await db.select({ n: sql<number>`count(*)::int` }).from(pmsFormLibrary).where(where);
+    const rows = await db.select({ form: pmsFormLibrary, group: pmsFormLibraryGroups, revision: pmsFormLibraryRevisions })
+      .from(pmsFormLibrary)
+      .leftJoin(pmsFormLibraryGroups, eq(pmsFormLibraryGroups.flguuid, pmsFormLibrary.groupUuid))
+      .leftJoin(pmsFormLibraryRevisions, and(eq(pmsFormLibraryRevisions.formUuid, pmsFormLibrary.fluuid), eq(pmsFormLibraryRevisions.isCurrent, true)))
+      .where(where)
+      .orderBy(sql`lower(${pmsFormLibrary.formId})`)
+      .limit(filter.pageSize).offset((filter.page - 1) * filter.pageSize);
+    return { rows, total: count?.n ?? 0 };
+  }
+
+  async getFormLibraryForm(fluuid: string) {
+    const db = await getDb();
+    return (await db.select({ form: pmsFormLibrary, group: pmsFormLibraryGroups })
+      .from(pmsFormLibrary)
+      .leftJoin(pmsFormLibraryGroups, eq(pmsFormLibraryGroups.flguuid, pmsFormLibrary.groupUuid))
+      .where(eq(pmsFormLibrary.fluuid, fluuid)).limit(1))[0];
+  }
+
+  async findActiveFormLibraryFormByFormId(formId: string): Promise<PmsFormLibraryForm | undefined> {
+    const db = await getDb();
+    return (await db.select().from(pmsFormLibrary)
+      .where(and(eq(pmsFormLibrary.isDeleted, false), sql`lower(btrim(${pmsFormLibrary.formId})) = lower(btrim(${formId}))`))
+      .limit(1))[0];
+  }
+
+  async createFormLibraryForm(data: InsertPmsFormLibraryForm): Promise<PmsFormLibraryForm> {
+    const db = await getDb();
+    const [row] = await db.insert(pmsFormLibrary).values(data).returning();
+    return row;
+  }
+
+  async updateFormLibraryForm(fluuid: string, patch: Partial<Pick<InsertPmsFormLibraryForm, 'formId' | 'formName' | 'groupUuid' | 'category' | 'isDeleted'>>, actorUuid: string | null): Promise<PmsFormLibraryForm | undefined> {
+    const db = await getDb();
+    const [row] = await db.update(pmsFormLibrary).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid })
+      .where(eq(pmsFormLibrary.fluuid, fluuid)).returning();
+    return row;
+  }
+
+  async listFormLibraryRevisions(formUuid: string): Promise<PmsFormLibraryRevision[]> {
+    const db = await getDb();
+    return db.select().from(pmsFormLibraryRevisions).where(eq(pmsFormLibraryRevisions.formUuid, formUuid))
+      .orderBy(desc(pmsFormLibraryRevisions.revisionNo));
+  }
+
+  async getFormLibraryRevision(flruuid: string): Promise<PmsFormLibraryRevision | undefined> {
+    const db = await getDb();
+    return (await db.select().from(pmsFormLibraryRevisions).where(eq(pmsFormLibraryRevisions.flruuid, flruuid)).limit(1))[0];
+  }
+
+  /**
+   * Adds the next revision of a form and makes it the current one. The number is taken inside the transaction
+   * (Rev 0 for the first file, then 1, 2 ...), so two simultaneous uploads cannot get the same number.
+   * `buildRow` receives the number, so the caller can put it in the storage key before the row is written.
+   */
+  async addFormLibraryRevision(formUuid: string,
+    buildRow: (revisionNo: number) => Promise<Omit<InsertPmsFormLibraryRevision, 'formUuid' | 'revisionNo' | 'isCurrent'>>): Promise<PmsFormLibraryRevision> {
+    const db = await getDb();
+    return db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'pms_form_library:' + formUuid}, 0))`);
+      const [last] = await tx.select({ n: sql<number | null>`max(${pmsFormLibraryRevisions.revisionNo})` })
+        .from(pmsFormLibraryRevisions).where(eq(pmsFormLibraryRevisions.formUuid, formUuid));
+      const revisionNo = last?.n == null ? 0 : Number(last.n) + 1;
+      const data = await buildRow(revisionNo);
+      await tx.update(pmsFormLibraryRevisions).set({ isCurrent: false })
+        .where(and(eq(pmsFormLibraryRevisions.formUuid, formUuid), eq(pmsFormLibraryRevisions.isCurrent, true)));
+      const [row] = await tx.insert(pmsFormLibraryRevisions).values({ ...data, formUuid, revisionNo, isCurrent: true }).returning();
+      return row;
+    });
+  }
+
+  // ── Forms on the Job (mig 199). Every write is field-logged so it reaches the vessel (ONE_WAY_SHORE_TO_SHIP). ──
+
+  async listJobFormRequirements(jobId: string): Promise<JobFormRequirement[]> {
+    const db = await getDb();
+    return db.select().from(jobFormRequirements)
+      .where(and(eq(jobFormRequirements.jobId, jobId), eq(jobFormRequirements.isDeleted, false)))
+      .orderBy(asc(jobFormRequirements.displayOrder), asc(jobFormRequirements.addedAt));
+  }
+
+  async getJobFormRequirement(jfruuid: string): Promise<JobFormRequirement | undefined> {
+    const db = await getDb();
+    return (await db.select().from(jobFormRequirements).where(eq(jobFormRequirements.jfruuid, jfruuid)).limit(1))[0];
+  }
+
+  async createJobFormRequirement(data: InsertJobFormRequirement): Promise<JobFormRequirement> {
+    const db = await getDb();
+    const [row] = await db.insert(jobFormRequirements).values(data).returning();
+    try { await logFieldChanges('job_form_requirements', row.jfruuid, row.vesselId, null, row, data.createdByUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] job form requirement create:', e); }
+    return row;
+  }
+
+  async updateJobFormRequirement(jfruuid: string, patch: Partial<InsertJobFormRequirement>, actorUuid: string | null): Promise<JobFormRequirement> {
+    const db = await getDb();
+    const before = await this.getJobFormRequirement(jfruuid);
+    if (!before) throw new Error(`Job form requirement ${jfruuid} not found`);
+    const [row] = await db.update(jobFormRequirements).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid })
+      .where(eq(jobFormRequirements.jfruuid, jfruuid)).returning();
+    try { await logFieldChanges('job_form_requirements', row.jfruuid, row.vesselId, before, row, actorUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] job form requirement update:', e); }
+    return row;
+  }
+
+  /** Active requirements of a Forms Master form on Jobs that still exist, with the Job (for "Job link" and "in use"). */
+  async listJobFormRequirementsOfForm(formUuid: string, vesselId?: string) {
+    const db = await getDb();
+    const conditions = [eq(jobFormRequirements.formUuid, formUuid), eq(jobFormRequirements.isDeleted, false),
+      or(eq(jobs.isDeleted, false), isNull(jobs.isDeleted))];
+    if (vesselId) conditions.push(eq(jobFormRequirements.vesselId, vesselId));
+    return db.select({ requirement: jobFormRequirements, job: jobs })
+      .from(jobFormRequirements)
+      .innerJoin(jobs, eq(jobs.juuid, jobFormRequirements.jobId))
+      .where(and(...conditions))
+      .orderBy(asc(jobs.jobNo));
+  }
+
+  /** How many Jobs that still exist use each of the given Forms Master forms. Forms not in use are absent. */
+  async countJobsUsingForms(formUuids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (formUuids.length === 0) return out;
+    const db = await getDb();
+    const rows = await db.select({ formUuid: jobFormRequirements.formUuid, n: sql<number>`count(*)::int` })
+      .from(jobFormRequirements)
+      .innerJoin(jobs, eq(jobs.juuid, jobFormRequirements.jobId))
+      .where(and(inArray(jobFormRequirements.formUuid, formUuids), eq(jobFormRequirements.isDeleted, false),
+        or(eq(jobs.isDeleted, false), isNull(jobs.isDeleted))))
+      .groupBy(jobFormRequirements.formUuid);
+    for (const r of rows) out.set(r.formUuid, r.n);
+    return out;
+  }
+
+  // ── Forms on the Work Order (mig 200). The three synced tables are field-logged on every write (BOTH_EDITABLE);
+  //    saves and sessions are local to this installation and never logged. ──────────────────────────────────────
+
+  async listWorkOrderForms(workOrderId: string): Promise<WorkOrderFormRow[]> {
+    const db = await getDb();
+    return db.select().from(workOrderForms)
+      .where(and(eq(workOrderForms.workOrderId, workOrderId), eq(workOrderForms.isDeleted, false)))
+      .orderBy(asc(workOrderForms.displayOrder), asc(workOrderForms.copyNo), asc(workOrderForms.createdAt));
+  }
+
+  async listWorkOrderFormsByApproval(statuses: string[]): Promise<WorkOrderFormRow[]> {
+    if (statuses.length === 0) return [];
+    const db = await getDb();
+    return db.select().from(workOrderForms)
+      .where(and(inArray(workOrderForms.approvalStatus, statuses), eq(workOrderForms.isDeleted, false)))
+      .orderBy(asc(workOrderForms.completedAt));
+  }
+
+  async getWorkOrderForm(wofuuid: string): Promise<WorkOrderFormRow | undefined> {
+    const db = await getDb();
+    return (await db.select().from(workOrderForms).where(eq(workOrderForms.wofuuid, wofuuid)).limit(1))[0];
+  }
+
+  async createWorkOrderForm(data: InsertWorkOrderFormRow): Promise<WorkOrderFormRow> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderForms).values(data).returning();
+    try { await logFieldChanges('work_order_forms', row.wofuuid, row.vesselId, null, row, data.createdByUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form create:', e); }
+    return row;
+  }
+
+  /**
+   * Updates a form only when it is still in one of the `expectStates` (when given): the check and the write are one
+   * statement, so two requests at the same moment cannot both pass. Returns undefined when the state had changed.
+   */
+  async updateWorkOrderForm(wofuuid: string, patch: Partial<InsertWorkOrderFormRow>, actorUuid: string | null,
+    expectStates?: string[]): Promise<WorkOrderFormRow | undefined> {
+    const db = await getDb();
+    const before = await this.getWorkOrderForm(wofuuid);
+    if (!before) return undefined;
+    const where = expectStates && expectStates.length
+      ? and(eq(workOrderForms.wofuuid, wofuuid), inArray(workOrderForms.state, expectStates))
+      : eq(workOrderForms.wofuuid, wofuuid);
+    const [row] = await db.update(workOrderForms).set({ ...patch, updatedAt: new Date(), updatedByUuid: actorUuid }).where(where).returning();
+    if (!row) return undefined;
+    try { await logFieldChanges('work_order_forms', row.wofuuid, row.vesselId, before, row, actorUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form update:', e); }
+    return row;
+  }
+
+  async listWorkOrderFormVersions(workOrderFormUuid: string): Promise<WorkOrderFormVersion[]> {
+    const db = await getDb();
+    return db.select().from(workOrderFormVersions)
+      .where(and(eq(workOrderFormVersions.workOrderFormUuid, workOrderFormUuid), eq(workOrderFormVersions.isDeleted, false)))
+      .orderBy(desc(workOrderFormVersions.versionNo));
+  }
+
+  async createWorkOrderFormVersion(data: InsertWorkOrderFormVersion): Promise<WorkOrderFormVersion> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormVersions).values(data).returning();
+    try { await logFieldChanges('work_order_form_versions', row.wfvuuid, row.vesselId, null, row, data.completedByUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form version create:', e); }
+    return row;
+  }
+
+  async listWorkOrderFormEvents(workOrderId: string): Promise<WorkOrderFormEvent[]> {
+    const db = await getDb();
+    return db.select().from(workOrderFormEvents)
+      .where(and(eq(workOrderFormEvents.workOrderId, workOrderId), eq(workOrderFormEvents.isDeleted, false)))
+      .orderBy(asc(workOrderFormEvents.occurredAt), asc(workOrderFormEvents.createdAt));
+  }
+
+  async createWorkOrderFormEvent(data: InsertWorkOrderFormEvent): Promise<WorkOrderFormEvent> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormEvents).values(data).returning();
+    try { await logFieldChanges('work_order_form_events', row.wfeuuid, row.vesselId, null, row, data.actorUuid || 'system'); }
+    catch (e) { console.error('[FieldLogger] work order form event create:', e); }
+    return row;
+  }
+
+  async listWorkOrderFormSaves(workOrderFormUuid: string): Promise<WorkOrderFormSave[]> {
+    const db = await getDb();
+    return db.select().from(workOrderFormSaves).where(eq(workOrderFormSaves.workOrderFormUuid, workOrderFormUuid))
+      .orderBy(desc(workOrderFormSaves.saveNo));
+  }
+
+  async createWorkOrderFormSave(data: InsertWorkOrderFormSave): Promise<WorkOrderFormSave> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormSaves).values(data).returning();
+    return row;
+  }
+
+  async discardWorkOrderFormSaves(workOrderFormUuid: string, reason: string): Promise<void> {
+    const db = await getDb();
+    await db.update(workOrderFormSaves).set({ discardedAt: new Date(), discardReason: reason })
+      .where(and(eq(workOrderFormSaves.workOrderFormUuid, workOrderFormUuid), isNull(workOrderFormSaves.discardedAt)));
+  }
+
+  async getOpenWorkOrderFormSession(workOrderFormUuid: string): Promise<WorkOrderFormSession | undefined> {
+    const db = await getDb();
+    return (await db.select().from(workOrderFormSessions)
+      .where(and(eq(workOrderFormSessions.workOrderFormUuid, workOrderFormUuid), isNull(workOrderFormSessions.closedAt))).limit(1))[0];
+  }
+
+  async getWorkOrderFormSessionByTokenHash(tokenHash: string): Promise<WorkOrderFormSession | undefined> {
+    const db = await getDb();
+    return (await db.select().from(workOrderFormSessions).where(eq(workOrderFormSessions.tokenHash, tokenHash)).limit(1))[0];
+  }
+
+  async createWorkOrderFormSession(data: InsertWorkOrderFormSession): Promise<WorkOrderFormSession> {
+    const db = await getDb();
+    const [row] = await db.insert(workOrderFormSessions).values(data).returning();
+    return row;
+  }
+
+  async touchWorkOrderFormSession(sessionUuid: string): Promise<void> {
+    const db = await getDb();
+    await db.update(workOrderFormSessions).set({ lastSeenAt: new Date() })
+      .where(and(eq(workOrderFormSessions.sessionUuid, sessionUuid), isNull(workOrderFormSessions.closedAt)));
+  }
+
+  /** Closes the open session(s) of a form; returns how many were closed. */
+  async closeWorkOrderFormSessions(workOrderFormUuid: string, reason: string, onlySessionUuid?: string): Promise<number> {
+    const db = await getDb();
+    const conditions = [eq(workOrderFormSessions.workOrderFormUuid, workOrderFormUuid), isNull(workOrderFormSessions.closedAt)];
+    if (onlySessionUuid) conditions.push(eq(workOrderFormSessions.sessionUuid, onlySessionUuid));
+    const rows = await db.update(workOrderFormSessions).set({ closedAt: new Date(), closeReason: reason }).where(and(...conditions)).returning();
+    return rows.length;
+  }
+
   // ============= MODULE 3: COMPONENT CLASS REGULATORY =============
 
   async getComponentClassRegulatory(componentId: string): Promise<ComponentClassRegulatory[]> {
@@ -3072,15 +3417,19 @@ export class PostgresStorage {
   /** Shared by ordinary Job writes and final CR application (using the same tx). */
   private async validateJobReviewerSelection(db: any, value: unknown, existing: unknown): Promise<string[]> {
     try {
-      // Retained selections need no catalog lookup; this also tolerates catalog lag.
-      const retained = new Set(normalizeOfficeReviewerRoles(existing));
-      const additions = Array.isArray(value) ? value.filter(id => !retained.has(id)) : [];
-      const active = additions.length ? await db.select({ ruid: admnRoleMaster.ruid })
+      // An empty selection needs no catalog lookup. 19-Nov-2026: any non-empty selection reads the
+      // role list — shore roles only, also for roles already on the Job (Jeevan C4).
+      const active = Array.isArray(value) && value.length ? await db.select({
+        ruid: admnRoleMaster.ruid, isActive: admnRoleMaster.isActive, isDeleted: admnRoleMaster.isDeleted,
+        roletype: admnRoleMaster.roletype, assignedRole: admnRoleMaster.assignedRole,
+      })
         .from(admnRoleMaster).where(and(
           eq(admnRoleMaster.isActive, true),
           or(eq(admnRoleMaster.isDeleted, false), isNull(admnRoleMaster.isDeleted)),
         )) : [];
-      return validateOfficeReviewerRoles(value, existing, active.map((role: { ruid: string }) => role.ruid));
+      // The query returns active roles only.
+      return validateOfficeReviewerRoles(value, existing,
+        active.map((role: { ruid: string; roletype?: string | null; assignedRole?: string | null }) => ({ ...role, isActive: true, isDeleted: false })));
     } catch (error) {
       throw new ValidationError(error instanceof Error ? error.message : 'Invalid Office Reviewer selection');
     }
@@ -3290,6 +3639,53 @@ export class PostgresStorage {
       .orderBy(desc(workOrders.createdAt));
   }
 
+  /**
+   * 19-Nov-2026 (migration 197): a new work order takes its OWN copy of the Job's Office Reviewer
+   * roles + rule. ALWAYS read from the Job here: a value sent on the payload is ignored, so the
+   * reviewers can never be chosen by whoever creates the work order. Fleet work orders and work
+   * orders without a Job get none. Never blocks WO creation: a failed lookup leaves it empty.
+   */
+  private async officeReviewConfigForNewWorkOrder(db: any, wo: InsertWorkOrder) {
+    if (!wo.jobId || wo.dataScope === 'fleet') return null;
+    try {
+      const job = (await db.select({ officeReviewerRoleRuids: jobs.officeReviewerRoleRuids, officeReviewerRule: jobs.officeReviewerRule })
+        .from(jobs).where(or(eq(jobs.juuid, wo.jobId), eq(jobs.id, wo.jobId))).limit(1))[0];
+      return officeReviewConfigFromJob(job);
+    } catch (e) {
+      console.error(`[work-orders] could not copy the Job's Office Reviewer roles to the new work order (job ${wo.jobId}):`, e);
+      return null;
+    }
+  }
+
+  /**
+   * Migration 200: a new work order takes its OWN list of forms from the Job's forms (job_form_requirements) at the
+   * moment it is generated, whoever generates it (vessel daily scan, office Generate Now, manual, bulk). A later
+   * change on the Job affects only work orders generated afterwards. Each form starts Blank (no file of its own:
+   * a Blank form shows the Job's current copy). Fleet work orders and work orders without a Job get none.
+   * Never blocks WO creation: a failure is logged and the work order is created without forms.
+   */
+  private async copyJobFormsToNewWorkOrder(db: any, wo: WorkOrder | undefined): Promise<void> {
+    if (!wo || !wo.jobId || !wo.vesselId || !wo.wouuid || wo.dataScope === 'fleet') return;
+    try {
+      const job = (await db.select({ juuid: jobs.juuid }).from(jobs).where(or(eq(jobs.juuid, wo.jobId), eq(jobs.id, wo.jobId))).limit(1))[0];
+      if (!job) return;
+      const required: JobFormRequirement[] = await db.select().from(jobFormRequirements)
+        .where(and(eq(jobFormRequirements.jobId, job.juuid), eq(jobFormRequirements.isDeleted, false)))
+        .orderBy(asc(jobFormRequirements.displayOrder), asc(jobFormRequirements.addedAt));
+      for (const r of required) {
+        const [row] = await db.insert(workOrderForms).values({
+          workOrderId: wo.wouuid, vesselId: wo.vesselId, jobId: job.juuid, jobFormUuid: r.jfruuid, formUuid: r.formUuid,
+          formId: r.formId, formName: r.formName, section: r.section, whenNeeded: r.whenNeeded, displayOrder: r.displayOrder,
+          createdByUuid: 'system', updatedByUuid: 'system',
+        }).returning();
+        try { await logFieldChanges('work_order_forms', row.wofuuid, row.vesselId, null, row, 'system'); }
+        catch (e) { console.error('[FieldLogger] work order form create:', e); }
+      }
+    } catch (e) {
+      console.error(`[work-orders] could not copy the Job's forms to the new work order ${wo.wouuid} (job ${wo.jobId}):`, e);
+    }
+  }
+
   async createWorkOrder(wo: InsertWorkOrder & { id?: string }): Promise<WorkOrder> {
     wo = withoutWorkOrderObservation(wo);
     const db = await getDb();
@@ -3300,7 +3696,9 @@ export class PostgresStorage {
       id,
       wouuid: randomUUID(),
       dataScope: wo.dataScope || 'vessel',
+      officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
     }).returning();
+    await this.copyJobFormsToNewWorkOrder(db, result[0]);
     return result[0];
   }
 
@@ -3322,6 +3720,9 @@ export class PostgresStorage {
     // preserve precision, so a `dataType === 'number'` test would have missed woCompletionRh —
     // the very field that broke. Computed once, then cached.
     const sanitizedData = withoutWorkOrderObservation(data);
+    // Migration 197: the WO's copy of the Office Reviewer roles is set once, when the WO is
+    // generated. It is never changed by an update (not from the form, not from a service).
+    delete (sanitizedData as { officeReviewConfig?: unknown }).officeReviewConfig;
     for (const field of getWorkOrderNumericFields()) {
       if (field in sanitizedData && (sanitizedData as any)[field] === '') {
         (sanitizedData as any)[field] = null;
@@ -3356,7 +3757,9 @@ export class PostgresStorage {
         id,
         wouuid: randomUUID(),
         dataScope: wo.dataScope || 'vessel',
+        officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
       }).returning();
+      await this.copyJobFormsToNewWorkOrder(db, result[0]);
       results.push(result[0]);
     }
     

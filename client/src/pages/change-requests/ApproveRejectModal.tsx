@@ -13,6 +13,7 @@ import { Separator } from "@/components/ui/separator";
 import { CheckCircle, X, RotateCcw, GitPullRequest, AlertTriangle, Info, Pencil } from "lucide-react";
 import type { ChangeRequest } from "@shared/schema";
 import { useResolvedUserName } from "@/hooks/useResolvedUserName";
+import { officeReviewerRuleLabel } from "@shared/officeReviewer";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, officeReviewerRoleLabel, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 
 interface ApproveRejectModalProps {
@@ -353,6 +354,7 @@ export default function ApproveRejectModal({
                       const fieldKey = change.field;
                       const originalNewValue = String(change.newValue ?? '');
                       const isReviewerRoles = fieldKey === "officeReviewerRoleRuids";
+                      const isReviewerRule = fieldKey === "officeReviewerRule";
                       const currentValue = isReviewerRoles
                         ? normalizeOfficeReviewerRoleRuids(overrides[fieldKey] ?? reviewerPriorState.effectivePriorValue)
                         : String(overrides[fieldKey] ?? originalNewValue);
@@ -366,16 +368,16 @@ export default function ApproveRejectModal({
                         <tr key={idx} className={`border-b last:border-0 ${isModified ? 'bg-amber-50' : idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
                           {/* Field name */}
                           <td className="px-3 py-2 font-medium text-gray-700 text-xs uppercase tracking-wide">
-                            {isReviewerRoles ? "Office Reviewer" : change.field}
+                            {isReviewerRoles ? "Office Reviewer" : isReviewerRule ? "Office Reviewer — Approval rule" : change.field}
                           </td>
 
                           {/* Previous (old) value — always read-only */}
                           <td className="px-3 py-2">
                             <span
                               className="inline-block bg-gray-100 text-gray-700 rounded px-2 py-0.5 text-xs max-w-full truncate"
-                              title={isReviewerRoles ? formatReviewerRoles(change.oldValue) : String(change.oldValue ?? '—')}
+                              title={isReviewerRoles ? formatReviewerRoles(change.oldValue) : isReviewerRule ? officeReviewerRuleLabel(change.oldValue) : String(change.oldValue ?? '—')}
                             >
-                              {isReviewerRoles ? formatReviewerRoles(change.oldValue) : String(change.oldValue ?? '—')}
+                              {isReviewerRoles ? formatReviewerRoles(change.oldValue) : isReviewerRule ? officeReviewerRuleLabel(change.oldValue) : String(change.oldValue ?? '—')}
                             </span>
                           </td>
 
@@ -397,6 +399,17 @@ export default function ApproveRejectModal({
                                   )}
                                 </div>
                               </div>
+                            ) : isReviewerRule ? (
+                              <select
+                                value={String(currentValue) === 'all' ? 'all' : 'any'}
+                                onChange={(e) => setOverrides(prev => ({ ...prev, [fieldKey]: e.target.value }))}
+                                disabled={action !== 'approve'}
+                                className={`h-7 rounded-md border px-2 text-xs ${isModified ? 'border-amber-400 bg-amber-50' : 'border-gray-300 bg-white'}`}
+                                data-testid={`select-override-${fieldKey}`}
+                              >
+                                <option value="any">Any one</option>
+                                <option value="all">All</option>
+                              </select>
                             ) : action === 'approve' ? (
                               <div className="flex items-center gap-1.5">
                                 <Input

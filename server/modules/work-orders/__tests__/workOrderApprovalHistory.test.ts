@@ -11,6 +11,11 @@ const seam = vi.hoisted(() => ({
   storage: { getVessel: vi.fn(), getPmsVesselSettings: vi.fn() },
 }));
 vi.mock('../repositories/workOrderRepository', () => seam.repo);
+vi.mock('../../form-library/services/workOrderFormService', () => ({
+  // Migration 200: these work orders have no forms, so nothing is blocked.
+  gateForWorkOrder: vi.fn(async () => ({ workAllowed: true, workLockReason: null, submitAllowed: true, submitBlockReasons: [], overrideWarnings: [] })),
+}));
+vi.mock('../../form-library/services/workOrderFormApprovalService', () => ({ assertVesselApproverMayApprove: vi.fn(async () => {}) }));
 vi.mock('../../../storage', () => ({ storage: seam.storage }));
 vi.mock('../../../db', () => ({ getDb: () => { throw new Error('Live DB forbidden'); } }));
 vi.mock('../../sync', () => ({ logFieldChanges: vi.fn() }));

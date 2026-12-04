@@ -3,6 +3,7 @@ import * as woService from '../services/workOrderService';
 import * as woContextService from '../services/workOrderContextService';
 import * as woCompletionService from '../services/workOrderCompletionService';
 import * as woBulkService from '../services/workOrderBulkService';
+import * as woOfficeReviewService from '../services/workOrderOfficeReviewService';
 import * as woApprovalHistory from '../services/woApprovalHistory';
 import * as woAutoService from '../services/workOrderAutoService';
 import * as executionService from '../services/executionService';
@@ -193,6 +194,18 @@ export async function getWorkOrderContext(req: Request, res: Response) {
 // 29-Sep-2026 (Jeevan): the WO form's approval process — completion, postponement, re-postponement.
 export async function getApprovalProcess(req: Request, res: Response) {
   res.json(await woApprovalHistory.getWorkOrderApprovalProcess(req.params.id));
+}
+
+// 19-Nov-2026: the WO form's Office Review box - required roles, each role's progress, can this user act.
+export async function getOfficeReview(req: Request, res: Response) {
+  const actorUuid = (req as AuthenticatedRequest).user?.userUuid || null;
+  res.json(await woOfficeReviewService.getOfficeReviewView(req.params.id, actorUuid));
+}
+
+// 19-Nov-2026: Operation Dashboard - running office reviews and whether this user can act on each.
+export async function listRunningOfficeReviews(req: Request, res: Response) {
+  const actorUuid = (req as AuthenticatedRequest).user?.userUuid || null;
+  res.json(await woOfficeReviewService.listRunningOfficeReviews(actorUuid));
 }
 
 export async function getRejectionHistory(req: Request, res: Response) {
@@ -386,7 +399,7 @@ export async function reviewerApprove(req: Request, res: Response) {
   const workOrderId = req.params.id;
   const { reviewerComments } = req.body;
   const reviewedByUuid = (req as AuthenticatedRequest).user?.userUuid || (req as AuthenticatedRequest).user?.username || 'system';
-  const result = await woBulkService.reviewerApprove(workOrderId, reviewerComments, reviewedByUuid);
+  const result = await woOfficeReviewService.decideOfficeReview(workOrderId, 'approve', reviewerComments, reviewedByUuid);
   res.json(result);
 }
 
@@ -394,7 +407,7 @@ export async function reviewerReopen(req: Request, res: Response) {
   const workOrderId = req.params.id;
   const { reviewerComments } = req.body;
   const reviewedByUuid = (req as AuthenticatedRequest).user?.userUuid || (req as AuthenticatedRequest).user?.username || 'system';
-  const result = await woBulkService.reviewerReopen(workOrderId, reviewerComments, reviewedByUuid);
+  const result = await woOfficeReviewService.decideOfficeReview(workOrderId, 'reject', reviewerComments, reviewedByUuid);
   res.json(result);
 }
 

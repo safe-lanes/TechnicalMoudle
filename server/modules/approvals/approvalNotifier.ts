@@ -33,6 +33,8 @@ const SCREEN_LABEL: Record<string, string> = {
   'pms-stores-cr': 'Store Change Request',
   'pms-wo-postponement': 'Work Order Postponement',
   'pms-wo-re-postponement': 'Work Order Re-Postponement',
+  'pms-wo-office-review': 'Work Order Office Review',
+  'pms-wo-form-approval': 'Work Order Form Approval',
   'defects-extension': 'Defect Target Date Extension',
   'defects-verification': 'Defect Verification',
 };
@@ -90,7 +92,7 @@ export async function subjectLine(scope: Scope, subjectRef: string, vesselId: st
 /** Insert in-app rows + email the recipients. Returns nothing; logs + stores email status. */
 export async function notifyUsers(userIds: string[], base: {
   requuid: string; scope: Scope; subjectRef: string; vesselId: string | null;
-  kind: 'pending-approval' | 'approved' | 'returned' | 'stalled-no-approver' | 'withdrawn'; title: string; message: string;
+  kind: 'pending-approval' | 'approved' | 'returned' | 'stalled-no-approver' | 'withdrawn' | 'approval-reminder'; title: string; message: string;
 }): Promise<void> {
   const unique = Array.from(new Set(userIds.filter(Boolean)));
   if (unique.length === 0) return;

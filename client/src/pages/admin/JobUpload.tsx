@@ -30,6 +30,8 @@ const FIELD_MAPPINGS = [
   { field: "PPE Requirements",           required: false, description: "Personal protective equipment required" },
   { field: "Permit Requirements",        required: false, description: "Permits required (e.g., Hot Work, Enclosed Space Entry)" },
   { field: "Other Safety Requirements",  required: false, description: "Additional safety requirements" },
+  { field: "Office Reviewer",            required: false, description: "Shore role names, separated by ';' — blank leaves an existing Job unchanged" },
+  { field: "Office Reviewer Rule",       required: false, description: "Any one or All — blank means Any one" },
 ];
 
 interface JobUploadProps {

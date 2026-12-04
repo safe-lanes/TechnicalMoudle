@@ -1,4 +1,4 @@
-import { officeReviewerRoleRuidsSchema } from "./officeReviewer";
+import { officeReviewerRoleRuidsSchema, officeReviewerRuleSchema } from "./officeReviewer";
 
 import { pgTable, text, integer, boolean, timestamp, decimal, index, uniqueIndex, json, jsonb, numeric, primaryKey, unique, pgEnum, serial, check } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -1284,6 +1284,8 @@ export const jobs = pgTable("jobs", {
   approver: text("approver"), // Rank who approves the job
   level2ReviewerRankId: text("level2_reviewer_rank_id"), // Retired legacy column; never use as reviewer configuration or fallback
   officeReviewerRoleRuids: jsonb("office_reviewer_role_ruids").$type<string[]>().default([]),
+  // Migration 196: 'any' = Any one (OR, default), 'all' = All (AND). See shared/officeReviewer.ts.
+  officeReviewerRule: text("office_reviewer_rule").notNull().default("any"),
   department: text("department"),
   
   // Template data (Part A)
@@ -1319,6 +1321,7 @@ export const jobs = pgTable("jobs", {
 
 export const insertJobSchema = createInsertSchema(jobs, {
   officeReviewerRoleRuids: officeReviewerRoleRuidsSchema.optional().default([]),
+  officeReviewerRule: officeReviewerRuleSchema.optional().default("any"),
 }).omit({
   id: true,
   createdAt: true,
@@ -1458,6 +1461,9 @@ export const workOrders = pgTable("work_orders", {
   // (woCompletionRh ?? completion reading). Section B3 Current Reading remains only
   // the equipment-RH-record update source.
   woCompletionRh: decimal("wo_completion_rh", { precision: 10, scale: 2 }),
+  // Migration 197: the WO's own copy of its Job's Office Reviewer roles + rule, taken when the WO
+  // is generated. NULL = none (generated before this change, or the Job had no roles then).
+  officeReviewConfig: jsonb("office_review_config").$type<{ roles: string[]; rule: "any" | "all" } | null>(),
   // RH accuracy (migration 139): date the Current Reading was taken (ISO string);
   // threads into the RH module's dateUpdated → last_updated/audit reflect the
   // actual reading date, not the WO completion date.
@@ -1551,6 +1557,8 @@ export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
   wouuid: true,
   createdAt: true,
   updatedAt: true,
+  // Migration 186: set by the server from the Job when the WO is generated; never from a payload.
+  officeReviewConfig: true,
 }).extend({
   // Make workOrderNo optional since backend auto-generates it for unplanned WOs
   workOrderNo: z.string().optional(),
@@ -2376,6 +2384,235 @@ export const insertJobWorkInstructionLinkSchema = createInsertSchema(jobWorkInst
 });
 export type InsertJobWorkInstructionLink = z.infer<typeof insertJobWorkInstructionLinkSchema>;
 export type JobWorkInstructionLink = typeof jobWorkInstructionLinks.$inferSelect;
+
+// ── Forms Master, reworked (mig 198, 2-Dec-2026): the form library of the Office Review and Forms task ──
+// Office only: not synced to vessels (a vessel receives a form only through a Job that uses it). These tables do
+// not reference the earlier catalogue (pms_form_groups / pms_form_categories / pms_forms_master), which stays hidden.
+export const pmsFormLibraryGroups = pgTable("pms_form_library_groups", {
+  flguuid: text("flguuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  groupKey: text("group_key").notNull(), // A, B, C ... assigned by the server; never reused
+  groupName: text("group_name").notNull(),
+  displayOrder: integer("display_order").notNull().default(0),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+});
+export type PmsFormLibraryGroup = typeof pmsFormLibraryGroups.$inferSelect;
+export type InsertPmsFormLibraryGroup = typeof pmsFormLibraryGroups.$inferInsert;
+
+export const pmsFormLibrary = pgTable("pms_form_library", {
+  fluuid: text("fluuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  formId: text("form_id").notNull(), // typed by the user; unique among active forms
+  formName: text("form_name").notNull(),
+  groupUuid: text("group_uuid"), // pmsFormLibraryGroups.flguuid; null = no group
+  category: text("category").notNull(), // 'safety' | 'operational'
+  formType: text("form_type").notNull().default("file"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+}, (table) => ({
+  groupIdx: index("idx_form_library_group").on(table.groupUuid, table.isDeleted),
+  categoryIdx: index("idx_form_library_category").on(table.category, table.isDeleted),
+}));
+export type PmsFormLibraryForm = typeof pmsFormLibrary.$inferSelect;
+export type InsertPmsFormLibraryForm = typeof pmsFormLibrary.$inferInsert;
+
+// One row per revision of a form's Word or Excel file. Never deleted; exactly one current revision per form.
+export const pmsFormLibraryRevisions = pgTable("pms_form_library_revisions", {
+  flruuid: text("flruuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  formUuid: text("form_uuid").notNull(), // pmsFormLibrary.fluuid
+  revisionNo: integer("revision_no").notNull(), // 0, 1, 2 ...
+  revisionDate: timestamp("revision_date", { withTimezone: true }).notNull().defaultNow(),
+  fileName: text("file_name").notNull(),
+  fileKey: text("file_key").notNull(), // private storage key — never a public URL
+  storageBackend: text("storage_backend").notNull().default("local"), // 'local' | 'object'
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sha256: text("sha256").notNull(),
+  isCurrent: boolean("is_current").notNull().default(false),
+  uploadedByUuid: text("uploaded_by_uuid"),
+  uploadedAt: timestamp("uploaded_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+export type PmsFormLibraryRevision = typeof pmsFormLibraryRevisions.$inferSelect;
+export type InsertPmsFormLibraryRevision = typeof pmsFormLibraryRevisions.$inferInsert;
+
+// Forms on the Job (mig 199): one form required on one vessel Job, with its level and the Job's own copy of the file.
+// Synced office -> vessel (ONE_WAY_SHORE_TO_SHIP); the file travels by the file sync. No FKs on purpose.
+export const jobFormRequirements = pgTable("job_form_requirements", {
+  jfruuid: text("jfruuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  jobId: text("job_id").notNull(), // jobs.juuid
+  vesselId: text("vessel_id").notNull(), // vessels.vuuid
+  formUuid: text("form_uuid").notNull(), // pmsFormLibrary.fluuid (office only)
+  formId: text("form_id").notNull(),
+  formName: text("form_name").notNull(),
+  section: text("section").notNull(), // 'safety' | 'operational'
+  whenNeeded: text("when_needed").notNull(), // FORM_LEVELS
+  displayOrder: integer("display_order").notNull().default(0),
+  sourceRevisionNo: integer("source_revision_no").notNull(),
+  fileName: text("file_name").notNull(),
+  fileKey: text("file_key").notNull(),
+  storageBackend: text("storage_backend").notNull().default("local"),
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sha256: text("sha256").notNull(),
+  addedByUuid: text("added_by_uuid"),
+  addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+}, (table) => ({
+  jobIdx: index("idx_job_form_requirements_job").on(table.jobId, table.isDeleted),
+  formIdx: index("idx_job_form_requirements_form").on(table.formUuid, table.isDeleted),
+  vesselIdx: index("idx_job_form_requirements_vessel").on(table.vesselId),
+}));
+export type JobFormRequirement = typeof jobFormRequirements.$inferSelect;
+export type InsertJobFormRequirement = typeof jobFormRequirements.$inferInsert;
+
+// ── Forms on the Work Order (mig 200) ──
+// work_order_forms / work_order_form_versions / work_order_form_events are synced both ways (BOTH_EDITABLE);
+// work_order_form_saves and work_order_form_sessions are local to the installation and never synced.
+const tz = (name: string) => timestamp(name, { withTimezone: true });
+export const workOrderForms = pgTable("work_order_forms", {
+  wofuuid: text("wofuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  workOrderId: text("work_order_id").notNull(), // work_orders.wouuid
+  vesselId: text("vessel_id").notNull(),
+  jobId: text("job_id"),
+  jobFormUuid: text("job_form_uuid"),
+  formUuid: text("form_uuid"),
+  formId: text("form_id").notNull(),
+  formName: text("form_name").notNull(),
+  section: text("section").notNull(),
+  whenNeeded: text("when_needed").notNull(),
+  displayOrder: integer("display_order").notNull().default(0),
+  copyNo: integer("copy_no").notNull().default(1),
+  state: text("state").notNull().default("blank"), // 'blank' | 'draft' | 'completed'
+  sourceRevisionNo: integer("source_revision_no"),
+  fileName: text("file_name"),
+  fileKey: text("file_key"),
+  storageBackend: text("storage_backend"),
+  contentType: text("content_type"),
+  fileSize: integer("file_size"),
+  sha256: text("sha256"),
+  saveNo: integer("save_no").notNull().default(0),
+  completedVersionNo: integer("completed_version_no").notNull().default(0),
+  completedAt: tz("completed_at"),
+  completedByUuid: text("completed_by_uuid"),
+  completedByName: text("completed_by_name"),
+  approvalStatus: text("approval_status").notNull().default("none"), // 'none' | 'awaiting' | 'approved' | 'rejected' | 'revoked'
+  approvalRound: integer("approval_round").notNull().default(0),
+  approvalVersionNo: integer("approval_version_no"),
+  decidedAt: tz("decided_at"),
+  decidedByName: text("decided_by_name"),
+  decisionRemarks: text("decision_remarks"),
+  overrideAt: tz("override_at"),
+  overrideByUuid: text("override_by_uuid"),
+  overrideByName: text("override_by_name"),
+  overrideReason: text("override_reason"),
+  createdAt: tz("created_at").notNull().defaultNow(),
+  updatedAt: tz("updated_at").notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+}, (table) => ({
+  woIdx: index("idx_work_order_forms_wo").on(table.workOrderId, table.isDeleted),
+  vesselIdx: index("idx_work_order_forms_vessel").on(table.vesselId),
+}));
+export type WorkOrderFormRow = typeof workOrderForms.$inferSelect;
+export type InsertWorkOrderFormRow = typeof workOrderForms.$inferInsert;
+
+export const workOrderFormVersions = pgTable("work_order_form_versions", {
+  wfvuuid: text("wfvuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  workOrderFormUuid: text("work_order_form_uuid").notNull(),
+  workOrderId: text("work_order_id").notNull(),
+  vesselId: text("vessel_id").notNull(),
+  versionNo: integer("version_no").notNull(),
+  fileName: text("file_name").notNull(),
+  fileKey: text("file_key").notNull(),
+  storageBackend: text("storage_backend").notNull().default("local"),
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sha256: text("sha256").notNull(),
+  sourceRevisionNo: integer("source_revision_no"),
+  completedByUuid: text("completed_by_uuid"),
+  completedByName: text("completed_by_name"),
+  completedAt: tz("completed_at").notNull().defaultNow(),
+  createdAt: tz("created_at").notNull().defaultNow(),
+  updatedAt: tz("updated_at").notNull().defaultNow(),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+}, (table) => ({
+  woIdx: index("idx_work_order_form_versions_wo").on(table.workOrderId),
+}));
+export type WorkOrderFormVersion = typeof workOrderFormVersions.$inferSelect;
+export type InsertWorkOrderFormVersion = typeof workOrderFormVersions.$inferInsert;
+
+export const workOrderFormEvents = pgTable("work_order_form_events", {
+  wfeuuid: text("wfeuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  workOrderFormUuid: text("work_order_form_uuid").notNull(),
+  workOrderId: text("work_order_id").notNull(),
+  vesselId: text("vessel_id").notNull(),
+  event: text("event").notNull(),
+  versionNo: integer("version_no"),
+  approvalRound: integer("approval_round"),
+  remarks: text("remarks"),
+  actorUuid: text("actor_uuid"),
+  actorName: text("actor_name"),
+  actorPosition: text("actor_position"),
+  occurredAt: tz("occurred_at").notNull().defaultNow(),
+  createdAt: tz("created_at").notNull().defaultNow(),
+  updatedAt: tz("updated_at").notNull().defaultNow(),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+}, (table) => ({
+  formIdx: index("idx_work_order_form_events_form").on(table.workOrderFormUuid, table.occurredAt),
+  woIdx: index("idx_work_order_form_events_wo").on(table.workOrderId),
+}));
+export type WorkOrderFormEvent = typeof workOrderFormEvents.$inferSelect;
+export type InsertWorkOrderFormEvent = typeof workOrderFormEvents.$inferInsert;
+
+export const workOrderFormSaves = pgTable("work_order_form_saves", {
+  wfsuuid: text("wfsuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  workOrderFormUuid: text("work_order_form_uuid").notNull(),
+  saveNo: integer("save_no").notNull(),
+  via: text("via").notNull(), // 'helper' | 'upload'
+  fileName: text("file_name").notNull(),
+  fileKey: text("file_key").notNull(),
+  storageBackend: text("storage_backend").notNull().default("local"),
+  contentType: text("content_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sha256: text("sha256").notNull(),
+  savedByUuid: text("saved_by_uuid"),
+  savedByName: text("saved_by_name"),
+  savedAt: tz("saved_at").notNull().defaultNow(),
+  discardedAt: tz("discarded_at"),
+  discardReason: text("discard_reason"),
+});
+export type WorkOrderFormSave = typeof workOrderFormSaves.$inferSelect;
+export type InsertWorkOrderFormSave = typeof workOrderFormSaves.$inferInsert;
+
+export const workOrderFormSessions = pgTable("work_order_form_sessions", {
+  sessionUuid: text("session_uuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  workOrderFormUuid: text("work_order_form_uuid").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  userUuid: text("user_uuid"),
+  userName: text("user_name"),
+  userPosition: text("user_position"),
+  openedAt: tz("opened_at").notNull().defaultNow(),
+  lastSeenAt: tz("last_seen_at").notNull().defaultNow(),
+  closedAt: tz("closed_at"),
+  closeReason: text("close_reason"),
+});
+export type WorkOrderFormSession = typeof workOrderFormSessions.$inferSelect;
+export type InsertWorkOrderFormSession = typeof workOrderFormSessions.$inferInsert;
 
 // Component Class Regulatory Table - Classification and regulatory survey data (multiple rows per component)
 export const componentClassRegulatory = pgTable("component_class_regulatory", {

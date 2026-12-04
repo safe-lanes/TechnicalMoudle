@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import FormApprovalsPending from "@/components/approvals/FormApprovalsPending";
 import { useLocation } from "wouter";
 import { useQuery, useQueries, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -85,6 +86,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { useApprovalChain, resolveCanAct, ApprovalNotStartedNote, ApprovalChainProgress } from "@/components/approvals/ApprovalChainProgress";
 import { ApprovalProcessSection, useChangeRequestApprovalProcess, useWorkOrderApprovalProcess } from "@/components/approvals/ApprovalProcessSection";
+import { OfficeReviewProgress, useWorkOrderOfficeReview } from "@/components/approvals/OfficeReviewProgress";
 import { anyLevelMatches } from "@shared/approvals/level";
 import { useApprovalScopeConfig } from "@/hooks/useApprovalScopeConfig";
 
@@ -924,6 +926,21 @@ const Dashboard = () => {
   const postponeUserCanActFinal = resolveCanAct(postponeEngineChain, postponeUserCanAct);
   // Jeevan #5: the Dashboard postponement popup shows the approval progress + history (same as the WO screen).
   const dashPostponeProcess = useWorkOrderApprovalProcess(postponeDecisionDialog.open ? postponeWoId : null);
+  // 19-Nov-2026: office reviews running through the approval workflow, and whether I can act on each.
+  // A work order in Pending Office Review that is not in this list keeps today's one-click review.
+  const { data: runningOfficeReviews } = useQuery<Array<{ workOrderId: string; canAct: boolean; actingAsAdmin: boolean; waitingSince: string | null }>>({
+    queryKey: ['/technical/api/office-reviews/running'],
+    enabled: !isVessel,
+    retry: false,
+    queryFn: async () => {
+      const res = await fetch('/technical/api/office-reviews/running');
+      return res.ok ? res.json() : [];
+    },
+  });
+  const reviewDialogWoId = reviewerActionDialog.open && reviewerActionDialog.wo ? String(reviewerActionDialog.wo.id) : null;
+  const { data: dialogOfficeReview } = useWorkOrderOfficeReview(reviewDialogWoId, !!reviewDialogWoId);
+  const dialogReviewViaWorkflow = dialogOfficeReview?.mode === 'workflow';
+  const dialogReviewBlocked = !!dialogOfficeReview && !dialogOfficeReview.canAct;
 
   const superintendentSummaryParams = new URLSearchParams();
   if (isMyVessels) {
@@ -1095,9 +1112,13 @@ const Dashboard = () => {
       });
       return res.json();
     },
-    onSuccess: () => {
-      toast({ title: 'Reviewed', description: 'Work order has been marked as reviewed.' });
-      invalidateByUrlPrefix(['/technical/api/work-orders', '/technical/api/jobs']);
+    onSuccess: (result: any) => {
+      if (result?.viaWorkflow && !result?.reviewComplete) {
+        toast({ title: 'Approval recorded', description: result?.message || 'The work order is waiting for the other reviewer roles.' });
+      } else {
+        toast({ title: 'Reviewed', description: 'Work order has been marked as reviewed.' });
+      }
+      invalidateByUrlPrefix(['/technical/api/work-orders', '/technical/api/jobs', '/technical/api/office-reviews']);
       setReviewerActionDialog({ open: false, wo: null, comments: '', submitting: false });
     },
     onError: (error: any) => {
@@ -1115,7 +1136,7 @@ const Dashboard = () => {
     },
     onSuccess: () => {
       toast({ title: 'Reopened', description: 'Work order sent back for revision.' });
-      invalidateByUrlPrefix(['/technical/api/work-orders', '/technical/api/jobs']);
+      invalidateByUrlPrefix(['/technical/api/work-orders', '/technical/api/jobs', '/technical/api/office-reviews']);
       setReviewerActionDialog({ open: false, wo: null, comments: '', submitting: false });
     },
     onError: (error: any) => {
@@ -1821,6 +1842,7 @@ const Dashboard = () => {
     });
     const criticalSparesLowCount = criticalSparesLowList.length;
 
+    const runningReviewByWo = new Map((runningOfficeReviews ?? []).map(r => [r.workOrderId, r]));
     const pendingApprovalWOs = isHeadOfDept
       ? safeWOs.filter(wo => (wo as EnrichedWorkOrder).computedStatus === 'Pending Approval')
       : [
@@ -1829,7 +1851,13 @@ const Dashboard = () => {
             .map(wo => ({ ...wo, _pendingType: 'postponement' as const })),
           ...safeWOs
             .filter(wo => (wo as EnrichedWorkOrder).computedStatus === 'Pending Office Review')
-            .map(wo => ({ ...wo, _pendingType: 'l2review' as const })),
+            .map(wo => {
+              const running = runningReviewByWo.get(String((wo as any).wouuid ?? wo.id));
+              return { ...wo, _pendingType: 'l2review' as const, _reviewRunning: !!running, _reviewCanAct: running ? running.canAct : true, _reviewWaitingSince: running?.waitingSince ?? null };
+            })
+            // A review running through the approval workflow is listed only for a user who can act on it
+            // (a waiting reviewer role on that vessel, or Sail Admin). One-click reviews are listed as today.
+            .filter(wo => wo._reviewCanAct),
         ];
     const pendingApprovalCount = pendingApprovalWOs.length;
     const postponementCount = isHeadOfDept ? 0 : pendingApprovalWOs.filter((wo: any) => wo._pendingType === 'postponement').length;
@@ -1870,7 +1898,7 @@ const Dashboard = () => {
       openChangeRequests,
       openChangeRequestsList,
     };
-  }, [operationWOs, sparesData, changeRequestsData, pendingApproverCRs, localApprovers, currentUser, superintendentSummary, isHeadOfDept]);
+  }, [operationWOs, sparesData, changeRequestsData, pendingApproverCRs, localApprovers, currentUser, superintendentSummary, isHeadOfDept, runningOfficeReviews]);
 
   const operationTableData = useMemo(() => {
     switch (selectedOpCard) {
@@ -2098,6 +2126,28 @@ const Dashboard = () => {
         flex: 1,
         valueGetter: (params: any) => params.data?.originalDueDate || params.data?.dueDate,
         valueFormatter: (params: any) => formatWoDate(params.value),
+      },
+      {
+        headerName: 'Waiting',
+        field: '_reviewWaitingSince',
+        minWidth: 120,
+        width: 120,
+        filter: false,
+        cellRenderer: (params: any) => {
+          const since = params.data?._reviewWaitingSince ? Date.parse(params.data._reviewWaitingSince) : NaN;
+          if (Number.isNaN(since)) return <span className="text-gray-400">—</span>;
+          const hours = Math.max(0, Math.floor((Date.now() - since) / 3_600_000));
+          const text = hours >= 24 ? `${Math.floor(hours / 24)} d ${hours % 24} h` : hours >= 1 ? `${hours} h` : 'Less than 1 h';
+          return (
+            <span
+              className={hours >= 24 ? 'inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-900' : 'text-xs text-gray-700'}
+              title={hours >= 24 ? 'Waiting for office review for more than 24 hours' : 'Waiting for office review'}
+              data-testid={`cell-office-review-waiting-${params.data?.id ?? ''}`}
+            >
+              {text}
+            </span>
+          );
+        },
       },
       {
         headerName: 'Actions',
@@ -3233,6 +3283,8 @@ const Dashboard = () => {
                           }
                         </span>
                       </div>
+                      {/* 2-Dec-2026: work order form approvals this user can act on (Type: Form Approval) */}
+                      <FormApprovalsPending enabled={!isVessel} />
                       {isHeadOfDept && pendingSelectedIds.size > 0 && (
                         <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 border-b border-gray-200" data-testid="toolbar-hod-bulk-actions">
                           <span className="text-xs text-gray-600">{pendingSelectedIds.size} selected</span>
@@ -3679,8 +3731,20 @@ const Dashboard = () => {
                           </>
                         )}
 
+                        <OfficeReviewProgress view={dialogOfficeReview} />
+                        {dialogReviewBlocked && dialogOfficeReview?.cannotActReason && (
+                          <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="text-reviewer-action-cannot-act">
+                            {dialogOfficeReview.cannotActReason}
+                          </p>
+                        )}
+                        {!dialogReviewBlocked && dialogOfficeReview?.actingAsAdmin && (
+                          <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="text-reviewer-action-admin">
+                            You do not hold a waiting reviewer role for this vessel. As Sail Admin your decision completes the review in place of the reviewer roles, and is recorded as a Sail Admin decision.
+                          </p>
+                        )}
+
                         <div className="space-y-1">
-                          <Label htmlFor="reviewer-action-comments" className="text-sm">Reviewer Comments (optional)</Label>
+                          <Label htmlFor="reviewer-action-comments" className="text-sm">{dialogReviewViaWorkflow ? 'Reviewer Comments (required to reject)' : 'Reviewer Comments (optional)'}</Label>
                           <Textarea
                             id="reviewer-action-comments"
                             rows={3}
@@ -3705,9 +3769,13 @@ const Dashboard = () => {
                           <Button
                             variant="outline"
                             className="border-red-400 text-red-600 hover:bg-red-50 hover:text-red-700"
-                            disabled={reviewerActionDialog.submitting}
+                            disabled={reviewerActionDialog.submitting || dialogReviewBlocked}
                             onClick={() => {
                               if (!reviewerActionDialog.wo) return;
+                              if (dialogReviewViaWorkflow && !reviewerActionDialog.comments.trim()) {
+                                toast({ title: 'Reviewer comments required', description: 'Enter the reason in Reviewer Comments before rejecting.', variant: 'destructive' });
+                                return;
+                              }
                               setReviewerActionDialog(prev => ({ ...prev, submitting: true }));
                               reviewerReopenMutation.mutate({ id: String(reviewerActionDialog.wo!.id), remarks: reviewerActionDialog.comments });
                             }}
@@ -3715,12 +3783,12 @@ const Dashboard = () => {
                           >
                             {reviewerActionDialog.submitting
                               ? <><Loader2 className="h-4 w-4 animate-spin mr-1.5" />Processing...</>
-                              : <><XCircle className="h-4 w-4 mr-1.5" />Reopen</>
+                              : <><XCircle className="h-4 w-4 mr-1.5" />{dialogReviewViaWorkflow ? 'Reject' : 'Reopen'}</>
                             }
                           </Button>
                           <Button
                             className="bg-[#1E5A8E] hover:bg-[#174a78] text-white"
-                            disabled={reviewerActionDialog.submitting}
+                            disabled={reviewerActionDialog.submitting || dialogReviewBlocked}
                             onClick={() => {
                               if (!reviewerActionDialog.wo) return;
                               setReviewerActionDialog(prev => ({ ...prev, submitting: true }));
@@ -3730,7 +3798,7 @@ const Dashboard = () => {
                           >
                             {reviewerActionDialog.submitting
                               ? <><Loader2 className="h-4 w-4 animate-spin mr-1.5" />Processing...</>
-                              : <><CheckCircle className="h-4 w-4 mr-1.5" />Reviewed</>
+                              : <><CheckCircle className="h-4 w-4 mr-1.5" />{dialogReviewViaWorkflow ? 'Approve' : 'Reviewed'}</>
                             }
                           </Button>
                         </div>

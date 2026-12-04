@@ -1,7 +1,7 @@
 import * as repo from '../repositories/workOrderRepository';
 import { getRequestContext } from '../../../middleware/requestContext';
 import { recordWoCompletionUpdate, recordWoEvent } from './woApprovalHistory';
-import { jobRequiresOfficeReview } from '@shared/officeReviewer';
+import { jobRequiresOfficeReview, normalizeWorkOrderOfficeReviewConfig } from '@shared/officeReviewer';
 import { NotFoundError, ValidationError } from '../../shared/errors';
 import { ensureArray } from '../../shared/jsonHelpers';
 import { computeWorkOrderStatus, buildCompanyGraceConfig } from '@shared/workOrders/status';
@@ -1056,6 +1056,35 @@ export async function updateWorkOrder(id: string, body: any) {
     throw new NotFoundError('Work order not found');
   }
 
+  // ── Forms of the work order (migration 200) ───────────────────────────────────────────────
+  // Recording the work waits for the before-work forms; submitting waits for every required form.
+  // A work order without forms is never affected. Not applied to a work order that is already with
+  // the approver (office Part B correction, approval decisions) or already finished.
+  {
+    const submitting = body.status === 'Pending Approval' || !!body.completionDateTime || !!body.dateOfCompletion;
+    const recordingWork = body.draftExecutionData != null;
+    const stillWithCrew = !['Pending Approval', 'Pending Office Review', 'Completed', 'Approved'].includes(String(existingWO.status ?? ''));
+    if ((submitting || recordingWork) && stillWithCrew && !body.partBOfficeEdit && existingWO.wouuid) {
+      const { gateForWorkOrder } = await import('../../form-library/services/workOrderFormService');
+      const gate = await gateForWorkOrder(existingWO.wouuid);
+      if (!gate.workAllowed) {
+        throw new ValidationError(gate.workLockReason || 'Complete the before-work forms to record the work.',
+          { code: 'WO_FORMS_BEFORE_WORK', forms: gate.submitBlockReasons });
+      }
+      if (submitting && !gate.submitAllowed) {
+        throw new ValidationError(`The work order cannot be submitted yet. ${gate.submitBlockReasons.join('; ')}.`,
+          { code: 'WO_FORMS_BEFORE_SUBMIT', forms: gate.submitBlockReasons });
+      }
+    }
+  }
+
+  // Jeevan, 2-Dec-2026: after a Master override the approver on the vessel cannot approve the work order until
+  // the office has approved the form.
+  if (existingWO.status === 'Pending Approval' && body.approvalAction === 'approved' && existingWO.wouuid) {
+    const { assertVesselApproverMayApprove } = await import('../../form-library/services/workOrderFormApprovalService');
+    await assertVesselApproverMayApprove(existingWO.wouuid);
+  }
+
   const { findAttemptedWorkOrderSnapshotFields } = await import('../utils/workOrderPartADates');
   const attemptedSnapshotFields = findAttemptedWorkOrderSnapshotFields(body);
   if (attemptedSnapshotFields.length > 0) {
@@ -1875,12 +1904,15 @@ export async function updateWorkOrder(id: string, body: any) {
   // own identical check (after its own gates).
   if (isApprovalTransition && existingWO.jobId) {
     try {
-      const linkedJob = await repo.findJob(existingWO.jobId);
-      if (linkedJob && jobRequiresOfficeReview(linkedJob)) {
+      // 19-Nov-2026: the WO's own copy of the Office Reviewer roles (migration 197) decides first;
+      // a WO without a copy keeps today's rule (the Job's roles / old Reviewer Rank).
+      const woOwnRoles = normalizeWorkOrderOfficeReviewConfig((existingWO as { officeReviewConfig?: unknown }).officeReviewConfig);
+      const linkedJob = woOwnRoles ? null : await repo.findJob(existingWO.jobId);
+      if (woOwnRoles || (linkedJob && jobRequiresOfficeReview(linkedJob))) {
         interceptedForL2Review = true;
         updateData.status = 'Pending Office Review';
         updateData.approvalDate = new Date().toISOString();
-        console.log(`[Office Review] WO ${existingWO.workOrderNo} intercepted — configured role IDs: ${JSON.stringify(linkedJob.officeReviewerRoleRuids)}`);
+        console.log(`[Office Review] WO ${existingWO.workOrderNo} intercepted — role IDs: ${JSON.stringify(woOwnRoles?.roles ?? linkedJob?.officeReviewerRoleRuids)}${woOwnRoles ? ` (WO copy, rule ${woOwnRoles.rule})` : ' (Job, one-click review)'}`);
       }
     } catch (err) {
       console.warn(`[L2 Review] Could not load linked job ${existingWO.jobId} for L2 check — proceeding without interception:`, err);
@@ -2346,6 +2378,13 @@ export async function updateWorkOrder(id: string, body: any) {
     { status: updateData.status ?? existingWO.status, superintendentAcknowledged: updateData.superintendentAcknowledged ?? existingWO.superintendentAcknowledged },
     { rejected: isBeingRejected, forwardedForOfficeReview: interceptedForL2Review },
     { approval: body.ceApprovalRemarks ?? body.approverRemarks ?? null, rejection: body.rejectionComments ?? null });
+
+  // 19-Nov-2026: the WO is now in Pending Office Review — start its office review in the approval
+  // workflow (office only; no-op on a ship, without roles on the WO, or without a workflow).
+  if (interceptedForL2Review) {
+    const { startOfficeReview } = await import('./workOrderOfficeReviewService');
+    await startOfficeReview(existingWO, body.userUuid ?? body.approvedByUuid ?? null);
+  }
 
   // When work order is being approved/completed, create maintenance history and update job
   if (updateData.approvalAction === 'approved' && updateData.status === 'Completed') {

@@ -16,6 +16,8 @@ import FleetDataView from "./FleetDataView";
 import LocationManagement from "./LocationManagement";
 import RotationItemMasterList from "./RotationItemMasterList";
 import FormsMasterManagement from "./FormsMasterManagement";
+import FormLibraryManagement from "./FormLibraryManagement";
+import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 
 import { FORMS_MASTER_VISIBLE } from "@/lib/formsMasterVisibility";
 type ViewType = 'dashboard' | 'makers' | 'master-lists' | 'master-data' | 'master-data-table' | 'components' | 'jobs' | 'spares' | 'vessel-mapping' | 'pms-settings' | 'equipment-tree' | 'fleet-vessel-manager' | 'fleet-data' | 'locations' | 'rotation-items' | 'forms-master';
@@ -32,7 +34,21 @@ export default function Admin4Dashboard({ onSubViewChange, formsMasterOnly = fal
   }, [currentView, onSubViewChange]);
 
   const handleBackToDashboard = () => setCurrentView('dashboard');
+  const { isShip } = useSyncInstanceInfo();
 
+  // Office users who are not Sail Admin see only the reworked Forms Master here (not the other masters).
+  if (formsMasterOnly && !FORMS_MASTER_VISIBLE) {
+    if (currentView === "forms-master") return <FormLibraryManagement onBack={handleBackToDashboard} />;
+    return <div className="space-y-6">
+      <h1 className="text-2xl font-bold text-gray-900">Fleet Master Data</h1>
+      <button onClick={() => setCurrentView("forms-master")} data-testid="card-forms-master"
+        className="flex w-full max-w-md items-center gap-4 rounded-xl border bg-white p-5 text-left shadow-sm hover:border-blue-400">
+        <FileText className="h-7 w-7 text-blue-600" />
+        <span className="flex-1"><span className="block font-semibold">Forms Master</span><span className="mt-1 block text-sm text-muted-foreground">Forms used on Jobs and Work Orders, with their revisions.</span></span>
+        <ChevronRight className="h-5 w-5 text-muted-foreground" />
+      </button>
+    </div>;
+  }
   if (formsMasterOnly) {
     if (currentView === "forms-master") return <FormsMasterManagement onBack={handleBackToDashboard} />;
     return <div className="space-y-6">
@@ -60,7 +76,9 @@ export default function Admin4Dashboard({ onSubViewChange, formsMasterOnly = fal
   if (currentView === 'fleet-data') return <FleetDataView onBack={handleBackToDashboard} />;
   if (currentView === 'locations') return <LocationManagement onBack={handleBackToDashboard} />;
   if (currentView === 'rotation-items') return <RotationItemMasterList onBack={handleBackToDashboard} />;
-  if (currentView === 'forms-master') return <FormsMasterManagement onBack={handleBackToDashboard} />;
+  // The reworked Forms Master (form library, mig 198). The earlier catalogue screen stays reachable only through
+  // its own hidden menu entry (formsMasterOnly, FORMS_MASTER_VISIBLE).
+  if (currentView === 'forms-master') return <FormLibraryManagement onBack={handleBackToDashboard} />;
 
   /* ── Section 1 card ── */
   const Card1 = ({
@@ -193,10 +211,11 @@ export default function Admin4Dashboard({ onSubViewChange, formsMasterOnly = fal
           colorChevron="group-hover:text-indigo-400"
           testId="card-master-data"
         />
-        {FORMS_MASTER_VISIBLE && (
+        {/* Office only: a vessel receives its forms through its Jobs. */}
+        {!isShip && (
         <Card1
           view="forms-master" icon={FileText} label="Forms Master"
-          description="Maintain the fleet and vessel forms catalogue."
+          description="Forms used on Jobs and Work Orders, with their revisions."
           colorBg="bg-cyan-50" colorIcon="text-cyan-700" colorUnderline="bg-cyan-500"
           colorChevron="group-hover:text-cyan-600"
           testId="card-forms-master"

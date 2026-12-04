@@ -5,6 +5,7 @@ vi.mock('../repositories/jobRepository', () => ({
   findById: vi.fn(), findComponent: vi.fn(), update: vi.fn(),
   getActiveRoles: async () => ['A', 'B', 'C'].map(ruid => ({ ruid, isActive: true, isDeleted: false })),
 }));
+vi.mock('../../form-library/services/jobFormService', () => ({ formsNeedingOfficeApproval: vi.fn(async () => []) }));
 import * as repo from '../repositories/jobRepository';
 import { updateJob } from '../services/jobService';
 

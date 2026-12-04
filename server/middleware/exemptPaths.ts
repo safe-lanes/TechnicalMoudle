@@ -43,6 +43,9 @@ const EXEMPT_EXACT = [
 // retry & skip are deliberately NOT here — they are authenticated operator/dashboard actions.
 const EXEMPT_PATTERNS: RegExp[] = [
   /^\/sync\/file\/[^/]+\/(complete|fail)$/,
+  // SAIL Form Helper (a program on the user's PC, no SAILERP Bearer): routed by formHelperTenantGuard from the
+  // company named with the edit-session code. Mounted on these routes only.
+  /^\/form-helper\/[a-z-]+$/,
 ];
 
 /** `relPath` is the path relative to the /technical/api mount (Express req.path). */

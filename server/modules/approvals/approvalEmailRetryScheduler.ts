@@ -36,6 +36,7 @@ import { masterUsers } from '@shared/schema';
 import { sesEmailConfig, sendApprovalEmail, isValidEmailAddress } from './sesEmailTransport';
 import { approvalEmailToggleEnabled } from './approvalNotifier';
 import { runStalledApprovalWarningPass } from './stalledApprovalWarning';
+import { runApprovalReminderPass } from './approvalReminders';
 
 const DEFAULT_INTERVAL_MS = 60 * 60 * 1000;   // hourly (accepted cadence)
 const DEFAULT_BOOT_DELAY_MS = 5 * 60 * 1000;  // let migrations/boot settle first
@@ -154,6 +155,11 @@ export class ApprovalEmailRetryScheduler {
           const w = await runStalledApprovalWarningPass();
           if (w.warned) console.log(`[approvals] ${tenant}: warned Sail Admin about ${w.warned} stalled approval step(s)`);
         } catch (e: any) { console.error(`[approvals] ${tenant}: stalled-approval warning failed: ${e?.message || e}`); }
+        // 20-Nov-2026: office review reminders (24 h, up to 3) ride the same tick. Isolated like the warning.
+        try {
+          const r = await runApprovalReminderPass();
+          if (r.reminded) console.log(`[approvals] ${tenant}: sent ${r.reminded} approval reminder(s)`);
+        } catch (e: any) { console.error(`[approvals] ${tenant}: approval reminders failed: ${e?.message || e}`); }
       };
       if (!tenantConnectionManager.isMultiTenantEnabled) {
         const s = await runApprovalEmailRetryPass(batch);

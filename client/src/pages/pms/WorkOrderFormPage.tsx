@@ -1,4 +1,5 @@
 import { uploadDocumentWithScanFeedback, documentScanSuccess } from '@/lib/documentUploadScan';
+import WorkOrderFormsSection from "@/components/WorkOrderFormsSection";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { isVisibleMaintenanceHistory } from "@shared/workOrders/maintenanceHistoryVisibility";
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY, calculateMissedCycles, formatRelativeTime, formatRHWithSeparators, formatWorkOrderDateDDMMYYYY, workOrderOverdueCompletionMessage } from "@shared/dateUtils";
@@ -81,11 +82,13 @@ import { StatusPill } from '@/components/StatusPill';
 import { Marker } from "@/components/Marker";
 import { DocumentPreviewModal } from "@/components/DocumentPreviewModal";
 import { RejectionHistorySection } from "@/components/wo/RejectionHistorySection";
-import { ApprovalProcessSection, useWorkOrderApprovalProcess } from "@/components/approvals/ApprovalProcessSection";
+import { ApprovalProcessSection, useWorkOrderApprovalProcess, workOrderApprovalProcessKey } from "@/components/approvals/ApprovalProcessSection";
+import { OfficeReviewProgress, useWorkOrderOfficeReview, workOrderOfficeReviewKey } from "@/components/approvals/OfficeReviewProgress";
 import { WorkOrderDateInput } from "@/components/pms/WorkOrderDateInput";
 import { getLowerRunningHoursWarning, RunningHoursUpdateError } from "./runningHoursErrorFeedback";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 import { AddJobDepartmentSelect } from "@/components/pms/AddJobDepartmentSelect";
+import { normalizeWorkOrderOfficeReviewConfig, officeReviewerRuleLabel } from "@shared/officeReviewer";
 
 export interface HistoryWorkOrderPayload {
   template: WorkOrder;
@@ -242,10 +245,16 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const isContextLoading = resolvedMode === 'template' ? isJobContextLoading : isWoContextLoading;
 
   const reviewerStatus = (workOrderContext as any)?.workOrder?.status;
+  // 19-Nov-2026: office review of THIS work order (its own roles, each role's progress, can I act)
+  const { data: officeReview } = useWorkOrderOfficeReview(workOrderId, resolvedMode !== 'template');
   const hasReviewerTab = resolvedMode !== 'template' && (
     normalizeOfficeReviewerRoleRuids((workOrderContext as any)?.job?.officeReviewerRoleRuids).length > 0 ||
+    !!officeReview?.required ||
     reviewerStatus === 'Pending Office Review'
   );
+  // Buttons are hidden when the server says this user cannot act on a review that is waiting
+  // (vessel, already approved, not a waiting reviewer role). Unknown (no answer) = as before.
+  const officeReviewBlocked = !!officeReview && reviewerStatus === 'Pending Office Review' && !officeReview.canAct;
   const navStepsWithReviewer = hasReviewerTab
     ? [...navSteps, { id: 'part-c', label: 'C', title: 'Reviewer' }]
     : navSteps;
@@ -527,6 +536,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const [deleteDocumentDialogOpen, setDeleteDocumentDialogOpen] = useState(false);
   const [documentToDelete, setDocumentToDelete] = useState<{type: string, fileKey: string, documentId?: string} | null>(null);
   const [uploadingDocType, setUploadingDocType] = useState<string | null>(null);
+  // Migration 200: forms configured on the work order replace the B1.2 / B1.3 Yes / No / NA rows of their section.
+  const [woFormCounts, setWoFormCounts] = useState({ safety: 0, operational: 0 });
   const [woDocuments, setWoDocuments] = useState<Array<{id: string, workOrderId: string, documentType: string, fileName: string, fileKey: string, fileType: string, fileSize: number, uploadedBy: string, uploadedAt: string}>>([]);
   const [previewDoc, setPreviewDoc] = useState<{id: string, fileName: string, fileType: string, fileSize?: number, fetchUrl?: string} | null>(null);
   // Pending attachments (Unplanned WO create): files queued BEFORE a WO id exists, then flushed at
@@ -629,6 +640,13 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   // 2. Creating a new work order from scratch (no workOrderId)
   const context = workOrderContext as any;
   const isPartAReadOnly = isNewJobCreation ? false : (resolvedMode === 'template' || !!workOrderId);
+
+  // 19-Nov-2026 (Ghazi): on a work order, Part A shows the WORK ORDER'S OWN Office Reviewer roles
+  // (its copy from the Job at generation), the same ones Part C reviews with - not the Job's
+  // current roles, which may have changed since. Display only: templateData keeps the Job's
+  // roles for Modify PMS and Job saves. Modify PMS and the Job form keep showing the Job's roles.
+  const showsWoOwnReviewers = !!workOrderId && resolvedMode !== 'template' && !isNewJobCreation && !isModifyMode;
+  const woOwnReviewConfig = showsWoOwnReviewers ? normalizeWorkOrderOfficeReviewConfig((workOrderContext as any)?.workOrder?.officeReviewConfig) : null;
 
   const isReadOnly = embedded || currentWorkOrderStatus === 'Completed';
 
@@ -2781,8 +2799,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       if (!draftIntent) {
         const b1Warnings: string[] = [];
         if (executionData.riskAssessment === 'No') b1Warnings.push('Risk Assessment');
-        if (executionData.safetyChecklists === 'No') b1Warnings.push('Safety Checklists');
-        if (executionData.operationalForms === 'No') b1Warnings.push('Operational Forms');
+        if (executionData.safetyChecklists === 'No' && woFormCounts.safety === 0) b1Warnings.push('Safety Checklists');
+        if (executionData.operationalForms === 'No' && woFormCounts.operational === 0) b1Warnings.push('Operational Forms');
         if (b1Warnings.length > 0) {
           hardErrors.push(`${b1Warnings.join(', ')} ${b1Warnings.length === 1 ? 'is' : 'are'} marked as "No". Please complete the required assessments or select "NA" if not applicable.`);
         }
@@ -3682,8 +3700,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
       const b1Warnings: string[] = [];
       if (executionData.riskAssessment === 'No') b1Warnings.push('Risk Assessment');
-      if (executionData.safetyChecklists === 'No') b1Warnings.push('Safety Checklists');
-      if (executionData.operationalForms === 'No') b1Warnings.push('Operational Forms');
+      if (executionData.safetyChecklists === 'No' && woFormCounts.safety === 0) b1Warnings.push('Safety Checklists');
+      if (executionData.operationalForms === 'No' && woFormCounts.operational === 0) b1Warnings.push('Operational Forms');
       if (b1Warnings.length > 0) {
         submissionErrors.push(
           `${b1Warnings.join(', ')} ${b1Warnings.length === 1 ? 'is' : 'are'} marked as "No". Please complete the required assessments or select "NA" if not applicable.`
@@ -4000,8 +4018,16 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       });
       const result = await response.json();
       if (!response.ok) throw new WorkOrderResponseError(result);
-      setCurrentWorkOrderStatus('Completed');
       queryClient.invalidateQueries({ queryKey: ['/technical/api/work-orders'] });
+      if (result?.viaWorkflow && !result?.reviewComplete) {
+        // "All" rule: my approval is recorded, the other reviewer roles are still waiting
+        setReviewerComments('');
+        queryClient.invalidateQueries({ queryKey: workOrderOfficeReviewKey(workOrderId) });
+        queryClient.invalidateQueries({ queryKey: workOrderApprovalProcessKey(workOrderId) });
+        toast({ title: 'Approval recorded', description: result?.message || 'The work order is waiting for the other reviewer roles.' });
+        return;
+      }
+      setCurrentWorkOrderStatus('Completed');
       toast({ title: 'Reviewed', description: 'Work order has been marked as reviewed.' });
       navigate('/pms/work-orders');
     } catch (error: any) {
@@ -4013,6 +4039,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
   const handleReviewerReopen = async () => {
     if (!workOrderId) return;
+    if (officeReview?.mode === 'workflow' && !reviewerComments.trim()) {
+      toast({ title: 'Reviewer comments required', description: 'Enter the reason in Reviewer Comments before rejecting.', variant: 'destructive' });
+      return;
+    }
     setIsProcessingReview(true);
     try {
       const response = await apiRequest('POST', `/technical/api/work-orders/${workOrderId}/reviewer-reopen`, {
@@ -4778,14 +4808,26 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
 
                 {!isUnplannedCreate && (
+                <div className="space-y-1">
                 <OfficeReviewerRoleSelect
                     label="Office Reviewer"
-                    value={templateData.officeReviewerRoleRuids}
-                    onChange={handleOfficeReviewerChange}
-                    disabled={isPartAReadOnly}
+                    value={showsWoOwnReviewers ? (woOwnReviewConfig?.roles ?? []) : templateData.officeReviewerRoleRuids}
+                    onChange={showsWoOwnReviewers ? () => {} : handleOfficeReviewerChange}
+                    disabled={showsWoOwnReviewers || isPartAReadOnly}
                     labelMarker="WOF.A1.L2R"
                     testId="work-order-office-reviewer-select"
                 />
+                {showsWoOwnReviewers && !woOwnReviewConfig && !isContextLoading && (
+                  <p className="text-xs text-gray-500" data-testid="work-order-office-reviewer-none">
+                    No Office Reviewer roles on this work order.
+                  </p>
+                )}
+                {showsWoOwnReviewers && woOwnReviewConfig && woOwnReviewConfig.roles.length > 1 && (
+                  <p className="text-xs text-gray-500" data-testid="work-order-office-reviewer-rule">
+                    Approval rule: {officeReviewerRuleLabel(woOwnReviewConfig.rule)}
+                  </p>
+                )}
+                </div>
                 )}
 
                 {!isUnplannedCreate && (
@@ -5739,7 +5781,9 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
               </div>
 
-              {/* B1.2 Safety Checklists */}
+              {/* B1.2 Safety Checklists (hidden when the work order has safety forms: they replace the Yes / No / NA) */}
+              <WorkOrderFormsSection workOrderId={workOrderId} part="safety" onCounts={setWoFormCounts} />
+              {woFormCounts.safety === 0 && (
               <div className="flex items-center justify-between py-3 border-b border-gray-100" data-testid="WOF.B1.10"><Marker id="WOF.B1.10" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.11"><Marker id="WOF.B1.11" />B1.2 Safety Checklists Completed (As applicable): <span className="text-red-500">*</span></Label>
                 <div className="flex items-center gap-4">
@@ -5812,7 +5856,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
               </div>
 
-              {/* B1.3 Operational Forms */}
+              )}
+
+              {/* B1.3 Operational Forms (hidden when the work order has operational forms) */}
+              <WorkOrderFormsSection workOrderId={workOrderId} part="operational" />
+              {woFormCounts.operational === 0 && (
               <div className="flex items-center justify-between py-3" data-testid="WOF.B1.17"><Marker id="WOF.B1.17" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.18"><Marker id="WOF.B1.18" />B1.3 Operational Forms Completed (As applicable): <span className="text-red-500">*</span></Label>
                 <div className="flex items-center gap-4">
@@ -5884,6 +5932,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                   {renderPendingItems('operationalForm')}
                 </div>
               </div>
+              )}
+
+              {/* Forms of the work order (migration 200): the lock notes, after both lists */}
+              <WorkOrderFormsSection workOrderId={workOrderId} part="notes" />
             </div>
           </SectionBlock>
 
@@ -7477,11 +7529,23 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 variant="inline"
               >
                 <div className="space-y-4">
-                  {normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length > 0 && (
+                  <OfficeReviewProgress view={officeReview} />
+                  {!officeReview && normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length > 0 && (
                     <div className="flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-200 rounded-md text-sm text-blue-800" data-testid="text-reviewer-rank-info">
                       <span className="font-medium">Office Reviewer roles are configured.</span>
                     </div>
                   )}
+                  {officeReviewBlocked && officeReview?.cannotActReason && (
+                    <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="text-office-review-cannot-act">
+                      {officeReview.cannotActReason}
+                    </p>
+                  )}
+                  {!officeReviewBlocked && officeReview?.actingAsAdmin && (
+                    <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="text-office-review-admin">
+                      You do not hold a waiting reviewer role for this vessel. As Sail Admin your decision completes the review in place of the reviewer roles, and is recorded as a Sail Admin decision.
+                    </p>
+                  )}
+                  {!officeReviewBlocked && (<>
                   <div className="space-y-2">
                     <Label className="text-sm text-[#8798ad]">Reviewer Comments</Label>
                     <Textarea
@@ -7503,7 +7567,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                       {isProcessingReview
                         ? <Loader2 className="h-4 w-4 animate-spin mr-2 inline" />
                         : <CheckCircle2 className="h-4 w-4 mr-2 inline" />}
-                      Reviewed
+                      {officeReview?.mode === 'workflow' ? 'Approve' : 'Reviewed'}
                     </Button>
                     <Button
                       variant="outline"
@@ -7515,10 +7579,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                       {isProcessingReview
                         ? <Loader2 className="h-4 w-4 animate-spin mr-2 inline" />
                         : <RefreshCw className="h-4 w-4 mr-2 inline" />}
-                      Reopen
+                      {officeReview?.mode === 'workflow' ? 'Reject' : 'Reopen'}
                     </Button>
                   </div>
-                  {currentWorkOrderStatus !== 'Pending Office Review' && (
+                  </>)}
+                  {!officeReviewBlocked && currentWorkOrderStatus !== 'Pending Office Review' && (
                     <p className="text-xs text-gray-500 mt-1">Actions are available only when the WO status is "Pending Office Review".</p>
                   )}
                 </div>

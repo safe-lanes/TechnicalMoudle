@@ -23,6 +23,7 @@ import {
 import { useLocation, useRoute } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import WorkInstructionsDialog from "@/components/WorkInstructionsDialog";
+import JobFormsSection from "@/components/JobFormsSection";
 import { SectionBlock } from "@/components/SectionBlock";
 import { PartHeader } from "@/components/PartHeader";
 import { StatusPill } from "@/components/StatusPill";
@@ -40,7 +41,8 @@ import { useUIRole } from "@/contexts/UIRoleContext";
 import { useVessels } from "@/hooks/useVessels";
 import JobSafetyRequirementsEditor from "@/components/pms/JobSafetyRequirementsEditor";
 import { buildJobSafetyUpdate, type JobSafetyDraft } from "@/lib/jobSafetyRequirements";
-import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
+import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
+import { officeReviewerRuleLabel, vesselRolesInSelection } from "@shared/officeReviewer";
 
 const ReadOnlyField: React.FC<{ label: string; value: string | undefined; labelMarker?: string; valueMarker?: string; type?: "text" | "select" | "textarea"; displayValue?: string }> = ({ label, value, labelMarker, valueMarker, type = "text", displayValue }) => (
   <div className="space-y-2">
@@ -252,6 +254,7 @@ const JobsFormPage: React.FC = () => {
     assignedTo: "",
     approver: "",
     officeReviewerRoleRuids: [] as string[],
+    officeReviewerRule: "any",
     jobPriority: "Medium",
     classRelated: "No",
     department: "",
@@ -351,7 +354,8 @@ const JobsFormPage: React.FC = () => {
           taskType: context.templateData.maintenanceType || context.templateData.taskType || '',
           nextDueReading: context.templateData.nextDueRH || '',
           briefWorkDescription: context.templateData.briefWorkDescription || context.templateData.jobDescription || '',
-          officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(context.templateData.officeReviewerRoleRuids)
+          officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(context.templateData.officeReviewerRoleRuids),
+          officeReviewerRule: context.templateData.officeReviewerRule === 'all' ? 'all' : 'any'
         };
         
         setTemplateData(prev => ({
@@ -371,13 +375,28 @@ const JobsFormPage: React.FC = () => {
     }));
   };
 
+  // The Approval rule only has a meaning with 2+ roles; with fewer it goes back to "Any one".
   const handleOfficeReviewerChange = (ruids: string[]) => {
-    setTemplateData(prev => ({ ...prev, officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(ruids) }));
+    const next = normalizeOfficeReviewerRoleRuids(ruids);
+    setTemplateData(prev => ({ ...prev, officeReviewerRoleRuids: next, officeReviewerRule: next.length >= 2 ? prev.officeReviewerRule : 'any' }));
+  };
+
+  // 19-Nov-2026 (Jeevan C4): a Job holding a vessel role as Office Reviewer cannot be saved.
+  const officeReviewerRolesQuery = useOfficeReviewerRoles();
+  const vesselRoleBlocksSave = (): boolean => {
+    const vessel = vesselRolesInSelection(templateData.officeReviewerRoleRuids, officeReviewerRolesQuery.data ?? []);
+    if (!vessel.length) return false;
+    toast({
+      title: "Office Reviewer",
+      description: `Office Reviewer accepts shore (office) roles only. Replace ${vessel.map(r => r.assignedRole).join(', ')} with a shore role before saving.`,
+      variant: "destructive",
+    });
+    return true;
   };
 
   const getChangedFields = (): string[] => {
     const changedFields: string[] = [];
-    const fieldsToCheck = ['woTitle', 'woTemplateCode', 'assignedTo', 'approver', 'jobPriority', 'classRelated', 'briefWorkDescription', 'frequencyValue', 'frequencyUnit', 'intervalRunningHour', 'maintenanceBasis', 'taskType', 'isActive', 'department', 'criticality'];
+    const fieldsToCheck = ['woTitle', 'woTemplateCode', 'assignedTo', 'approver', 'officeReviewerRule', 'jobPriority', 'classRelated', 'briefWorkDescription', 'frequencyValue', 'frequencyUnit', 'intervalRunningHour', 'maintenanceBasis', 'taskType', 'isActive', 'department', 'criticality'];
     
     for (const field of fieldsToCheck) {
       if (templateData[field as keyof typeof templateData] !== originalData[field]) {
@@ -391,6 +410,7 @@ const JobsFormPage: React.FC = () => {
   };
 
   const handleSaveForApproval = async () => {
+    if (vesselRoleBlocksSave()) return;
     if (templateData.maintenanceBasis === 'Running Hours') {
       const intervalRH = Number(templateData.intervalRunningHour);
       if (!Number.isInteger(intervalRH) || intervalRH <= 0) {
@@ -480,6 +500,7 @@ const JobsFormPage: React.FC = () => {
 
   const handleSaveChanges = async () => {
     if (!jobId) return;
+    if (vesselRoleBlocksSave()) return;
 
     // Loading guard: block save while job context is still loading (prevents false D3 rejections)
     if (templateData.maintenanceBasis === 'Dual Frequency' && isLoading) {
@@ -536,6 +557,9 @@ const JobsFormPage: React.FC = () => {
       }
       if (!sameOfficeReviewerRoles(templateData.officeReviewerRoleRuids, originalData.officeReviewerRoleRuids)) {
         updatePayload.officeReviewerRoleRuids = normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids);
+      }
+      if (templateData.officeReviewerRule !== originalData.officeReviewerRule) {
+        updatePayload.officeReviewerRule = templateData.officeReviewerRule;
       }
       if (templateData.jobPriority !== originalData.jobPriority) {
         updatePayload.jobPriority = templateData.jobPriority;
@@ -1445,6 +1469,25 @@ const JobsFormPage: React.FC = () => {
                     valueMarker="JF.A1.L2R.2"
                     testId="jobs-office-reviewer-select"
                   />
+                  {normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length >= 2 && (
+                    <EditableField
+                      label="Approval rule"
+                      field="officeReviewerRule"
+                      value={templateData.officeReviewerRule}
+                      originalValue={originalData.officeReviewerRule}
+                      onChange={handleFieldChange}
+                      isModifyMode={isModifyMode}
+                      isEditMode={isEditMode}
+                      type="select"
+                      options={[
+                        { value: 'any', label: 'Any one — one of the roles approves' },
+                        { value: 'all', label: 'All — every role approves' },
+                      ]}
+                      displayValue={officeReviewerRuleLabel(templateData.officeReviewerRule)}
+                      labelMarker="JF.A1.L2R.3"
+                      valueMarker="JF.A1.L2R.4"
+                    />
+                  )}
                   {legacyOfficeReview && normalizeOfficeReviewerRoleRuids(templateData.officeReviewerRoleRuids).length === 0 && (
                     <p className="col-span-full -mt-2 text-xs text-amber-700" data-testid="jobs-office-review-legacy-note">
                       Office review is ON for this Job (from the old "Reviewer Rank" setting). Selecting Office Reviewer roles replaces it.
@@ -1700,27 +1743,31 @@ const JobsFormPage: React.FC = () => {
               </div>
             </SectionBlock>
 
-            {/* A3. Safety Requirements */}
+            {/* A3. Safety and Operation Requirements (renamed with the forms: A3.1 PPE, A3.2 / A3.3 forms, A3.4 other) */}
             <SectionBlock
               id="safety"
               number="A3"
-              title="Safety Requirements"
-              description="Safety requirements and permits for this job"
+              title="Safety and Operation Requirements"
+              description="Safety requirements, required forms and permits for this job"
               headerMarker="JF.A4.1"
               descriptionMarker="JF.A4.2"
               variant="inline"
             >
               {isEditMode ? (
+                <>
                 <JobSafetyRequirementsEditor
                   requirements={templateData.safetyRequirements}
                   draft={safetyDraft}
                   onChange={(field, value) => setSafetyDraft(prev => ({ ...prev, [field]: value }))}
                   disabled={isSaving}
                 />
+                {/* A3.2 / A3.3: forms are saved at once (like Work Instructions), not with the Job's Save. */}
+                <div className="mt-4 border-t pt-3"><JobFormsSection jobId={jobId} isEditMode /></div>
+                </>
               ) : (
               <div className="space-y-3">
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.3"><Marker id="JF.A4.3" />Personal Protective Equipment (PPE):</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.3"><Marker id="JF.A4.3" />A3.1 Personal Protective Equipment (PPE):</h3>
                   {(templateData.safetyRequirements?.ppeRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.4">
                       <Marker id="JF.A4.4" />
@@ -1735,9 +1782,11 @@ const JobsFormPage: React.FC = () => {
                     <p className="text-sm text-gray-500 italic ml-4" data-testid="JF.A4.4"><Marker id="JF.A4.4" />No PPE requirements specified</p>
                   )}
                 </div>
+
+                <JobFormsSection jobId={jobId} isEditMode={false} />
                 
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.5"><Marker id="JF.A4.5" />Permits Required:</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.5"><Marker id="JF.A4.5" />A3.4 Other Safety Procedures: Permits Required:</h3>
                   {(templateData.safetyRequirements?.permitRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.6">
                       <Marker id="JF.A4.6" />
@@ -1754,7 +1803,7 @@ const JobsFormPage: React.FC = () => {
                 </div>
                 
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.7"><Marker id="JF.A4.7" />Other Safety Requirements:</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.7"><Marker id="JF.A4.7" />A3.4 Other Safety Procedures: Other Safety Requirements:</h3>
                   {(templateData.safetyRequirements?.otherRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.8">
                       <Marker id="JF.A4.8" />

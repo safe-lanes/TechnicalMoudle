@@ -444,7 +444,16 @@ const COLUMN_MAPPINGS: { [key: string]: { [variant: string]: string } } = {
     'attachments': 'Job attachments',
     'work instructions': 'Job attachments',
     'work instruction': 'Job attachments',
-    'workinstructions': 'Job attachments'
+    'workinstructions': 'Job attachments',
+    // Office Review (19-Nov-2026)
+    'office reviewer': 'Office Reviewer',
+    'officereviewer': 'Office Reviewer',
+    'office_reviewer': 'Office Reviewer',
+    'office reviewers': 'Office Reviewer',
+    'office reviewer rule': 'Office Reviewer Rule',
+    'officereviewerrule': 'Office Reviewer Rule',
+    'office_reviewer_rule': 'Office Reviewer Rule',
+    'approval rule': 'Office Reviewer Rule'
   },
   'fleet-jobs': {
     'jobcode': 'Job Code',

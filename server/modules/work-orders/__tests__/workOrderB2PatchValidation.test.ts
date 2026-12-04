@@ -18,6 +18,11 @@ const repo = {
 };
 
 vi.mock('../repositories/workOrderRepository', () => repo);
+vi.mock('../../form-library/services/workOrderFormService', () => ({
+  // Migration 200: these work orders have no forms, so nothing is blocked.
+  gateForWorkOrder: vi.fn(async () => ({ workAllowed: true, workLockReason: null, submitAllowed: true, submitBlockReasons: [], overrideWarnings: [] })),
+}));
+vi.mock('../../form-library/services/workOrderFormApprovalService', () => ({ assertVesselApproverMayApprove: vi.fn(async () => {}) }));
 vi.mock('../../sync', () => ({
   logFieldChanges: vi.fn(async () => {}),
   logFieldChangesBatch: vi.fn(async () => {}),

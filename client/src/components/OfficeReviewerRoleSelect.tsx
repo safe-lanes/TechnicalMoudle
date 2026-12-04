@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronsUpDown, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { Marker } from "@/components/Marker";
-import { normalizeOfficeReviewerRoleRuids } from "@shared/officeReviewer";
+import { normalizeOfficeReviewerRoleRuids, vesselRolesInSelection, VESSEL_ROLE_TYPE } from "@shared/officeReviewer";
 
 export { normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@shared/officeReviewer";
 
@@ -59,6 +59,10 @@ export function OfficeReviewerRoleSelect({
   const rolesQuery = useOfficeReviewerRoles();
   const selected = normalizeOfficeReviewerRoleRuids(value);
   const roles = rolesQuery.data ?? [];
+  // 19-Nov-2026: Office Reviewer accepts shore (office) roles only. Vessel roles are not offered;
+  // one that is already selected stays visible with a warning until it is replaced (Jeevan C4).
+  const selectableRoles = roles.filter((role) => role.roletype !== VESSEL_ROLE_TYPE);
+  const vesselSelected = new Set(vesselRolesInSelection(selected, roles).map((role) => role.ruid));
   const selectedLabels = selected.map((ruid) => ({ ruid, label: officeReviewerRoleLabel(ruid, roles) }));
   const activeRuidSet = new Set(selected);
 
@@ -80,7 +84,7 @@ export function OfficeReviewerRoleSelect({
       {disabled ? (
         <div className="min-h-10 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm" aria-label={label}>
           {selectedLabels.length
-            ? <div className="flex flex-wrap gap-1.5">{selectedLabels.map(({ ruid, label: roleLabel }) => <span key={ruid} className="rounded bg-white border px-2 py-1 text-gray-700">{roleLabel}</span>)}</div>
+            ? <div className="flex flex-wrap gap-1.5">{selectedLabels.map(({ ruid, label: roleLabel }) => <span key={ruid} className={cn("rounded bg-white border px-2 py-1 text-gray-700", vesselSelected.has(ruid) && "border-amber-400 bg-amber-50 text-amber-800")}>{roleLabel}</span>)}</div>
             : <span className="text-gray-500">— None —</span>}
         </div>
       ) : (
@@ -113,13 +117,13 @@ export function OfficeReviewerRoleSelect({
                         <RefreshCw className="mr-2 h-3.5 w-3.5" /> Retry
                       </Button>
                     </div>
-                  ) : roles.length === 0 ? (
-                    <div className="px-3 py-5 text-sm text-gray-500" role="status">No active roles are available.</div>
+                  ) : selectableRoles.length === 0 ? (
+                    <div className="px-3 py-5 text-sm text-gray-500" role="status">No active shore roles are available.</div>
                   ) : (
                     <>
                       <CommandEmpty>No roles match your search.</CommandEmpty>
-                      <CommandGroup heading="Available roles">
-                        {roles.map((role) => {
+                      <CommandGroup heading="Shore roles">
+                        {selectableRoles.map((role) => {
                           const isSelected = activeRuidSet.has(role.ruid);
                           return (
                             <CommandItem
@@ -145,7 +149,7 @@ export function OfficeReviewerRoleSelect({
           {selectedLabels.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {selectedLabels.map(({ ruid, label: roleLabel }) => (
-                <span key={ruid} className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700" data-testid={`selected-office-reviewer-${ruid}`}>
+                <span key={ruid} className={cn("inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700", vesselSelected.has(ruid) && "border-amber-400 bg-amber-50 text-amber-800")} data-testid={`selected-office-reviewer-${ruid}`}>
                   {roleLabel}
                   <button type="button" onClick={() => toggle(ruid)} aria-label={`Remove ${roleLabel}`} className="rounded-sm text-slate-500 hover:text-red-700">
                     <X className="h-3 w-3" />
@@ -156,6 +160,12 @@ export function OfficeReviewerRoleSelect({
           )}
           {rolesQuery.isError && <p className="text-xs text-amber-700">Saved role IDs remain selected until the catalog is available.</p>}
         </>
+      )}
+      {vesselSelected.size > 0 && (
+        <p className="flex items-start gap-1.5 text-xs text-amber-700" role="alert" data-testid={`${testId}-vessel-role-warning`}>
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>Office Reviewer accepts shore (office) roles only. Replace the highlighted vessel role{vesselSelected.size === 1 ? "" : "s"} with a shore role. The Job cannot be saved until then.</span>
+        </p>
       )}
       </div>
     </div>
