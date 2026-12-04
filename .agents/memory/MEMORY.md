@@ -29,3 +29,4 @@
 - [Job Department master list](job-department-master-policy.md) — vessel Add/Edit Job Department uses the Jobs/WO list, with no hardcoded fallback choices.
 - [Verification environment](verification-environment.md) — distinguish unavailable test helpers and browser/config mismatches from application regressions.
 - [Vessel-assignment check approval](vessel-assignment-check-approval.md) — get owner approval before adding server-side permission or assignment checks; state Ship/Shore effects.
+- [Section H identity scope](section-h-identity-scope.md) — use the existing AuthContext identity; remove only the additional Section H sign-in prerequisite, not unrelated policies.

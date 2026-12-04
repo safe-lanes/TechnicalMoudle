@@ -812,8 +812,8 @@ const RunningHours = () => {
   const cascadeUpdateMutation = useMutation({
     mutationFn: async (data: any) => {
       if (singleBusy.current) throw new Error('An update is already running.');
-      singleBusy.current = true;
       const operation = operationForPayload(data, singleOperation.current);
+      singleBusy.current = true;
       singleOperation.current = { ...operation, status: 'Saving' };
       setSingleOutcome(singleOperation.current);
       try {

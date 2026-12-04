@@ -80,7 +80,7 @@ export default function ClassRegulatorySection(props: ClassRegulatorySectionProp
 }
 
 function ClassRegulatoryRegister({ componentId, readOnly = false }: ClassRegulatorySectionProps) {
-  const { sectionHUser: currentUser, domain } = useAuth();
+  const { currentUser, domain } = useAuth();
   const apiRequest = (method: string, url: string, data?: unknown) => sectionHRequest(currentUser, method, url, data);
   const [storageEpoch, setStorageEpoch] = useState(0);
   useEffect(() => {
@@ -484,7 +484,6 @@ function ClassRegulatoryRegister({ componentId, readOnly = false }: ClassRegulat
         </AlertDialogContent>
       </AlertDialog>
   );
-  if (!currentUser) return <>{confirmationDialog}<div role="alert" className="text-sm text-amber-900">Please sign in to access Classification &amp; Regulatory Data.</div></>;
   if (!id) return <>{confirmationDialog}<div className="rounded-sm border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">Save the component first to add or view classification records.</div></>;
   if (rowsQuery.isLoading) return <>{confirmationDialog}<div className="space-y-2" aria-label="Loading classification records">{[1, 2].map((i) => <div key={i} className="h-12 animate-pulse rounded-sm bg-slate-100" />)}</div></>;
   if (rowsQuery.isError) return <>{confirmationDialog}<div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-red-200 bg-red-50 p-3 text-sm text-red-800"><span className="min-w-0 flex-1">{errorDetails(rowsQuery.error).message}</span><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => rowsQuery.refetch()}><RefreshCw className="mr-1 h-3.5 w-3.5" />Retry records</Button><Button size="sm" variant="outline" onClick={() => accessQuery.refetch()}>Retry access</Button></div></div></>;

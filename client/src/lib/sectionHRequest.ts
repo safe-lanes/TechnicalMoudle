@@ -1,7 +1,6 @@
 import type { PublicUser } from "@shared/schema";
 import { isReplit } from "./env";
 import { apiRequest } from "./queryClient";
-import { hasLoggedOutMarker } from "@/utils/secureStorage";
 import { getAccessToken } from "./authToken";
 
 /**
@@ -11,7 +10,7 @@ import { getAccessToken } from "./authToken";
 export async function sectionHRequest(
   user: PublicUser | null, method: string, url: string, data?: unknown,
 ): Promise<Response> {
-  if (!user || hasLoggedOutMarker()) throw new Error("Please sign in to access Classification & Regulatory Data.");
+  if (!user) throw new Error("Please sign in to access Classification & Regulatory Data.");
   if (!isReplit()) {
     if (!(data instanceof FormData)) return apiRequest(method, url, data);
     const token = getAccessToken();
