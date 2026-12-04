@@ -6030,8 +6030,8 @@ function formatRelativeTime(dateStr) {
   if (diffDays === 0) return "today";
   if (diffDays === 1) return "1 day ago";
   if (diffDays < 30) return `${diffDays} days ago`;
-  const months = differenceInMonths(now, parsed);
-  if (months < 12) return `${months} month${months !== 1 ? "s" : ""} ago`;
+  const months2 = differenceInMonths(now, parsed);
+  if (months2 < 12) return `${months2} month${months2 !== 1 ? "s" : ""} ago`;
   const years = differenceInYears(now, parsed);
   return `${years} year${years !== 1 ? "s" : ""} ago`;
 }
@@ -10896,8 +10896,8 @@ async function resolveParentLinks(pool4, tableName, row) {
   }
   return null;
 }
-function md5Uuid(text10) {
-  const h = createHash("md5").update(text10, "utf8").digest("hex");
+function md5Uuid(text11) {
+  const h = createHash("md5").update(text11, "utf8").digest("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 function latestLogValue(logs, column) {
@@ -13358,11 +13358,11 @@ var init_fileSyncProcessor = __esm({
         try {
           const instanceId2 = process.env.SYNC_INSTANCE_ID || "UNKNOWN";
           const direction = isShipInstanceId(instanceId2) ? "ship_to_shore" : "shore_to_ship";
-          let priority = 0;
+          let priority2 = 0;
           if (fileSizeBytes) {
-            if (fileSizeBytes < 100 * 1024) priority = 10;
-            else if (fileSizeBytes < 1024 * 1024) priority = 5;
-            else priority = 1;
+            if (fileSizeBytes < 100 * 1024) priority2 = 10;
+            else if (fileSizeBytes < 1024 * 1024) priority2 = 5;
+            else priority2 = 1;
           }
           let fileHash2 = null;
           let readable = false;
@@ -13394,12 +13394,12 @@ var init_fileSyncProcessor = __esm({
             vesselId,
             instanceId: instanceId2,
             totalChunks,
-            priority,
+            priority: priority2,
             status: status2,
             lastError
           });
           console.log(
-            `[FileSyncProcessor] Queued for sync: ${fileName || fileKey} (${direction}, priority ${priority})`
+            `[FileSyncProcessor] Queued for sync: ${fileName || fileKey} (${direction}, priority ${priority2})`
           );
         } catch (error) {
           console.error(
@@ -20324,6 +20324,174 @@ var init_defectPartALock = __esm({
   }
 });
 
+// server/middleware/auth.ts
+function isMockRbacEnabled() {
+  const v = (process.env.PMS_AUTH_MOCK_RBAC ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+function getRbacIdentity(req) {
+  return req.rbac ?? { role: null, userType: null, source: "none" };
+}
+function rbacMatches(identity, allowed) {
+  if (identity.role && allowed.includes(identity.role)) return true;
+  if (identity.userType === "Office" && allowed.includes("Office")) return true;
+  if (identity.userType === "Ship" && allowed.includes("Ship")) return true;
+  return false;
+}
+function canAccessVessel(user, vesselId) {
+  if (!user) return false;
+  if (user.role === "PMS Admin" || user.role === "Sail Admin" || user.role === "Office") return true;
+  if (user.role === "Ship") {
+    if (!vesselId) return false;
+    return user.vesselId === vesselId;
+  }
+  return false;
+}
+async function initMockAuthRankId() {
+  console.log(
+    `\u2705 Mock auth resolves rank_name per-request (x-rank header \u2192 body.rank \u2192 "${DEFAULT_MOCK_RANK_NAME}")`
+  );
+}
+function readForwardedHeader(req, name2) {
+  const raw3 = req.headers[name2];
+  const value = Array.isArray(raw3) ? raw3[0] : raw3;
+  if (typeof value !== "string" || !value.trim()) return void 0;
+  try {
+    const decoded = decodeURIComponent(value).trim();
+    return decoded || void 0;
+  } catch {
+    return value.trim();
+  }
+}
+var DEFAULT_MOCK_RANK_NAME, RBAC_BYPASS_ROLES, requireAuth, requireRole, requireApproverOrRole, legacyPassThrough, requirePMSAdmin, requireOfficeOrAdmin, requireShipUser, requireVesselAccess, mockAuthMiddleware;
+var init_auth = __esm({
+  "server/middleware/auth.ts"() {
+    "use strict";
+    DEFAULT_MOCK_RANK_NAME = "Chief Engineer";
+    RBAC_BYPASS_ROLES = /* @__PURE__ */ new Set(["Sail Admin", "PMS Admin"]);
+    requireAuth = (req, res, next) => {
+      if (!req.user) {
+        return res.status(401).json({ error: "Unauthorized - Authentication required" });
+      }
+      next();
+    };
+    requireRole = (roles2) => {
+      return (req, res, next) => {
+        if (!req.user) {
+          return res.status(401).json({ error: "Unauthorized - Authentication required" });
+        }
+        const allowedRoles2 = Array.isArray(roles2) ? roles2 : [roles2];
+        const identity = getRbacIdentity(req);
+        if (!rbacMatches(identity, allowedRoles2)) {
+          return res.status(403).json({
+            error: "Forbidden - Insufficient permissions",
+            required: allowedRoles2,
+            current: identity.role ?? "anonymous"
+          });
+        }
+        next();
+      };
+    };
+    requireApproverOrRole = (roles2) => {
+      const allowed = Array.isArray(roles2) ? roles2 : [roles2];
+      return async (req, res, next) => {
+        if (!req.user) return res.status(401).json({ error: "Unauthorized - Authentication required" });
+        if (rbacMatches(getRbacIdentity(req), allowed)) return next();
+        try {
+          const uuid5 = req.user.userUuid;
+          if (uuid5) {
+            const [{ getPostgresClient: getPostgresClient3 }, { mocApprovers: mocApprovers3 }, { and: and63, eq: eq74 }, { getCurrentTenantContext: getCurrentTenantContext2 }] = await Promise.all([
+              Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
+              Promise.resolve().then(() => (init_schema(), schema_exports)),
+              import("drizzle-orm"),
+              Promise.resolve().then(() => (init_asyncLocalStorage(), asyncLocalStorage_exports))
+            ]);
+            const db12 = getCurrentTenantContext2()?.db ?? getPostgresClient3().db;
+            const rows = await db12.select({ id: mocApprovers3.id }).from(mocApprovers3).where(and63(
+              eq74(mocApprovers3.userUuid, uuid5),
+              eq74(mocApprovers3.isActive, 1),
+              eq74(mocApprovers3.isDeleted, false),
+              eq74(mocApprovers3.modulename, "Technical")
+            )).limit(1);
+            if (rows.length > 0) return next();
+          }
+        } catch (e) {
+          console.error("[requireApproverOrRole] approver lookup failed (denying):", e);
+        }
+        const identity = getRbacIdentity(req);
+        return res.status(403).json({ error: "Forbidden - Insufficient permissions", required: allowed, current: identity.role ?? "anonymous" });
+      };
+    };
+    legacyPassThrough = (_req, _res, next) => next();
+    requirePMSAdmin = legacyPassThrough;
+    requireOfficeOrAdmin = legacyPassThrough;
+    requireShipUser = requireRole("Ship");
+    requireVesselAccess = (req, res, next) => {
+      if (!req.user) {
+        return res.status(401).json({ error: "Unauthorized - Authentication required" });
+      }
+      if (req.user.role === "PMS Admin" || req.user.role === "Sail Admin" || req.user.role === "Office") {
+        return next();
+      }
+      const vesselId = req.params.vesselId || req.query.vesselId || req.body.vesselId;
+      if (!vesselId) {
+        return res.status(400).json({ error: "Vessel ID required" });
+      }
+      if (req.user.role === "Ship" && req.user.vesselId !== vesselId) {
+        return res.status(403).json({
+          error: "Forbidden - Can only access data for assigned vessel",
+          assignedVessel: req.user.vesselId,
+          requestedVessel: vesselId
+        });
+      }
+      next();
+    };
+    mockAuthMiddleware = (req, res, next) => {
+      const headerRankRaw = req.headers["x-rank"];
+      const headerRank = Array.isArray(headerRankRaw) ? headerRankRaw[0] : headerRankRaw;
+      const body = req.body && typeof req.body === "object" ? req.body : null;
+      const bodyRank = body && typeof body.rank === "string" ? body.rank : void 0;
+      const resolvedRank = typeof headerRank === "string" && headerRank.trim() || bodyRank && bodyRank.trim() || DEFAULT_MOCK_RANK_NAME;
+      const fwdId = readForwardedHeader(req, "x-user-id");
+      const fwdName = readForwardedHeader(req, "x-user-name");
+      const fwdEmail = readForwardedHeader(req, "x-user-email");
+      const fwdType = readForwardedHeader(req, "x-user-type");
+      const fwdRole = readForwardedHeader(req, "x-user-role");
+      req.user = {
+        id: 1,
+        username: "sail_admin",
+        fullName: fwdName || "Sail Administrator",
+        firstname: "Sail",
+        lastname: "Administrator",
+        email: fwdEmail || "admin@seafarer.com",
+        role: "Sail Admin",
+        // RBAC mock — unchanged in Phase 0 (frontend reads the real role independently)
+        vesselId: null,
+        isActive: true,
+        userUuid: fwdId || "00000000-0000-0000-0000-000000000001",
+        crewDesignation: "Marine Manager",
+        rank_name: resolvedRank,
+        // Approvals QA (Jeevan #3): true when no rank was sent and the mock default was used — an office user then
+        // has NO rank, and must never be labelled "Chief Engineer" in audit/approval history.
+        rankIsDefault: !(typeof headerRank === "string" && headerRank.trim() || bodyRank && bodyRank.trim()),
+        userType: fwdType === "Office" || fwdType === "Ship" ? fwdType : "Office",
+        createdAt: /* @__PURE__ */ new Date(),
+        updatedAt: /* @__PURE__ */ new Date()
+      };
+      if (fwdRole) req.user.forwardedRole = fwdRole;
+      if (isMockRbacEnabled()) {
+        req.rbac = { role: "Sail Admin", userType: "Office", source: "mock" };
+      } else if (fwdRole || fwdType) {
+        const userType = fwdType === "Office" || fwdType === "Ship" ? fwdType : null;
+        req.rbac = { role: fwdRole ?? null, userType, source: "forwarded" };
+      } else {
+        req.rbac = { role: null, userType: null, source: "none" };
+      }
+      next();
+    };
+  }
+});
+
 // server/modules/defects/repositories/defectsRepository.ts
 async function getDefects(filters) {
   return storage.getDefects(filters);
@@ -24541,9 +24709,9 @@ function formatDMY(dateStr) {
   if (!dateStr) return dateStr;
   const d = getCalendarDate(dateStr);
   if (!d) return dateStr;
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${day}-${months[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+  return `${day}-${months2[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
 }
 function validateRunningHoursIncrease(input) {
   const { currentRH, newRH, componentLastUpdated, newUpdateDate, userRole, adminOverride } = input;
@@ -24913,9 +25081,9 @@ function formatDMY2(isoDate) {
   if (!isoDate) return isoDate;
   const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return isoDate;
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const monthIdx = parseInt(m[2], 10) - 1;
-  return `${m[3]}-${months[monthIdx] || m[2]}-${m[1]}`;
+  return `${m[3]}-${months2[monthIdx] || m[2]}-${m[1]}`;
 }
 function normalizeAuditDate(audit3) {
   if (audit3.dateUpdatedLocal) {
@@ -25293,8 +25461,8 @@ var init_rhTimelineValidationService = __esm({
 
 // server/services/workOrderService.ts
 function isJobCritical(job) {
-  const priority = job.jobPriority?.toLowerCase() || "";
-  return priority === "critical" || priority === "high";
+  const priority2 = job.jobPriority?.toLowerCase() || "";
+  return priority2 === "critical" || priority2 === "high";
 }
 var WO_GEN_VERBOSE, WorkOrderService, workOrderService;
 var init_workOrderService = __esm({
@@ -25758,8 +25926,8 @@ function buildJobComponentBlockingSet(allWorkOrders) {
   return set;
 }
 function isJobCritical2(job) {
-  const priority = job.jobPriority?.toLowerCase() || "";
-  return priority === "critical" || priority === "high";
+  const priority2 = job.jobPriority?.toLowerCase() || "";
+  return priority2 === "critical" || priority2 === "high";
 }
 function getRhLeadHours(job, settings) {
   if (!settings) {
@@ -30896,47 +31064,6 @@ var init_defectFileStorage = __esm({
   }
 });
 
-// server/modules/defects/services/defectFileReadiness.ts
-async function getDefectFileReadiness(vesselUuid) {
-  const { localDefectPrerequisites: localDefectPrerequisites2 } = await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports));
-  const local = await localDefectPrerequisites2();
-  const eligible = local.migration191 && local.capability;
-  const reason = localReason(local);
-  return {
-    vesselUuid,
-    local,
-    report: null,
-    state: eligible ? "ready" : "lost",
-    ready: eligible,
-    reason,
-    externalStorage: eligible,
-    c1Upload: eligible,
-    c1LocalUpload: eligible,
-    c1LocalReason: reason
-  };
-}
-function localReason(local) {
-  return !local.migration191 ? "C1 attachments require database migration 191 on this installation. Contact your administrator." : !local.capability ? "Private file storage is not readable and writable on this installation. Contact your administrator." : "";
-}
-async function getLocalC1Availability() {
-  const { localDefectPrerequisites: localDefectPrerequisites2 } = await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports));
-  const local = await localDefectPrerequisites2();
-  return {
-    c1LocalUpload: local.migration191 && local.capability,
-    c1LocalReason: localReason(local)
-  };
-}
-async function assertLocalC1UploadAvailable() {
-  const local = await getLocalC1Availability();
-  if (!local.c1LocalUpload) throw fileError(local.c1LocalReason, 409, "C1_LOCAL_UNAVAILABLE");
-}
-var init_defectFileReadiness = __esm({
-  "server/modules/defects/services/defectFileReadiness.ts"() {
-    "use strict";
-    init_defectFileAccess();
-  }
-});
-
 // server/services/fileScanService.ts
 import { randomUUID as randomUUID6 } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -31158,7 +31285,6 @@ async function stageDefectFile(actor3, input, file, current, store = defectFileS
   if (!UUID.test(input.sessionId) || !UUID.test(input.vesselUuid)) throw fileError("A valid vessel and upload session are required.");
   if (current && current.vesselId !== input.vesselUuid) throw fileError("The defect does not belong to this vessel.", 403);
   await assertDefectFileAccess(actor3, input.vesselUuid, input.section, current);
-  await assertLocalC1UploadAvailable();
   const checked = validateDefectUpload(file);
   const scanResult = await assertCleanUserUpload({
     buffer: file.buffer,
@@ -31170,7 +31296,7 @@ async function stageDefectFile(actor3, input, file, current, store = defectFileS
   input.onScanResult?.(scanResult);
   const token = randomUUID7();
   const defectUuid = current?.duuid ?? draftDefectUuid(actor3, input.sessionId, input.vesselUuid);
-  const backend = store.backend();
+  const backend = "local";
   const attachment = {
     storageVersion: 1,
     id: randomUUID7(),
@@ -31213,7 +31339,8 @@ async function readStagedDefectFile(actor3, token, backend, store = defectFileSt
   } catch {
     throw fileError("This upload is unavailable or expired. Please attach the file again.", 409);
   }
-  if (manifest.tenant !== actor3.tenant || manifest.actorUuid !== actor3.userUuid || manifest.token !== token) throw fileError("This upload belongs to another user.", 403);
+  const ownsStage = manifest.actorUuid === actor3.userUuid || actor3.legacyVerifiedUserId !== void 0 && manifest.actorUuid === actor3.legacyVerifiedUserId;
+  if (manifest.tenant !== actor3.tenant || !ownsStage || manifest.token !== token) throw fileError("This upload belongs to another user.", 403);
   if (manifest.expiresAt <= Date.now()) throw fileError("This upload expired after 7 days. Please attach the file again.", 409, "UPLOAD_EXPIRED");
   return manifest;
 }
@@ -31223,7 +31350,6 @@ var init_defectFileStaging = __esm({
     init_defectAttachments();
     init_defectFileStorage();
     init_defectFileAccess();
-    init_defectFileReadiness();
     init_fileScanService();
   }
 });
@@ -31299,7 +31425,6 @@ async function withDefectFileSave(body, current, actor3, work, revalidate) {
           if (alreadySaved) throw fileError("This staged form was already saved. Refresh to load its saved record.", 409, "DEFECT_ALREADY_SAVED");
         }
         await assertDefectFileAccess(actor3, vessel, manifest.section, locked);
-        await assertLocalC1UploadAvailable();
         const bytes = await defectFileStore.read(`${stagingNamespace(actor3)}/${manifest.token}.bin`, manifest.attachment.backend, true);
         if (bytes.length !== manifest.attachment.size || fileHash(bytes) !== manifest.attachment.sha256) throw fileError("Staged file integrity check failed.", 409);
         try {
@@ -31316,9 +31441,6 @@ async function withDefectFileSave(body, current, actor3, work, revalidate) {
     }
     await revalidate(locked, output);
     const result = await defectFileCommitContext.run({ tx, duuid, actorUuid: actor3.userUuid }, () => work(output));
-    if (staged.length) {
-      await assertLocalC1UploadAvailable();
-    }
     const instance = await getEffectiveInstanceId();
     const direction = await isShipInstance() ? "ship_to_shore" : "shore_to_ship";
     for (const manifest of staged) {
@@ -31363,7 +31485,6 @@ var init_defectFileCommit = __esm({
     init_defectFileAccess();
     init_defectFileStaging();
     init_defectFileStorage();
-    init_defectFileReadiness();
     init_syncRole();
   }
 });
@@ -31388,7 +31509,6 @@ var init_defectActorRoles = __esm({
 
 // server/modules/defects/services/defectsService.ts
 import { and as and12, eq as eq15, inArray as inArray4, isNull as isNull4, or as or5 } from "drizzle-orm";
-import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 async function getDefects2(filters) {
   return getDefects(filters);
 }
@@ -31830,12 +31950,6 @@ async function assertDefectEvidenceRules(current, body) {
   if (body?.partCAttachments !== void 0 && !Array.isArray(body.partCAttachments)) {
     throw Object.assign(new Error("Part C1 attachments must be a list."), { statusCode: 400 });
   }
-  if (Array.isArray(body?.partCAttachments)) {
-    const saved2 = current.partCAttachments ?? [];
-    if (body.partCAttachments.some((file) => !saved2.some((old) => isDeepStrictEqual2(old, file)))) {
-      await assertLocalC1UploadAvailable();
-    }
-  }
   if (Array.isArray(body?.closureFiles) && body.closureFiles.length > 0) {
     const allowed = /* @__PURE__ */ new Set([
       ...attachmentIds(body.partCAttachments ?? current.partCAttachments),
@@ -32256,7 +32370,6 @@ var init_defectsService = __esm({
     init_schema();
     init_defectEvidence();
     init_defectFileCommit();
-    init_defectFileReadiness();
     init_schema3();
     init_postgresClient();
     init_asyncLocalStorage();
@@ -32662,30 +32775,30 @@ async function approvalReadinessScoped(scope4, classification) {
   const rows = await engine.listWorkflows(ctx, scope4);
   return rows.some((row) => row.status === "active" && row.classification === classification) ? "READY" : "NO_WORKFLOW";
 }
-function approvalNotReadyMessage(screenId, classification, readiness2) {
+function approvalNotReadyMessage(screenId, classification, readiness) {
   const label3 = technicalApprovalCard.scopes.find((s2) => s2.screenId === screenId)?.label ?? screenId;
-  if (readiness2 === "DISABLED") {
+  if (readiness === "DISABLED") {
     return `Approval for "${label3}" is switched off. Ask an administrator to enable it in Admin \u2192 Approval Workflow.`;
   }
-  if (readiness2 === "OFF") {
+  if (readiness === "OFF") {
     return "The approval service is not available on this server. Contact your administrator.";
   }
   return `No approval workflow is set up for "${label3}" (${classification}). Ask an administrator to set it up in Admin \u2192 Approval Workflow.`;
 }
 async function assertTechnicalApprovalReady(screenId, classification) {
-  const readiness2 = await approvalReadinessScoped(techScope(screenId), classification);
-  if (readiness2 === "READY" || readiness2 === "SHIP") return;
-  throw new AppError(400, approvalNotReadyMessage(screenId, classification, readiness2), { code: "APPROVAL_NOT_SET_UP", readiness: readiness2 });
+  const readiness = await approvalReadinessScoped(techScope(screenId), classification);
+  if (readiness === "READY" || readiness === "SHIP") return;
+  throw new AppError(400, approvalNotReadyMessage(screenId, classification, readiness), { code: "APPROVAL_NOT_SET_UP", readiness });
 }
 async function refuseDirectDecision(screenId, classification) {
-  const readiness2 = await approvalReadinessScoped(techScope(screenId), classification);
-  if (readiness2 === "SHIP") {
+  const readiness = await approvalReadinessScoped(techScope(screenId), classification);
+  if (readiness === "SHIP") {
     throw new AppError(403, "Approval happens in the office. This request will be decided on shore and the result will reach the vessel by sync.", { code: "APPROVAL_SHORE_ONLY" });
   }
-  if (readiness2 === "READY") {
+  if (readiness === "READY") {
     throw new AppError(409, "This request has not started its approval workflow yet. It starts automatically after the next sync; try again shortly.", { code: "APPROVAL_NOT_STARTED" });
   }
-  throw new AppError(400, approvalNotReadyMessage(screenId, classification, readiness2), { code: "APPROVAL_NOT_SET_UP", readiness: readiness2 });
+  throw new AppError(400, approvalNotReadyMessage(screenId, classification, readiness), { code: "APPROVAL_NOT_SET_UP", readiness });
 }
 async function listPendingEngineRequests() {
   if (!engine) return [];
@@ -32815,7 +32928,7 @@ async function approvalArrivalSweep(vesselId) {
   const { getPostgresClient: getPostgresClient3 } = await Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports));
   const { db: db12 } = getPostgresClient3();
   const { changeRequest: changeRequest2, workOrders: workOrders2, workOrderPostponements: workOrderPostponements2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-  const { and: and67, eq: eq78 } = await import("drizzle-orm");
+  const { and: and63, eq: eq74 } = await import("drizzle-orm");
   let submitted = 0;
   try {
     const { processOpenWithdrawals: processOpenWithdrawals2 } = await Promise.resolve().then(() => (init_approvalWithdrawalService(), approvalWithdrawalService_exports));
@@ -32824,16 +32937,16 @@ async function approvalArrivalSweep(vesselId) {
   } catch (e) {
     console.error(`[approvals] withdrawal sweep failed for vessel ${vesselId} (non-fatal):`, e);
   }
-  const crs = await db12.select().from(changeRequest2).where(and67(eq78(changeRequest2.vesselId, vesselId), eq78(changeRequest2.status, "submitted")));
+  const crs = await db12.select().from(changeRequest2).where(and63(eq74(changeRequest2.vesselId, vesselId), eq74(changeRequest2.status, "submitted")));
   for (const cr of crs) {
     const cls = await (await Promise.resolve().then(() => (init_changeRequestsService(), changeRequestsService_exports))).classifyChangeRequestScope(cr);
     if (!cls.functionId) continue;
     const requuid = await maybeEngineSubmit(cls.functionId, cr.cruuid, { kind: "cr", targetType: cr.targetType, targetId: cr.targetId }, cr.vesselId, cr.requestedByUserId);
     if (requuid) submitted++;
   }
-  const wos = await db12.select().from(workOrders2).where(and67(eq78(workOrders2.vesselId, vesselId), eq78(workOrders2.status, "Awaiting Office Approval")));
+  const wos = await db12.select().from(workOrders2).where(and63(eq74(workOrders2.vesselId, vesselId), eq74(workOrders2.status, "Awaiting Office Approval")));
   for (const wo of wos) {
-    const rows = await db12.select().from(workOrderPostponements2).where(eq78(workOrderPostponements2.workOrderId, wo.wouuid));
+    const rows = await db12.select().from(workOrderPostponements2).where(eq74(workOrderPostponements2.workOrderId, wo.wouuid));
     const awaitingRows = rows.filter((r) => r.status === "Awaiting Approval");
     if (awaitingRows.length === 0) continue;
     const isRe = rows.some((r) => r.status === "Approved");
@@ -33743,11 +33856,11 @@ async function resolveDefectApprovalRouting(duuid, action, newTargetDate, actorU
   };
 }
 async function assertExtensionApprovalReady(routing) {
-  const readiness2 = await approvalReadinessScoped(routing.scope, routing.classification);
-  if (readiness2 === "READY" || readiness2 === "SHIP") return;
+  const readiness = await approvalReadinessScoped(routing.scope, routing.classification);
+  if (readiness === "READY" || readiness === "SHIP") return;
   const label3 = defectsApprovalCard.scopes.find((sc) => sc.screenId === routing.scope.screenId)?.label ?? routing.scope.screenId;
-  const message = readiness2 === "DISABLED" ? `Approval for "${label3}" is switched off. Ask an administrator to enable it in Admin \u2192 Approval Workflow.` : readiness2 === "OFF" ? "The approval service is not available on this server. Contact your administrator." : `No approval workflow is set up for "${label3}" (${routing.classification}). Ask an administrator to set it up in Admin \u2192 Approval Workflow.`;
-  throw new AppError(409, message, { code: "EXTENSION_APPROVAL_NOT_SET_UP", readiness: readiness2 });
+  const message = readiness === "DISABLED" ? `Approval for "${label3}" is switched off. Ask an administrator to enable it in Admin \u2192 Approval Workflow.` : readiness === "OFF" ? "The approval service is not available on this server. Contact your administrator." : `No approval workflow is set up for "${label3}" (${routing.classification}). Ask an administrator to set it up in Admin \u2192 Approval Workflow.`;
+  throw new AppError(409, message, { code: "EXTENSION_APPROVAL_NOT_SET_UP", readiness });
 }
 function assertDefectCreationApprovalStateAllowed(body) {
   const extension = Array.isArray(body?.targetDateExtensions) && body.targetDateExtensions.length > 0;
@@ -34195,7 +34308,7 @@ async function sweepDefectsForApproval(vesselId) {
   const ctx = getCurrentTenantContext2();
   const db12 = ctx ? ctx.db : getPostgresClient3().db;
   const { defects: defects2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-  const { and: and67, eq: eq78, or: or19, isNull: isNull16, sql: sql60 } = await import("drizzle-orm");
+  const { and: and63, eq: eq74, or: or19, isNull: isNull16, sql: sql60 } = await import("drizzle-orm");
   let submitted = 0;
   const rows = await db12.select({
     duuid: defects2.duuid,
@@ -34203,9 +34316,9 @@ async function sweepDefectsForApproval(vesselId) {
     targetDateExtensions: defects2.targetDateExtensions,
     confirmCompleted: defects2.confirmCompleted,
     verified: defects2.verified
-  }).from(defects2).where(and67(
-    eq78(defects2.vesselId, vesselId),
-    or19(eq78(defects2.isDeleted, false), isNull16(defects2.isDeleted)),
+  }).from(defects2).where(and63(
+    eq74(defects2.vesselId, vesselId),
+    or19(eq74(defects2.isDeleted, false), isNull16(defects2.isDeleted)),
     sql60`(
       ${defects2.targetDateExtensions}::jsonb @> '[{"status":"Requested"}]'::jsonb
       OR (${defects2.confirmCompleted} IS TRUE AND ${defects2.verified} IS NOT TRUE)
@@ -34249,9 +34362,9 @@ var init_defectsApprovalHooks = __esm({
     calendarDayNumber = (value) => {
       const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
       const display = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(value);
-      const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      const months2 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
       const year2 = iso ? Number(iso[1]) : display ? Number(display[3]) : NaN;
-      const month = iso ? Number(iso[2]) : display ? months.indexOf(display[2].toLowerCase()) + 1 : NaN;
+      const month = iso ? Number(iso[2]) : display ? months2.indexOf(display[2].toLowerCase()) + 1 : NaN;
       const day = iso ? Number(iso[3]) : display ? Number(display[1]) : NaN;
       if (!Number.isInteger(year2) || !Number.isInteger(month) || !Number.isInteger(day) || month < 1) {
         throw new AppError(400, `Invalid date '${value}'; expected YYYY-MM-DD or DD-MMM-YYYY`);
@@ -34308,11 +34421,24 @@ var init_defectsApprovalHooks = __esm({
 });
 
 // server/modules/defects/services/defectFileAccess.ts
-import { and as and15, eq as eq18 } from "drizzle-orm";
 function fileError(message, statusCode = 400, code = "DEFECT_FILE_ERROR") {
   return Object.assign(new Error(message), { statusCode, code });
 }
 async function defectFileActor(req) {
+  const user = req.user;
+  const identity = getRbacIdentity(req);
+  if (!user?.userUuid) throw fileError("A defect user session is required to access attachments.", 403, "IDENTITY_REQUIRED");
+  return {
+    userUuid: user.userUuid,
+    name: user.fullName || user.userUuid,
+    role: identity.role ?? user.role,
+    userType: identity.userType ?? user.userType,
+    rank: user.rank_name ?? "",
+    tenant: getCurrentTenantContext()?.tuid ?? "single-tenant",
+    legacyVerifiedUserId: req.verifiedUser?.userId ?? void 0
+  };
+}
+async function defectFileAdminActor(req) {
   const r = req;
   let identity = r.verifiedUser;
   let developmentRank;
@@ -34337,15 +34463,6 @@ async function defectFileActor(req) {
   };
 }
 async function assertDefectFileAccess(actor3, vessel, section, current) {
-  if (actor3.userType === "Ship") {
-    const db12 = await getDb();
-    const assigned = await db12.select().from(masterUserVessels).where(and15(
-      eq18(masterUserVessels.userUuid, actor3.userUuid),
-      eq18(masterUserVessels.vesselId, vessel),
-      eq18(masterUserVessels.isActive, true)
-    )).limit(1);
-    if (!assigned.length) throw fileError("You do not have access to this vessel.", 403);
-  }
   if (section === "part-c1" && actor3.rank.trim().toLowerCase() !== "master") {
     throw fileError("Only the Master may add closure documents.", 403);
   }
@@ -34364,25 +34481,24 @@ async function assertDefectFileAccess(actor3, vessel, section, current) {
 var init_defectFileAccess = __esm({
   "server/modules/defects/services/defectFileAccess.ts"() {
     "use strict";
-    init_schema();
     init_developmentUser();
-    init_db();
     init_asyncLocalStorage();
     init_tenantConnectionManager();
     init_masterUserRepository();
     init_defectPartALock();
+    init_auth();
   }
 });
 
 // server/modules/defects/services/defectPeerReports.ts
-import { eq as eq19, sql as sql18 } from "drizzle-orm";
+import { eq as eq18, sql as sql18 } from "drizzle-orm";
 async function recordAuthenticatedDefectPeerReport(verifiedPeer, report) {
   if (!/^[A-Za-z0-9_-]{1,120}$/.test(verifiedPeer.instanceId) || report.instanceId !== verifiedPeer.instanceId || report.vesselUuid !== verifiedPeer.vesselUuid || report.sessionIdentity !== verifiedPeer.sessionIdentity || !Number.isSafeInteger(report.sequence) || report.sequence < 0 || !report.sessionIdentity || !Array.isArray(report.capabilities) || !Number.isFinite(Date.parse(report.expiresAt))) throw fileError("Invalid authenticated peer report.", 403);
   const db12 = await getDb();
   const key = DEFECT_PEER_REPORT_PREFIX + verifiedPeer.instanceId;
   await db12.transaction(async (tx) => {
     await tx.execute(sql18`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
-    const [row] = await tx.select().from(syncSettings).where(eq19(syncSettings.settingKey, key)).for("update");
+    const [row] = await tx.select().from(syncSettings).where(eq18(syncSettings.settingKey, key)).for("update");
     const old = row?.settingValue ? JSON.parse(row.settingValue) : null;
     if (old && old.sequence >= report.sequence) throw fileError("Peer report replay rejected.", 409);
     const saved2 = { ...report, receivedAt: (/* @__PURE__ */ new Date()).toISOString() };
@@ -34437,7 +34553,7 @@ __export(defectFileReadiness_exports, {
   verifyDefectReport: () => verifyDefectReport
 });
 import { createHash as createHash7, createHmac, randomUUID as randomUUID8, timingSafeEqual } from "node:crypto";
-import { eq as eq20, isNull as isNull5, or as or7 } from "drizzle-orm";
+import { eq as eq19, isNull as isNull5, or as or7 } from "drizzle-orm";
 async function storageAvailable(instanceId2) {
   const backend = defectFileStore.backend(), cacheKey = `${getCurrentTenantContext()?.tuid ?? "single"}:${instanceId2}:${backend}`;
   const old = storageChecks.get(cacheKey);
@@ -34517,7 +34633,7 @@ async function revokeDefectPeerTrust(vesselUuid, reason) {
         continue;
       }
       if (report.vesselUuid !== vesselUuid || !report.instanceId || report.instanceId === local || report.trustLostAt) continue;
-      await tx.update(syncSettings).set({ settingValue: JSON.stringify({ ...report, trustLostAt: (/* @__PURE__ */ new Date()).toISOString(), trustLossReason: reason }), updatedAt: /* @__PURE__ */ new Date() }).where(eq20(syncSettings.settingKey, row.settingKey));
+      await tx.update(syncSettings).set({ settingValue: JSON.stringify({ ...report, trustLostAt: (/* @__PURE__ */ new Date()).toISOString(), trustLossReason: reason }), updatedAt: /* @__PURE__ */ new Date() }).where(eq19(syncSettings.settingKey, row.settingKey));
       const { auditLog: auditLog2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
       await tx.insert(auditLog2).values({
         userId: "system-peer-verification",
@@ -34579,11 +34695,11 @@ async function acceptDefectHandshake(req) {
 }
 async function defectStatusDashboard() {
   const db12 = await getDb();
-  const expected = await db12.select().from(vessels).where(or7(eq20(vessels.isDeleted, false), isNull5(vessels.isDeleted)));
+  const expected = await db12.select().from(vessels).where(or7(eq19(vessels.isDeleted, false), isNull5(vessels.isDeleted)));
   const reports = [];
   for (const vessel of expected) {
     const status2 = await defectReadiness(vessel.vuuid);
-    const queue3 = await db12.select().from(syncFileQueue).where(eq20(syncFileQueue.vesselId, vessel.vuuid));
+    const queue3 = await db12.select().from(syncFileQueue).where(eq19(syncFileQueue.vesselId, vessel.vuuid));
     const files = queue3.filter((q) => q.tableName === "defects");
     reports.push({
       vesselUuid: vessel.vuuid,
@@ -34605,7 +34721,7 @@ async function defectStatusDashboard() {
   return { readOnly: true, protocolImplemented: true, local: await localDefectPrerequisites(), reports };
 }
 var DEFECT_CAPABILITY, REPORT_TTL, storageChecks, signDefectReport;
-var init_defectFileReadiness2 = __esm({
+var init_defectFileReadiness = __esm({
   "server/modules/sync/defectFileReadiness.ts"() {
     "use strict";
     init_db();
@@ -35442,7 +35558,7 @@ async function preparePullData(batchUuid, vesselId, shipInstanceId, lastCheckpoi
     shipInstanceId,
     vesselCode
   );
-  const defectReady = authenticatedDefectPeer && (await (await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready;
+  const defectReady = authenticatedDefectPeer && (await (await Promise.resolve().then(() => (init_defectFileReadiness(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready;
   const { filterDefectLogs: filterDefectLogs2 } = await Promise.resolve().then(() => (init_defectMetadataCompatibility(), defectMetadataCompatibility_exports));
   let shoreFieldLogs = filterDefectLogs2(shoreFieldLogsRaw.map(normalizeFieldLog), defectReady);
   if (!capabilities?.includes("spare_classification_pair") && (shoreFieldLogs.some((log2) => log2.tableName === "spares" && ["spareCategory", "optimumQty", "spare_category", "optimum_qty"].includes(log2.fieldName)) || oneWayRows.some((batch2) => batch2.tableName === "fleet_spares" && batch2.rows.length > 0))) {
@@ -35677,7 +35793,7 @@ async function completeSyncSession(batchUuid, vesselId, instanceId2, appliedRowU
   }
   logsToMark = (await Promise.resolve().then(() => (init_defectMetadataCompatibility(), defectMetadataCompatibility_exports))).filterDefectLogs(
     logsToMark,
-    (await (await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready
+    (await (await Promise.resolve().then(() => (init_defectFileReadiness(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready
   );
   const delivered = await getSetting(`defects_peer_report:delivery-${batchUuid}`);
   const deliveredIds = new Set(delivered ? JSON.parse(delivered).logUuids : []);
@@ -36017,7 +36133,7 @@ __export(defectFileProtocol_exports, {
   validateDefectDescriptor: () => validateDefectDescriptor
 });
 import { createHash as createHash8 } from "node:crypto";
-import { and as and16, eq as eq21, sql as sql19 } from "drizzle-orm";
+import { and as and15, eq as eq20, sql as sql19 } from "drizzle-orm";
 function validateDefectDescriptor(d, vesselId) {
   if (!d || !isUuid(d.queueUuid) || !isUuid(d.rowUuid) || !isUuid(d.attachmentId) || d.vesselId !== vesselId || !Number.isSafeInteger(d.fileSizeBytes) || d.fileSizeBytes < 1 || d.fileSizeBytes > DEFECT_FILE_BYTES || !/^[a-f0-9]{64}$/.test(d.fileHash || "") || d.totalChunks !== Math.ceil(d.fileSizeBytes / DEFECT_CHUNK_BYTES)) {
     throw fileError("Invalid defect transfer descriptor.", 400);
@@ -36031,7 +36147,7 @@ function validateDefectDescriptor(d, vesselId) {
 async function defectTransferOwner(d) {
   validateDefectDescriptor(d, d.vesselId);
   const db12 = await getDb();
-  const [row] = await db12.select().from(defects).where(and16(eq21(defects.duuid, d.rowUuid), eq21(defects.vesselId, d.vesselId)));
+  const [row] = await db12.select().from(defects).where(and15(eq20(defects.duuid, d.rowUuid), eq20(defects.vesselId, d.vesselId)));
   if (!row) throw fileError("Defect metadata has not arrived; retry after metadata synchronization.", 425, "DEFECT_PARENT_PENDING");
   const matches = (row[DEFECT_SECTION_FIELDS[d.section]] ?? []).filter((f) => f.id === d.attachmentId);
   if (matches.length !== 1 || !isExternalDefectAttachment(matches[0])) {
@@ -36045,7 +36161,7 @@ async function defectTransferOwner(d) {
 }
 async function readDefectTransferBytes(file) {
   const db12 = await getDb();
-  const [receipt] = await db12.select().from(syncSettings).where(eq21(syncSettings.settingKey, receiptKey(file.fileKey)));
+  const [receipt] = await db12.select().from(syncSettings).where(eq20(syncSettings.settingKey, receiptKey(file.fileKey)));
   let backend = file.backend;
   if (receipt) {
     const saved2 = JSON.parse(receipt.settingValue);
@@ -36080,7 +36196,7 @@ async function receiveDefectChunk(d, index3, data) {
   const db12 = await getDb();
   const result = await db12.transaction(async (tx) => {
     await tx.execute(sql19`SELECT pg_advisory_xact_lock(hashtext(${`defect-transfer:${d.queueUuid}`}))`);
-    const [existing] = await tx.select().from(syncFileQueue).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
+    const [existing] = await tx.select().from(syncFileQueue).where(eq20(syncFileQueue.queueUuid, d.queueUuid));
     const direction = await isShipInstance() ? "shore_to_ship" : "ship_to_shore";
     if (existing && (existing.tableName !== "defects" || existing.rowUuid !== d.rowUuid || existing.vesselId !== d.vesselId || existing.direction !== direction || existing.fileKey !== d.fileKey || existing.fileHash !== d.fileHash || existing.fileSizeBytes !== d.fileSizeBytes)) throw fileError("Queue identity belongs to another transfer.", 403);
     if (existing && existing.syncBatchId !== (d.retryToken ?? null)) throw fileError("A stale transfer attempt cannot change the authorized retry.", 409, "DEFECT_RETRY_STALE");
@@ -36116,7 +36232,7 @@ async function receiveDefectChunk(d, index3, data) {
         parts.push(await defectFileStore.read(`${namespace}/${chunkId(d.queueUuid, i)}.bin`, backend, true));
       } catch (error) {
         if (error.code === "ENOENT" || error.code === 404) {
-          await tx.update(syncFileQueue).set({ chunkOffset: i, updatedAt: /* @__PURE__ */ new Date() }).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
+          await tx.update(syncFileQueue).set({ chunkOffset: i, updatedAt: /* @__PURE__ */ new Date() }).where(eq20(syncFileQueue.queueUuid, d.queueUuid));
           return { complete: false, nextChunk: i };
         }
         throw error;
@@ -36124,7 +36240,7 @@ async function receiveDefectChunk(d, index3, data) {
     }
     const complete = Buffer.concat(parts);
     if (complete.length !== d.fileSizeBytes || fileHash(complete) !== d.fileHash) throw fileError("Final defect file hash verification failed.", 409);
-    const [locked] = await tx.select().from(defects).where(eq21(defects.duuid, d.rowUuid)).for("update");
+    const [locked] = await tx.select().from(defects).where(eq20(defects.duuid, d.rowUuid)).for("update");
     if (!locked || locked.vesselId !== d.vesselId || !(locked[DEFECT_SECTION_FIELDS[d.section]] ?? []).some((f) => isExternalDefectAttachment(f) && f.id === d.attachmentId && f.fileKey === d.fileKey && f.sha256 === d.fileHash && f.size === d.fileSizeBytes)) {
       throw fileError("Attachment metadata changed during transfer; retry after synchronization.", 425, "DEFECT_PARENT_PENDING");
     }
@@ -36184,10 +36300,10 @@ async function describeDefectQueue(q) {
 async function pendingDefectDescriptors(vesselId, direction) {
   if (!(await defectReadiness(vesselId)).ready) return [];
   const db12 = await getDb();
-  const rows = await db12.select().from(syncFileQueue).where(and16(
-    eq21(syncFileQueue.tableName, "defects"),
-    eq21(syncFileQueue.vesselId, vesselId),
-    eq21(syncFileQueue.direction, direction)
+  const rows = await db12.select().from(syncFileQueue).where(and15(
+    eq20(syncFileQueue.tableName, "defects"),
+    eq20(syncFileQueue.vesselId, vesselId),
+    eq20(syncFileQueue.direction, direction)
   )).orderBy(syncFileQueue.updatedAt, syncFileQueue.id);
   const eligible = [];
   for (const q of rows.filter((q2) => ["pending", "in_progress"].includes(q2.status))) {
@@ -36198,10 +36314,10 @@ async function pendingDefectDescriptors(vesselId, direction) {
       eligible.push(d);
     } catch (error) {
       if (error.code === "DEFECT_PARENT_PENDING") {
-        await db12.update(syncFileQueue).set({ lastError: "Awaiting parent metadata" }).where(eq21(syncFileQueue.queueUuid, q.queueUuid));
+        await db12.update(syncFileQueue).set({ lastError: "Awaiting parent metadata" }).where(eq20(syncFileQueue.queueUuid, q.queueUuid));
         continue;
       }
-      await db12.update(syncFileQueue).set({ status: "failed", lastError: error.message, updatedAt: /* @__PURE__ */ new Date() }).where(eq21(syncFileQueue.queueUuid, q.queueUuid));
+      await db12.update(syncFileQueue).set({ status: "failed", lastError: error.message, updatedAt: /* @__PURE__ */ new Date() }).where(eq20(syncFileQueue.queueUuid, q.queueUuid));
     }
   }
   return eligible;
@@ -36216,7 +36332,7 @@ var init_defectFileProtocol = __esm({
     init_syncRole();
     init_defectFileStorage();
     init_defectFileAccess();
-    init_defectFileReadiness2();
+    init_defectFileReadiness();
     DEFECT_CHUNK_BYTES = 64 * 1024;
     RECEIPT_PREFIX = "defects_file_receipt:";
     receiptKey = (key) => RECEIPT_PREFIX + createHash8("sha256").update(key).digest("hex");
@@ -36230,7 +36346,7 @@ var init_defectFileProtocol = __esm({
 
 // server/modules/sync/defectFileWorker.ts
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { and as and17, eq as eq22, sql as sql20 } from "drizzle-orm";
+import { and as and16, eq as eq21, sql as sql20 } from "drizzle-orm";
 async function exchangeDefectCapabilities(vesselId, key, call) {
   if (!key || !await isShipInstance()) return false;
   const local = await localDefectPrerequisites();
@@ -36269,16 +36385,16 @@ async function processDefectTransfers(vesselId, call, budgetMs = 3e4) {
   const retries = await call("/sync/defects/files", { op: "retries", vesselId });
   for (const d of retries.files) {
     validateDefectDescriptor(d, vesselId);
-    const [q] = await db12.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, d.queueUuid));
+    const [q] = await db12.select().from(syncFileQueue).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
     if (q?.tableName === "defects" && q.direction === "ship_to_shore" && q.vesselId === vesselId && q.fileKey === d.fileKey && q.fileHash === d.fileHash && q.syncBatchId !== d.retryToken) {
-      await db12.update(syncFileQueue).set({ status: "pending", retryCount: 0, syncBatchId: d.retryToken, lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq22(syncFileQueue.queueUuid, q.queueUuid));
+      await db12.update(syncFileQueue).set({ status: "pending", retryCount: 0, syncBatchId: d.retryToken, lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq21(syncFileQueue.queueUuid, q.queueUuid));
     }
   }
-  const failed = await db12.select().from(syncFileQueue).where(and17(
-    eq22(syncFileQueue.tableName, "defects"),
-    eq22(syncFileQueue.vesselId, vesselId),
-    eq22(syncFileQueue.direction, "ship_to_shore"),
-    eq22(syncFileQueue.status, "failed")
+  const failed = await db12.select().from(syncFileQueue).where(and16(
+    eq21(syncFileQueue.tableName, "defects"),
+    eq21(syncFileQueue.vesselId, vesselId),
+    eq21(syncFileQueue.direction, "ship_to_shore"),
+    eq21(syncFileQueue.status, "failed")
   ));
   for (const queue3 of failed) {
     if (!await available()) break;
@@ -36293,7 +36409,7 @@ async function processDefectTransfers(vesselId, call, budgetMs = 3e4) {
     if (!await available() || Date.now() - start >= budgetMs / 2) break;
     try {
       const { file } = await defectTransferOwner(d), bytes = await readDefectTransferBytes(file);
-      const [row] = await db12.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, d.queueUuid));
+      const [row] = await db12.select().from(syncFileQueue).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
       let index3 = row.chunkOffset || 0;
       if (index3 >= d.totalChunks) index3 = 0;
       while (index3 < d.totalChunks && await available() && Date.now() - start < budgetMs / 2) {
@@ -36311,7 +36427,7 @@ async function processDefectTransfers(vesselId, call, budgetMs = 3e4) {
           status: result.complete ? "completed" : "pending",
           ...result.complete ? { completedAt: /* @__PURE__ */ new Date(), lastError: null } : {},
           updatedAt: /* @__PURE__ */ new Date()
-        }).where(eq22(syncFileQueue.queueUuid, d.queueUuid));
+        }).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
         if (result.complete) {
           sent++;
           break;
@@ -36342,7 +36458,7 @@ async function processDefectTransfers(vesselId, call, budgetMs = 3e4) {
           status: "pending",
           syncBatchId: d.retryToken
         }).onConflictDoNothing({ target: syncFileQueue.queueUuid });
-        const [row] = await db12.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, d.queueUuid));
+        const [row] = await db12.select().from(syncFileQueue).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
         if (row.tableName !== "defects" || row.direction !== "shore_to_ship" || row.vesselId !== vesselId || row.fileKey !== d.fileKey || row.fileHash !== d.fileHash) throw fileError("The inbound queue identity conflicts with a saved transfer.", 403);
         if (row.status === "failed" && row.syncBatchId === (d.retryToken ?? null)) {
           await call("/sync/defects/files", { op: "fail", vesselId, queueUuid: d.queueUuid, retryToken: d.retryToken });
@@ -36352,7 +36468,7 @@ async function processDefectTransfers(vesselId, call, budgetMs = 3e4) {
           await db12.transaction(async (tx) => {
             await tx.execute(sql20`SELECT pg_advisory_xact_lock(hashtext(${`defect-transfer:${d.queueUuid}`}))`);
             await discardDefectTransferStaging(d);
-            await tx.update(syncFileQueue).set({ retryCount: 0, chunkOffset: 0, status: "pending", syncBatchId: d.retryToken, lastError: null }).where(eq22(syncFileQueue.queueUuid, d.queueUuid));
+            await tx.update(syncFileQueue).set({ retryCount: 0, chunkOffset: 0, status: "pending", syncBatchId: d.retryToken, lastError: null }).where(eq21(syncFileQueue.queueUuid, d.queueUuid));
           });
           row.chunkOffset = 0;
           row.status = "pending";
@@ -36383,7 +36499,7 @@ async function processDefectTransfers(vesselId, call, budgetMs = 3e4) {
 async function transferFailure(queueUuid, error) {
   if (["DEFECT_PARENT_PENDING", "DEFECT_FILES_UNAVAILABLE", "DEFECT_RETRY_STALE"].includes(error.code) || error.statusCode === 425) return false;
   const db12 = await getDb();
-  const [row] = await db12.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, queueUuid));
+  const [row] = await db12.select().from(syncFileQueue).where(eq21(syncFileQueue.queueUuid, queueUuid));
   if (!row) return false;
   const attempts = (row.retryCount ?? 0) + 1, terminal = attempts >= 3;
   await db12.update(syncFileQueue).set({
@@ -36391,7 +36507,7 @@ async function transferFailure(queueUuid, error) {
     status: terminal ? "failed" : "pending",
     lastError: terminal ? "Transfer failed \u2013 contact support" : String(error.message).slice(0, 300),
     updatedAt: /* @__PURE__ */ new Date()
-  }).where(eq22(syncFileQueue.queueUuid, queueUuid));
+  }).where(eq21(syncFileQueue.queueUuid, queueUuid));
   return terminal;
 }
 var init_defectFileWorker = __esm({
@@ -36399,7 +36515,7 @@ var init_defectFileWorker = __esm({
     "use strict";
     init_schema();
     init_db();
-    init_defectFileReadiness2();
+    init_defectFileReadiness();
     init_defectPeerReports();
     init_defectFileProtocol();
     init_syncRole();
@@ -36589,7 +36705,7 @@ var init_syncEngine = __esm({
               (path22, body) => this.callSyncApi("POST", path22, body)
             );
           } catch (error) {
-            if ([403, 404].includes(error.statusCode)) await (await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports))).revokeDefectPeerTrust(vesselId, "Shore defect capability verification failed or the protocol is no longer available.");
+            if ([403, 404].includes(error.statusCode)) await (await Promise.resolve().then(() => (init_defectFileReadiness(), defectFileReadiness_exports))).revokeDefectPeerTrust(vesselId, "Shore defect capability verification failed or the protocol is no longer available.");
             syncDiag(`Defect compatibility remains unverified: ${error.message}`);
           }
           this.remoteSupportsSparePair = Array.isArray(initResult.capabilities) && initResult.capabilities.includes("spare_classification_pair");
@@ -36939,7 +37055,7 @@ var init_syncEngine = __esm({
         const shoreApplyErrors = [];
         const confirmedRowUuids = /* @__PURE__ */ new Set();
         let sawPositiveConfirm = false;
-        fieldLogs = filterDefectLogs(fieldLogs, this.remoteDefectReady && (await (await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready);
+        fieldLogs = filterDefectLogs(fieldLogs, this.remoteDefectReady && (await (await Promise.resolve().then(() => (init_defectFileReadiness(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready);
         const fieldLogPayloads = fieldLogs.map((log2) => ({
           tableName: log2.tableName ?? log2.table_name,
           rowUuid: log2.rowUuid ?? log2.row_uuid,
@@ -39490,16 +39606,16 @@ __export(defectFileController_exports, {
   retry: () => retry,
   transfer: () => transfer
 });
-import { eq as eq23, sql as sql21 } from "drizzle-orm";
+import { eq as eq22, sql as sql21 } from "drizzle-orm";
 import { randomUUID as randomUUID11 } from "node:crypto";
-import { and as and18 } from "drizzle-orm";
+import { and as and17 } from "drizzle-orm";
 var handler, handshake, transfer, retry;
 var init_defectFileController = __esm({
   "server/modules/sync/defectFileController.ts"() {
     "use strict";
     init_schema();
     init_db();
-    init_defectFileReadiness2();
+    init_defectFileReadiness();
     init_defectFileProtocol();
     init_defectFileAccess();
     init_syncRole();
@@ -39530,11 +39646,11 @@ var init_defectFileController = __esm({
       }
       const db12 = await getDb();
       if (op === "retries") {
-        const rows = await db12.select().from(syncFileQueue).where(and18(
-          eq23(syncFileQueue.tableName, "defects"),
-          eq23(syncFileQueue.vesselId, vesselId),
-          eq23(syncFileQueue.direction, "ship_to_shore"),
-          eq23(syncFileQueue.status, "pending")
+        const rows = await db12.select().from(syncFileQueue).where(and17(
+          eq22(syncFileQueue.tableName, "defects"),
+          eq22(syncFileQueue.vesselId, vesselId),
+          eq22(syncFileQueue.direction, "ship_to_shore"),
+          eq22(syncFileQueue.status, "pending")
         ));
         res.json({ files: await Promise.all(rows.filter((r) => r.syncBatchId).map(describeDefectQueue)) });
         return;
@@ -39543,7 +39659,7 @@ var init_defectFileController = __esm({
         const d = req.body.descriptor;
         validateDefectDescriptor(d, vesselId);
         await defectTransferOwner(d);
-        const [existing] = await db12.select().from(syncFileQueue).where(eq23(syncFileQueue.queueUuid, d.queueUuid));
+        const [existing] = await db12.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, d.queueUuid));
         if (existing && (existing.tableName !== "defects" || existing.direction !== "ship_to_shore" || existing.fileKey !== d.fileKey || existing.vesselId !== vesselId)) throw fileError("Queue ownership mismatch.", 403);
         if (existing && existing.syncBatchId !== (d.retryToken ?? null)) throw fileError("Stale transfer attempt.", 409, "DEFECT_RETRY_STALE");
         await db12.insert(syncFileQueue).values({
@@ -39563,7 +39679,7 @@ var init_defectFileController = __esm({
         res.json({ recorded: true });
         return;
       }
-      const [queue3] = await db12.select().from(syncFileQueue).where(eq23(syncFileQueue.queueUuid, String(req.body.queueUuid)));
+      const [queue3] = await db12.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, String(req.body.queueUuid)));
       if (!queue3 || queue3.tableName !== "defects" || queue3.vesselId !== vesselId || queue3.direction !== "shore_to_ship") throw fileError("Transfer does not belong to this peer.", 403);
       if ((req.body.retryToken ?? null) !== queue3.syncBatchId) throw fileError("Stale transfer attempt.", 409, "DEFECT_RETRY_STALE");
       const descriptor = await describeDefectQueue(queue3);
@@ -39572,37 +39688,37 @@ var init_defectFileController = __esm({
         if (!Number.isInteger(index3) || index3 < 0 || index3 >= descriptor.totalChunks) throw fileError("Invalid chunk index.", 400);
         const { file } = await defectTransferOwner(descriptor);
         const bytes = await readDefectTransferBytes(file);
-        await db12.update(syncFileQueue).set({ chunkOffset: index3, updatedAt: /* @__PURE__ */ new Date() }).where(eq23(syncFileQueue.queueUuid, queue3.queueUuid));
+        await db12.update(syncFileQueue).set({ chunkOffset: index3, updatedAt: /* @__PURE__ */ new Date() }).where(eq22(syncFileQueue.queueUuid, queue3.queueUuid));
         res.json({ descriptor, data: bytes.subarray(index3 * DEFECT_CHUNK_BYTES, (index3 + 1) * DEFECT_CHUNK_BYTES).toString("base64") });
         return;
       }
       if (op === "complete") {
         if (req.body.fileHash !== descriptor.fileHash) throw fileError("Completion hash does not match this transfer.", 409);
-        await db12.update(syncFileQueue).set({ status: "completed", completedAt: /* @__PURE__ */ new Date(), chunkOffset: descriptor.totalChunks, lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq23(syncFileQueue.queueUuid, queue3.queueUuid));
+        await db12.update(syncFileQueue).set({ status: "completed", completedAt: /* @__PURE__ */ new Date(), chunkOffset: descriptor.totalChunks, lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq22(syncFileQueue.queueUuid, queue3.queueUuid));
         res.json({ complete: true });
         return;
       }
       if (op === "fail") {
-        await db12.update(syncFileQueue).set({ status: "failed", lastError: "Transfer failed \u2013 contact support", updatedAt: /* @__PURE__ */ new Date() }).where(eq23(syncFileQueue.queueUuid, queue3.queueUuid));
+        await db12.update(syncFileQueue).set({ status: "failed", lastError: "Transfer failed \u2013 contact support", updatedAt: /* @__PURE__ */ new Date() }).where(eq22(syncFileQueue.queueUuid, queue3.queueUuid));
         res.json({ failed: true });
         return;
       }
       throw fileError("Unknown defect file operation.", 400);
     });
     retry = handler(async (req, res) => {
-      const actor3 = await defectFileActor(req);
+      const actor3 = await defectFileAdminActor(req);
       if (await isShipInstance() || actor3.userType !== "Office" || !["sail admin", "pms admin"].includes(actor3.role.replaceAll("_", " ").toLowerCase())) throw fileError("Only shore Sail Admin/PMS Admin can retry defect transfers.", 403);
       const db12 = await getDb();
       await db12.transaction(async (tx) => {
         await tx.execute(sql21`SELECT pg_advisory_xact_lock(hashtext(${`defect-transfer:${req.params.queueUuid}`}))`);
-        const [queue3] = await tx.select().from(syncFileQueue).where(eq23(syncFileQueue.queueUuid, req.params.queueUuid)).for("update");
+        const [queue3] = await tx.select().from(syncFileQueue).where(eq22(syncFileQueue.queueUuid, req.params.queueUuid)).for("update");
         if (!queue3 || queue3.tableName !== "defects" || !["failed", "dead_letter", "unsendable"].includes(queue3.status)) throw fileError("A failed defect transfer is required.", 409);
         const descriptor = await describeDefectQueue(queue3);
         if (!(await defectReadiness(descriptor.vesselId)).ready) throw fileError("The owning vessel is not currently compatible.", 409);
         const { file } = await defectTransferOwner(descriptor);
         if (queue3.direction === "shore_to_ship") await readDefectTransferBytes(file);
         else await discardDefectTransferStaging(descriptor);
-        await tx.update(syncFileQueue).set({ status: "pending", retryCount: 0, chunkOffset: 0, lastError: null, syncBatchId: randomUUID11(), updatedAt: /* @__PURE__ */ new Date() }).where(eq23(syncFileQueue.queueUuid, queue3.queueUuid));
+        await tx.update(syncFileQueue).set({ status: "pending", retryCount: 0, chunkOffset: 0, lastError: null, syncBatchId: randomUUID11(), updatedAt: /* @__PURE__ */ new Date() }).where(eq22(syncFileQueue.queueUuid, queue3.queueUuid));
         await tx.insert(auditLog).values({
           userId: actor3.userUuid,
           entityType: "defects",
@@ -40322,7 +40438,7 @@ var init_controller = __esm({
     init_syncRole();
     init_syncDiagLogger();
     init_sectionHFileProtocolAccess();
-    init_defectFileReadiness2();
+    init_defectFileReadiness();
     init_defectMetadataCompatibility();
     FILE_CATEGORY_LABELS = {
       work_order_documents: "Work Order",
@@ -40544,174 +40660,6 @@ var init_syncTenantGuard = __esm({
   }
 });
 
-// server/middleware/auth.ts
-function isMockRbacEnabled() {
-  const v = (process.env.PMS_AUTH_MOCK_RBAC ?? "").trim().toLowerCase();
-  return v === "1" || v === "true" || v === "yes" || v === "on";
-}
-function getRbacIdentity(req) {
-  return req.rbac ?? { role: null, userType: null, source: "none" };
-}
-function rbacMatches(identity, allowed) {
-  if (identity.role && allowed.includes(identity.role)) return true;
-  if (identity.userType === "Office" && allowed.includes("Office")) return true;
-  if (identity.userType === "Ship" && allowed.includes("Ship")) return true;
-  return false;
-}
-function canAccessVessel(user, vesselId) {
-  if (!user) return false;
-  if (user.role === "PMS Admin" || user.role === "Sail Admin" || user.role === "Office") return true;
-  if (user.role === "Ship") {
-    if (!vesselId) return false;
-    return user.vesselId === vesselId;
-  }
-  return false;
-}
-async function initMockAuthRankId() {
-  console.log(
-    `\u2705 Mock auth resolves rank_name per-request (x-rank header \u2192 body.rank \u2192 "${DEFAULT_MOCK_RANK_NAME}")`
-  );
-}
-function readForwardedHeader(req, name2) {
-  const raw3 = req.headers[name2];
-  const value = Array.isArray(raw3) ? raw3[0] : raw3;
-  if (typeof value !== "string" || !value.trim()) return void 0;
-  try {
-    const decoded = decodeURIComponent(value).trim();
-    return decoded || void 0;
-  } catch {
-    return value.trim();
-  }
-}
-var DEFAULT_MOCK_RANK_NAME, RBAC_BYPASS_ROLES, requireAuth, requireRole, requireApproverOrRole, legacyPassThrough, requirePMSAdmin, requireOfficeOrAdmin, requireShipUser, requireVesselAccess, mockAuthMiddleware;
-var init_auth = __esm({
-  "server/middleware/auth.ts"() {
-    "use strict";
-    DEFAULT_MOCK_RANK_NAME = "Chief Engineer";
-    RBAC_BYPASS_ROLES = /* @__PURE__ */ new Set(["Sail Admin", "PMS Admin"]);
-    requireAuth = (req, res, next) => {
-      if (!req.user) {
-        return res.status(401).json({ error: "Unauthorized - Authentication required" });
-      }
-      next();
-    };
-    requireRole = (roles2) => {
-      return (req, res, next) => {
-        if (!req.user) {
-          return res.status(401).json({ error: "Unauthorized - Authentication required" });
-        }
-        const allowedRoles2 = Array.isArray(roles2) ? roles2 : [roles2];
-        const identity = getRbacIdentity(req);
-        if (!rbacMatches(identity, allowedRoles2)) {
-          return res.status(403).json({
-            error: "Forbidden - Insufficient permissions",
-            required: allowedRoles2,
-            current: identity.role ?? "anonymous"
-          });
-        }
-        next();
-      };
-    };
-    requireApproverOrRole = (roles2) => {
-      const allowed = Array.isArray(roles2) ? roles2 : [roles2];
-      return async (req, res, next) => {
-        if (!req.user) return res.status(401).json({ error: "Unauthorized - Authentication required" });
-        if (rbacMatches(getRbacIdentity(req), allowed)) return next();
-        try {
-          const uuid5 = req.user.userUuid;
-          if (uuid5) {
-            const [{ getPostgresClient: getPostgresClient3 }, { mocApprovers: mocApprovers3 }, { and: and67, eq: eq78 }, { getCurrentTenantContext: getCurrentTenantContext2 }] = await Promise.all([
-              Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
-              Promise.resolve().then(() => (init_schema(), schema_exports)),
-              import("drizzle-orm"),
-              Promise.resolve().then(() => (init_asyncLocalStorage(), asyncLocalStorage_exports))
-            ]);
-            const db12 = getCurrentTenantContext2()?.db ?? getPostgresClient3().db;
-            const rows = await db12.select({ id: mocApprovers3.id }).from(mocApprovers3).where(and67(
-              eq78(mocApprovers3.userUuid, uuid5),
-              eq78(mocApprovers3.isActive, 1),
-              eq78(mocApprovers3.isDeleted, false),
-              eq78(mocApprovers3.modulename, "Technical")
-            )).limit(1);
-            if (rows.length > 0) return next();
-          }
-        } catch (e) {
-          console.error("[requireApproverOrRole] approver lookup failed (denying):", e);
-        }
-        const identity = getRbacIdentity(req);
-        return res.status(403).json({ error: "Forbidden - Insufficient permissions", required: allowed, current: identity.role ?? "anonymous" });
-      };
-    };
-    legacyPassThrough = (_req, _res, next) => next();
-    requirePMSAdmin = legacyPassThrough;
-    requireOfficeOrAdmin = legacyPassThrough;
-    requireShipUser = requireRole("Ship");
-    requireVesselAccess = (req, res, next) => {
-      if (!req.user) {
-        return res.status(401).json({ error: "Unauthorized - Authentication required" });
-      }
-      if (req.user.role === "PMS Admin" || req.user.role === "Sail Admin" || req.user.role === "Office") {
-        return next();
-      }
-      const vesselId = req.params.vesselId || req.query.vesselId || req.body.vesselId;
-      if (!vesselId) {
-        return res.status(400).json({ error: "Vessel ID required" });
-      }
-      if (req.user.role === "Ship" && req.user.vesselId !== vesselId) {
-        return res.status(403).json({
-          error: "Forbidden - Can only access data for assigned vessel",
-          assignedVessel: req.user.vesselId,
-          requestedVessel: vesselId
-        });
-      }
-      next();
-    };
-    mockAuthMiddleware = (req, res, next) => {
-      const headerRankRaw = req.headers["x-rank"];
-      const headerRank = Array.isArray(headerRankRaw) ? headerRankRaw[0] : headerRankRaw;
-      const body = req.body && typeof req.body === "object" ? req.body : null;
-      const bodyRank = body && typeof body.rank === "string" ? body.rank : void 0;
-      const resolvedRank = typeof headerRank === "string" && headerRank.trim() || bodyRank && bodyRank.trim() || DEFAULT_MOCK_RANK_NAME;
-      const fwdId = readForwardedHeader(req, "x-user-id");
-      const fwdName = readForwardedHeader(req, "x-user-name");
-      const fwdEmail = readForwardedHeader(req, "x-user-email");
-      const fwdType = readForwardedHeader(req, "x-user-type");
-      const fwdRole = readForwardedHeader(req, "x-user-role");
-      req.user = {
-        id: 1,
-        username: "sail_admin",
-        fullName: fwdName || "Sail Administrator",
-        firstname: "Sail",
-        lastname: "Administrator",
-        email: fwdEmail || "admin@seafarer.com",
-        role: "Sail Admin",
-        // RBAC mock — unchanged in Phase 0 (frontend reads the real role independently)
-        vesselId: null,
-        isActive: true,
-        userUuid: fwdId || "00000000-0000-0000-0000-000000000001",
-        crewDesignation: "Marine Manager",
-        rank_name: resolvedRank,
-        // Approvals QA (Jeevan #3): true when no rank was sent and the mock default was used — an office user then
-        // has NO rank, and must never be labelled "Chief Engineer" in audit/approval history.
-        rankIsDefault: !(typeof headerRank === "string" && headerRank.trim() || bodyRank && bodyRank.trim()),
-        userType: fwdType === "Office" || fwdType === "Ship" ? fwdType : "Office",
-        createdAt: /* @__PURE__ */ new Date(),
-        updatedAt: /* @__PURE__ */ new Date()
-      };
-      if (fwdRole) req.user.forwardedRole = fwdRole;
-      if (isMockRbacEnabled()) {
-        req.rbac = { role: "Sail Admin", userType: "Office", source: "mock" };
-      } else if (fwdRole || fwdType) {
-        const userType = fwdType === "Office" || fwdType === "Ship" ? fwdType : null;
-        req.rbac = { role: fwdRole ?? null, userType, source: "forwarded" };
-      } else {
-        req.rbac = { role: null, userType: null, source: "none" };
-      }
-      next();
-    };
-  }
-});
-
 // server/middleware/permissions.ts
 var permissions_exports = {};
 __export(permissions_exports, {
@@ -40889,16 +40837,16 @@ var classification_exports = {};
 __export(classification_exports, {
   classificationForWrite: () => classificationForWrite
 });
-import { and as and19, eq as eq24 } from "drizzle-orm";
+import { and as and18, eq as eq23 } from "drizzle-orm";
 async function classificationForWrite(patch, saved2, required = false, connection) {
   if (saved2 && !required && patch.spareCategory === void 0 && patch.optimumQty === void 0) {
     return mergeSpareClassification(saved2, {});
   }
   const db12 = connection || await getDb();
-  const categories = await db12.select().from(masterLists).where(and19(
-    eq24(masterLists.listType, SPARE_CATEGORY_TYPE),
-    eq24(masterLists.isActive, true),
-    eq24(masterLists.isDeleted, false)
+  const categories = await db12.select().from(masterLists).where(and18(
+    eq23(masterLists.listType, SPARE_CATEGORY_TYPE),
+    eq23(masterLists.isActive, true),
+    eq23(masterLists.isDeleted, false)
   ));
   const keys = new Set(categories.map((c) => c.listKey));
   if (saved2?.spareCategory && (patch.spareCategory === void 0 || patch.spareCategory === saved2.spareCategory)) {
@@ -40931,28 +40879,28 @@ __export(rotationalItemRepository_exports, {
   softDelete: () => softDelete,
   update: () => update3
 });
-import { and as and20, eq as eq25, isNotNull, sql as sql22 } from "drizzle-orm";
+import { and as and19, eq as eq24, isNotNull, sql as sql22 } from "drizzle-orm";
 async function listByVessel(vesselId, status2) {
   const db12 = await getDb();
-  const conditions = [eq25(rotationalItems.vesselId, vesselId), notDeleted];
-  if (status2) conditions.push(eq25(rotationalItems.status, status2));
-  return db12.select().from(rotationalItems).where(and20(...conditions)).orderBy(rotationalItems.stamp);
+  const conditions = [eq24(rotationalItems.vesselId, vesselId), notDeleted];
+  if (status2) conditions.push(eq24(rotationalItems.status, status2));
+  return db12.select().from(rotationalItems).where(and19(...conditions)).orderBy(rotationalItems.stamp);
 }
 async function listByVesselWithHolder(vesselId, status2) {
   const db12 = await getDb();
-  const conditions = [eq25(rotationalItems.vesselId, vesselId), notDeleted];
-  if (status2) conditions.push(eq25(rotationalItems.status, status2));
+  const conditions = [eq24(rotationalItems.vesselId, vesselId), notDeleted];
+  if (status2) conditions.push(eq24(rotationalItems.status, status2));
   const rows = await db12.select({
     item: rotationalItems,
     holderCuuid: components.cuuid,
     holderCode: components.componentCode,
     holderName: components.name
-  }).from(rotationalItems).leftJoin(components, and20(
-    eq25(components.vesselId, rotationalItems.vesselId),
-    eq25(components.currentStamp, rotationalItems.stamp),
-    eq25(components.rotationalItem, true),
-    eq25(components.isDeleted, false)
-  )).where(and20(...conditions)).orderBy(rotationalItems.stamp);
+  }).from(rotationalItems).leftJoin(components, and19(
+    eq24(components.vesselId, rotationalItems.vesselId),
+    eq24(components.currentStamp, rotationalItems.stamp),
+    eq24(components.rotationalItem, true),
+    eq24(components.isDeleted, false)
+  )).where(and19(...conditions)).orderBy(rotationalItems.stamp);
   return rows.map((r) => ({
     ...r.item,
     installedOnCuuid: r.holderCuuid ?? null,
@@ -40962,27 +40910,27 @@ async function listByVesselWithHolder(vesselId, status2) {
 }
 async function getByRiuuid(riuuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(rotationalItems).where(and20(eq25(rotationalItems.riuuid, riuuid), notDeleted)).limit(1);
+  const rows = await db12.select().from(rotationalItems).where(and19(eq24(rotationalItems.riuuid, riuuid), notDeleted)).limit(1);
   return rows[0];
 }
 async function getByStamp(vesselId, stamp) {
   const db12 = await getDb();
-  const rows = await db12.select().from(rotationalItems).where(and20(
-    eq25(rotationalItems.vesselId, vesselId),
+  const rows = await db12.select().from(rotationalItems).where(and19(
+    eq24(rotationalItems.vesselId, vesselId),
     // stamp comparison is case-preserving but whitespace-trimmed at the service layer
-    eq25(rotationalItems.stamp, stamp),
+    eq24(rotationalItems.stamp, stamp),
     notDeleted
   )).limit(1);
   return rows[0];
 }
 async function getInstalledByComponentCuuid(componentCuuid) {
   const db12 = await getDb();
-  const rows = await db12.select({ item: rotationalItems }).from(rotationalItems).innerJoin(components, and20(
-    eq25(components.cuuid, componentCuuid),
-    eq25(components.vesselId, rotationalItems.vesselId),
-    eq25(components.currentStamp, rotationalItems.stamp)
-  )).where(and20(
-    eq25(rotationalItems.status, "Installed"),
+  const rows = await db12.select({ item: rotationalItems }).from(rotationalItems).innerJoin(components, and19(
+    eq24(components.cuuid, componentCuuid),
+    eq24(components.vesselId, rotationalItems.vesselId),
+    eq24(components.currentStamp, rotationalItems.stamp)
+  )).where(and19(
+    eq24(rotationalItems.status, "Installed"),
     notDeleted
   )).limit(1);
   return rows[0]?.item;
@@ -40993,11 +40941,11 @@ async function getComponentHoldingStamp(vesselId, stamp) {
     cuuid: components.cuuid,
     componentCode: components.componentCode,
     name: components.name
-  }).from(components).where(and20(
-    eq25(components.vesselId, vesselId),
-    eq25(components.currentStamp, stamp),
-    eq25(components.rotationalItem, true),
-    eq25(components.isDeleted, false),
+  }).from(components).where(and19(
+    eq24(components.vesselId, vesselId),
+    eq24(components.currentStamp, stamp),
+    eq24(components.rotationalItem, true),
+    eq24(components.isDeleted, false),
     isNotNull(components.currentStamp)
   )).limit(1);
   return rows[0];
@@ -41008,10 +40956,10 @@ async function getComponentsWithStamps(vesselId) {
     cuuid: components.cuuid,
     componentCode: components.componentCode,
     currentStamp: components.currentStamp
-  }).from(components).where(and20(
-    eq25(components.vesselId, vesselId),
-    eq25(components.rotationalItem, true),
-    eq25(components.isDeleted, false),
+  }).from(components).where(and19(
+    eq24(components.vesselId, vesselId),
+    eq24(components.rotationalItem, true),
+    eq24(components.isDeleted, false),
     isNotNull(components.currentStamp)
   ));
 }
@@ -41022,8 +40970,8 @@ async function create3(data) {
 }
 async function claimStamp(riuuid, userUuid) {
   const db12 = await getDb();
-  const rows = await db12.update(rotationalItems).set({ status: "Installed", updatedByUuid: userUuid ?? void 0, updatedAt: sql22`NOW()` }).where(and20(
-    eq25(rotationalItems.riuuid, riuuid),
+  const rows = await db12.update(rotationalItems).set({ status: "Installed", updatedByUuid: userUuid ?? void 0, updatedAt: sql22`NOW()` }).where(and19(
+    eq24(rotationalItems.riuuid, riuuid),
     notDeleted,
     sql22`${rotationalItems.status} IN ('Spare', 'In Store')`
   )).returning();
@@ -41037,21 +40985,21 @@ async function releaseStamp(riuuid, rhSnapshot, userUuid) {
     ...rhSnapshot.currentRh != null ? { currentRh: rhSnapshot.currentRh } : {},
     ...rhSnapshot.rhLastUpdated != null ? { rhLastUpdated: rhSnapshot.rhLastUpdated } : {},
     updatedAt: sql22`NOW()`
-  }).where(and20(
-    eq25(rotationalItems.riuuid, riuuid),
+  }).where(and19(
+    eq24(rotationalItems.riuuid, riuuid),
     notDeleted,
-    eq25(rotationalItems.status, "Installed")
+    eq24(rotationalItems.status, "Installed")
   )).returning();
   return rows[0];
 }
 async function update3(riuuid, data) {
   const db12 = await getDb();
-  const rows = await db12.update(rotationalItems).set({ ...data, updatedAt: sql22`NOW()` }).where(and20(eq25(rotationalItems.riuuid, riuuid), notDeleted)).returning();
+  const rows = await db12.update(rotationalItems).set({ ...data, updatedAt: sql22`NOW()` }).where(and19(eq24(rotationalItems.riuuid, riuuid), notDeleted)).returning();
   return rows[0];
 }
 async function softDelete(riuuid, userUuid) {
   const db12 = await getDb();
-  const rows = await db12.update(rotationalItems).set({ isDeleted: true, updatedByUuid: userUuid ?? void 0, updatedAt: sql22`NOW()` }).where(and20(eq25(rotationalItems.riuuid, riuuid), notDeleted)).returning();
+  const rows = await db12.update(rotationalItems).set({ isDeleted: true, updatedByUuid: userUuid ?? void 0, updatedAt: sql22`NOW()` }).where(and19(eq24(rotationalItems.riuuid, riuuid), notDeleted)).returning();
   return rows[0];
 }
 var notDeleted;
@@ -41060,7 +41008,7 @@ var init_rotationalItemRepository = __esm({
     "use strict";
     init_db();
     init_schema();
-    notDeleted = eq25(rotationalItems.isDeleted, false);
+    notDeleted = eq24(rotationalItems.isDeleted, false);
   }
 });
 
@@ -41081,7 +41029,7 @@ __export(rotationalItemService_exports, {
   replaceRotationalItem: () => replaceRotationalItem,
   updateRotationalItem: () => updateRotationalItem
 });
-import { and as and21, eq as eq26 } from "drizzle-orm";
+import { and as and20, eq as eq25 } from "drizzle-orm";
 function currentUserUuid() {
   return getRequestContext()?.userId ?? null;
 }
@@ -41229,7 +41177,7 @@ async function replaceRotationalItem(params) {
     }
   }
   return db12.transaction(async (tx) => {
-    const compRows = await tx.select().from(components).where(eq26(components.cuuid, params.componentCuuid)).limit(1).for("update");
+    const compRows = await tx.select().from(components).where(eq25(components.cuuid, params.componentCuuid)).limit(1).for("update");
     const component = compRows[0];
     if (!component) throw new NotFoundError("Component not found");
     if (!component.rotationalItem) {
@@ -41239,16 +41187,16 @@ async function replaceRotationalItem(params) {
     const vesselId = component.vesselId;
     let incomingExisting;
     if (wantsNew) {
-      const clashRows = await tx.select().from(rotationalItems).where(and21(
-        eq26(rotationalItems.vesselId, vesselId),
-        eq26(rotationalItems.stamp, newStamp),
-        eq26(rotationalItems.isDeleted, false)
+      const clashRows = await tx.select().from(rotationalItems).where(and20(
+        eq25(rotationalItems.vesselId, vesselId),
+        eq25(rotationalItems.stamp, newStamp),
+        eq25(rotationalItems.isDeleted, false)
       )).limit(1);
       if (clashRows[0]) {
         throw new RotationalItemValidationError(`Stamp "${newStamp}" already exists on this vessel (status: ${clashRows[0].status})`);
       }
     } else {
-      const incomingRows = await tx.select().from(rotationalItems).where(eq26(rotationalItems.riuuid, params.incomingRiuuid)).limit(1).for("update");
+      const incomingRows = await tx.select().from(rotationalItems).where(eq25(rotationalItems.riuuid, params.incomingRiuuid)).limit(1).for("update");
       incomingExisting = incomingRows[0];
       if (!incomingExisting || incomingExisting.isDeleted) throw new NotFoundError("Incoming rotational item not found");
       if (incomingExisting.vesselId !== vesselId) {
@@ -41261,11 +41209,11 @@ async function replaceRotationalItem(params) {
         throw new RotationalItemValidationError(`Stamp "${incomingExisting.stamp}" is retired and cannot be installed`);
       }
     }
-    const outgoingRows = component.currentStamp ? await tx.select().from(rotationalItems).where(and21(
-      eq26(rotationalItems.vesselId, vesselId),
-      eq26(rotationalItems.stamp, component.currentStamp),
-      eq26(rotationalItems.status, "Installed"),
-      eq26(rotationalItems.isDeleted, false)
+    const outgoingRows = component.currentStamp ? await tx.select().from(rotationalItems).where(and20(
+      eq25(rotationalItems.vesselId, vesselId),
+      eq25(rotationalItems.stamp, component.currentStamp),
+      eq25(rotationalItems.status, "Installed"),
+      eq25(rotationalItems.isDeleted, false)
     )).limit(1).for("update") : [];
     const outgoing = outgoingRows[0];
     const outgoingRh = outgoing?.currentRh != null ? String(outgoing.currentRh) : "0";
@@ -41275,10 +41223,10 @@ async function replaceRotationalItem(params) {
         status: "Spare",
         updatedByUuid: userUuid,
         updatedAt: now
-      }).where(and21(
-        eq26(rotationalItems.riuuid, outgoing.riuuid),
-        eq26(rotationalItems.status, "Installed"),
-        eq26(rotationalItems.isDeleted, false)
+      }).where(and20(
+        eq25(rotationalItems.riuuid, outgoing.riuuid),
+        eq25(rotationalItems.status, "Installed"),
+        eq25(rotationalItems.isDeleted, false)
       )).returning();
       if (!rows[0]) throw new ConflictError("Outgoing rotational item changed concurrently \u2014 please retry");
       outgoingAfter = rows[0];
@@ -41303,10 +41251,10 @@ async function replaceRotationalItem(params) {
         status: "Installed",
         updatedByUuid: userUuid,
         updatedAt: now
-      }).where(and21(
-        eq26(rotationalItems.riuuid, incomingExisting.riuuid),
-        eq26(rotationalItems.isDeleted, false),
-        eq26(rotationalItems.status, incomingExisting.status)
+      }).where(and20(
+        eq25(rotationalItems.riuuid, incomingExisting.riuuid),
+        eq25(rotationalItems.isDeleted, false),
+        eq25(rotationalItems.status, incomingExisting.status)
         // guarded: fails if installed elsewhere meanwhile
       )).returning();
       if (!rows[0]) throw new ConflictError("Incoming rotational item changed concurrently \u2014 please retry");
@@ -41322,7 +41270,7 @@ async function replaceRotationalItem(params) {
       rhMasterUpdateSource: "ROTATION",
       lastUpdated: now.toISOString(),
       updatedAt: now
-    }).where(eq26(components.cuuid, component.cuuid)).returning();
+    }).where(eq25(components.cuuid, component.cuuid)).returning();
     if (!compUpd[0]) throw new NotFoundError("Component disappeared during swap");
     const audit3 = await tx.insert(runningHoursAudit).values({
       vesselId,
@@ -41383,7 +41331,7 @@ var init_rotationalItemService = __esm({
 });
 
 // server/modules/components/repositories/componentRepository.ts
-import { eq as eq27 } from "drizzle-orm";
+import { eq as eq26 } from "drizzle-orm";
 async function augmentWithSortOrder(components2) {
   if (components2.length === 0) return components2;
   const { pool: pool4 } = getPostgresClient();
@@ -41622,12 +41570,12 @@ async function updateEquipmentCategory(id, data) {
   if (data.name !== void 0) updates.name = data.name.trim();
   if (data.sortOrder !== void 0) updates.sortOrder = data.sortOrder;
   if (data.isActive !== void 0) updates.isActive = data.isActive;
-  const [category] = await db12.update(equipmentCategories).set(updates).where(eq27(equipmentCategories.id, id)).returning();
+  const [category] = await db12.update(equipmentCategories).set(updates).where(eq26(equipmentCategories.id, id)).returning();
   return category;
 }
 async function deleteEquipmentCategory(id) {
   const { db: db12 } = getPostgresClient();
-  const [deleted] = await db12.delete(equipmentCategories).where(eq27(equipmentCategories.id, id)).returning();
+  const [deleted] = await db12.delete(equipmentCategories).where(eq26(equipmentCategories.id, id)).returning();
   return deleted;
 }
 var init_componentRepository = __esm({
@@ -41656,7 +41604,7 @@ var init_sfiCode = __esm({
 });
 
 // server/modules/components/services/departmentValidation.ts
-import { and as and22, eq as eq28 } from "drizzle-orm";
+import { and as and21, eq as eq27 } from "drizzle-orm";
 function normalizeDepartmentValue(value) {
   return typeof value === "string" && value.toUpperCase() === "NULL" ? null : value;
 }
@@ -41667,9 +41615,9 @@ async function validateDepartmentValue(requestedValue, currentValue, isUpdate) {
   let activeKeys;
   try {
     const db12 = await getDb();
-    const rows = await db12.select({ listKey: masterLists.listKey }).from(masterLists).where(and22(
-      eq28(masterLists.listType, "department"),
-      eq28(masterLists.isActive, true)
+    const rows = await db12.select({ listKey: masterLists.listKey }).from(masterLists).where(and21(
+      eq27(masterLists.listType, "department"),
+      eq27(masterLists.isActive, true)
     ));
     activeKeys = rows.map((row) => row.listKey);
   } catch (error) {
@@ -41710,7 +41658,7 @@ __export(componentService_exports, {
   update: () => update5,
   updateSortOrder: () => updateSortOrder2
 });
-import { eq as eq29, and as and23, ilike as ilike2 } from "drizzle-orm";
+import { eq as eq28, and as and22, ilike as ilike2 } from "drizzle-orm";
 function normalizeRotationalPayload(data) {
   if ("stamp" in data && !("currentStamp" in data)) {
     data.currentStamp = data.stamp;
@@ -41851,7 +41799,7 @@ async function auditComponent(params) {
 }
 async function getActiveComponentCategories() {
   const db12 = await getDb();
-  const items = await db12.select({ listValue: masterLists.listValue }).from(masterLists).where(and23(eq29(masterLists.listType, "componentCategory"), eq29(masterLists.isActive, true)));
+  const items = await db12.select({ listValue: masterLists.listValue }).from(masterLists).where(and22(eq28(masterLists.listType, "componentCategory"), eq28(masterLists.isActive, true)));
   return items.map((i) => i.listValue);
 }
 async function validateMaker(makerName, makerCode) {
@@ -41860,9 +41808,9 @@ async function validateMaker(makerName, makerCode) {
   const hasCode = makerCode && makerCode.trim();
   if (!hasName && !hasCode) return;
   if (hasName && hasCode) {
-    const matches = await db12.select().from(makerList).where(and23(
+    const matches = await db12.select().from(makerList).where(and22(
       ilike2(makerList.makerName, makerName.trim()),
-      eq29(makerList.makerCode, makerCode.trim())
+      eq28(makerList.makerCode, makerCode.trim())
     ));
     if (matches.length === 0) {
       throw new ValidationError("Maker and Maker Code combination not found in Maker List. Please select a valid Maker.");
@@ -41873,7 +41821,7 @@ async function validateMaker(makerName, makerCode) {
       throw new ValidationError("Maker not found in Maker List. Please select a valid Maker.");
     }
   } else if (hasCode) {
-    const matches = await db12.select().from(makerList).where(eq29(makerList.makerCode, makerCode.trim()));
+    const matches = await db12.select().from(makerList).where(eq28(makerList.makerCode, makerCode.trim()));
     if (matches.length === 0) {
       throw new ValidationError("Maker Code not found in Maker List.");
     }
@@ -42274,7 +42222,7 @@ var init_componentService = __esm({
 
 // server/postgresStorage.ts
 import { randomUUID as randomUUID12 } from "crypto";
-import { eq as eq30, and as and24, desc as desc5, sql as sql23, inArray as inArray6, or as or8, ilike as ilike3, asc as asc5, gte as gte2, lte as lte2, lt, gt as gt2, isNull as isNull6, getTableColumns } from "drizzle-orm";
+import { eq as eq29, and as and23, desc as desc5, sql as sql23, inArray as inArray6, or as or8, ilike as ilike3, asc as asc5, gte as gte2, lte as lte2, lt, gt as gt2, isNull as isNull6, getTableColumns } from "drizzle-orm";
 function enforceFreshRHMonotonicity(input) {
   const result = validateRHMonotonicity(input);
   if (!result.allowed) {
@@ -42311,21 +42259,21 @@ function getWorkOrderNumericFields() {
   return _woNumericFields;
 }
 async function reopenDefectAfterVerificationReturnTx(tx, input) {
-  const existingHistory = (await tx.select().from(defectClosureHistory).where(eq30(defectClosureHistory.approvalRequestUuid, input.approvalRequestUuid)).limit(1))[0];
+  const existingHistory = (await tx.select().from(defectClosureHistory).where(eq29(defectClosureHistory.approvalRequestUuid, input.approvalRequestUuid)).limit(1))[0];
   if (existingHistory) {
-    const current2 = (await tx.select().from(defects).where(eq30(defects.duuid, input.defectDuuid)).limit(1))[0];
+    const current2 = (await tx.select().from(defects).where(eq29(defects.duuid, input.defectDuuid)).limit(1))[0];
     if (!current2) throw new Error(`Defect ${input.defectDuuid} not found`);
     return { history: existingHistory, defect: current2, alreadyApplied: true };
   }
-  const current = (await tx.select().from(defects).where(eq30(defects.duuid, input.defectDuuid)).limit(1).for("update"))[0];
+  const current = (await tx.select().from(defects).where(eq29(defects.duuid, input.defectDuuid)).limit(1).for("update"))[0];
   if (!current) throw new Error(`Defect ${input.defectDuuid} not found`);
-  const afterLockHistory = (await tx.select().from(defectClosureHistory).where(eq30(defectClosureHistory.approvalRequestUuid, input.approvalRequestUuid)).limit(1))[0];
+  const afterLockHistory = (await tx.select().from(defectClosureHistory).where(eq29(defectClosureHistory.approvalRequestUuid, input.approvalRequestUuid)).limit(1))[0];
   if (afterLockHistory) {
     return { history: afterLockHistory, defect: current, alreadyApplied: true };
   }
   const [{ nextAttempt }] = await tx.select({
     nextAttempt: sql23`coalesce(max(${defectClosureHistory.attemptNumber}), 0) + 1`
-  }).from(defectClosureHistory).where(eq30(defectClosureHistory.defectDuuid, input.defectDuuid));
+  }).from(defectClosureHistory).where(eq29(defectClosureHistory.defectDuuid, input.defectDuuid));
   const history3 = (await tx.insert(defectClosureHistory).values({
     defectDuuid: current.duuid,
     vesselId: current.vesselId,
@@ -42371,7 +42319,7 @@ async function reopenDefectAfterVerificationReturnTx(tx, input) {
     updatedByUuid: input.rejectedByUserUuid,
     updatedAt: /* @__PURE__ */ new Date()
     // isDeferred and targetCloseDate intentionally remain unchanged.
-  }).where(eq30(defects.duuid, current.duuid)).returning())[0];
+  }).where(eq29(defects.duuid, current.duuid)).returning())[0];
   if (!reopened) throw new Error(`Defect ${input.defectDuuid} could not be reopened`);
   const actor3 = getAuditActor();
   await tx.insert(auditLog).values({
@@ -42475,12 +42423,12 @@ var init_postgresStorage = __esm({
       // ============= USERS (Module 1) =============
       async getUser(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(users).where(eq30(users.id, id));
+        const result = await db12.select().from(users).where(eq29(users.id, id));
         return result[0];
       }
       async getUserByUsername(username) {
         const db12 = await getDb();
-        const result = await db12.select().from(users).where(eq30(users.username, username));
+        const result = await db12.select().from(users).where(eq29(users.username, username));
         return result[0];
       }
       async createUser(user) {
@@ -42494,7 +42442,7 @@ var init_postgresStorage = __esm({
       }
       async updateUser(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(users).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(users.id, id)).returning();
+        const result = await db12.update(users).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(users.id, id)).returning();
         if (!result[0]) {
           throw new Error(`User ${id} not found`);
         }
@@ -42502,7 +42450,7 @@ var init_postgresStorage = __esm({
       }
       async deleteUser(id) {
         const db12 = await getDb();
-        await db12.delete(users).where(eq30(users.id, id));
+        await db12.delete(users).where(eq29(users.id, id));
       }
       // ============= FLEETS (Module 1) =============
       async getFleets() {
@@ -42511,12 +42459,12 @@ var init_postgresStorage = __esm({
       }
       async getFleet(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleets).where(eq30(fleets.id, id));
+        const result = await db12.select().from(fleets).where(eq29(fleets.id, id));
         return result[0];
       }
       async getFleetByCode(code) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleets).where(eq30(fleets.code, code));
+        const result = await db12.select().from(fleets).where(eq29(fleets.code, code));
         return result[0];
       }
       async createFleet(fleet) {
@@ -42526,7 +42474,7 @@ var init_postgresStorage = __esm({
       }
       async updateFleet(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(fleets).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleets.id, id)).returning();
+        const result = await db12.update(fleets).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleets.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Fleet ${id} not found`);
         }
@@ -42534,12 +42482,12 @@ var init_postgresStorage = __esm({
       }
       async deleteFleet(id) {
         const db12 = await getDb();
-        await db12.delete(fleets).where(eq30(fleets.id, id));
+        await db12.delete(fleets).where(eq29(fleets.id, id));
       }
       // ============= FLEET CLASSES (Module 1) =============
       async getFleetClasses(fleetId) {
         const db12 = await getDb();
-        return await db12.select().from(fleetClasses).where(and24(eq30(fleetClasses.fleetId, fleetId), eq30(fleetClasses.isDeleted, false)));
+        return await db12.select().from(fleetClasses).where(and23(eq29(fleetClasses.fleetId, fleetId), eq29(fleetClasses.isDeleted, false)));
       }
       async createFleetClass(data) {
         const db12 = await getDb();
@@ -42548,7 +42496,7 @@ var init_postgresStorage = __esm({
       }
       async updateFleetClass(fcuuid, data) {
         const db12 = await getDb();
-        const result = await db12.update(fleetClasses).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(and24(eq30(fleetClasses.fcuuid, fcuuid), eq30(fleetClasses.isDeleted, false))).returning();
+        const result = await db12.update(fleetClasses).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(and23(eq29(fleetClasses.fcuuid, fcuuid), eq29(fleetClasses.isDeleted, false))).returning();
         if (!result[0]) {
           throw new Error(`Fleet class ${fcuuid} not found`);
         }
@@ -42556,38 +42504,38 @@ var init_postgresStorage = __esm({
       }
       async deleteFleetClass(fcuuid) {
         const db12 = await getDb();
-        const existing = await db12.select().from(fleetClasses).where(and24(eq30(fleetClasses.fcuuid, fcuuid), eq30(fleetClasses.isDeleted, false)));
+        const existing = await db12.select().from(fleetClasses).where(and23(eq29(fleetClasses.fcuuid, fcuuid), eq29(fleetClasses.isDeleted, false)));
         if (!existing[0]) {
           throw new Error(`Fleet class ${fcuuid} not found`);
         }
-        await db12.update(fleetClasses).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleetClasses.fcuuid, fcuuid));
-        await db12.update(vessels).set({ classId: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(vessels.classId, fcuuid));
+        await db12.update(fleetClasses).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleetClasses.fcuuid, fcuuid));
+        await db12.update(vessels).set({ classId: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(vessels.classId, fcuuid));
       }
       async assignVesselToClass(vesselId, classId) {
         const db12 = await getDb();
-        const vesselResult = await db12.select().from(vessels).where(eq30(vessels.vuuid, vesselId));
+        const vesselResult = await db12.select().from(vessels).where(eq29(vessels.vuuid, vesselId));
         if (!vesselResult[0]) {
           throw new Error(`Vessel ${vesselId} not found`);
         }
         const vessel = vesselResult[0];
         if (classId) {
-          const classResult = await db12.select().from(fleetClasses).where(and24(eq30(fleetClasses.fcuuid, classId), eq30(fleetClasses.isDeleted, false)));
+          const classResult = await db12.select().from(fleetClasses).where(and23(eq29(fleetClasses.fcuuid, classId), eq29(fleetClasses.isDeleted, false)));
           if (!classResult[0]) {
             throw new Error(`Fleet class ${classId} not found`);
           }
           const fc = classResult[0];
-          const fleetResult = await db12.select().from(fleets).where(eq30(fleets.fuuid, fc.fleetId));
+          const fleetResult = await db12.select().from(fleets).where(eq29(fleets.fuuid, fc.fleetId));
           if (!fleetResult[0] || fleetResult[0].id !== vessel.fleetId) {
             throw new Error(`Class does not belong to the vessel's fleet`);
           }
         }
-        const result = await db12.update(vessels).set({ classId, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(vessels.vuuid, vesselId)).returning();
+        const result = await db12.update(vessels).set({ classId, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(vessels.vuuid, vesselId)).returning();
         return result[0];
       }
       // ============= VESSELS (Module 1) =============
       async getVessels(options2 = {}) {
         const db12 = await getDb();
-        const result = options2.includeDeleted ? await db12.select().from(vessels) : await db12.select().from(vessels).where(or8(eq30(vessels.isDeleted, false), isNull6(vessels.isDeleted)));
+        const result = options2.includeDeleted ? await db12.select().from(vessels) : await db12.select().from(vessels).where(or8(eq29(vessels.isDeleted, false), isNull6(vessels.isDeleted)));
         return result.map((v) => ({
           id: v.id,
           vuuid: v.vuuid,
@@ -42600,17 +42548,17 @@ var init_postgresStorage = __esm({
       }
       async getVessel(id, options2 = {}) {
         const db12 = await getDb();
-        const result = await db12.select().from(vessels).where(options2.includeDeleted ? eq30(vessels.vuuid, id) : and24(eq30(vessels.vuuid, id), or8(eq30(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
+        const result = await db12.select().from(vessels).where(options2.includeDeleted ? eq29(vessels.vuuid, id) : and23(eq29(vessels.vuuid, id), or8(eq29(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
         return result[0];
       }
       async getVesselByCode(code, options2 = {}) {
         const db12 = await getDb();
-        const result = await db12.select().from(vessels).where(options2.includeDeleted ? eq30(vessels.code, code) : and24(eq30(vessels.code, code), or8(eq30(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
+        const result = await db12.select().from(vessels).where(options2.includeDeleted ? eq29(vessels.code, code) : and23(eq29(vessels.code, code), or8(eq29(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
         return result[0];
       }
       async getVesselIdByName(vesselName, options2 = {}) {
         const db12 = await getDb();
-        const result = await db12.select().from(vessels).where(options2.includeDeleted ? eq30(vessels.name, vesselName) : and24(eq30(vessels.name, vesselName), or8(eq30(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
+        const result = await db12.select().from(vessels).where(options2.includeDeleted ? eq29(vessels.name, vesselName) : and23(eq29(vessels.name, vesselName), or8(eq29(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
         return result[0]?.vuuid;
       }
       async createVessel(vessel) {
@@ -42620,7 +42568,7 @@ var init_postgresStorage = __esm({
       }
       async updateVessel(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(vessels).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(vessels.vuuid, id)).returning();
+        const result = await db12.update(vessels).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(vessels.vuuid, id)).returning();
         if (!result[0]) {
           throw new Error(`Vessel ${id} not found`);
         }
@@ -42628,12 +42576,12 @@ var init_postgresStorage = __esm({
       }
       async deleteVessel(id) {
         const db12 = await getDb();
-        await db12.delete(vessels).where(eq30(vessels.vuuid, id));
+        await db12.delete(vessels).where(eq29(vessels.vuuid, id));
       }
       // ============= PMS VESSEL SETTINGS (Module 1) =============
       async getPmsVesselSettings(vesselId) {
         const db12 = await getDb();
-        const result = await db12.select().from(pmsVesselSettings).where(eq30(pmsVesselSettings.vesselId, vesselId));
+        const result = await db12.select().from(pmsVesselSettings).where(eq29(pmsVesselSettings.vesselId, vesselId));
         return result[0];
       }
       async getAllPmsVesselSettings() {
@@ -42647,7 +42595,7 @@ var init_postgresStorage = __esm({
       }
       async updatePmsVesselSettings(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(pmsVesselSettings).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(pmsVesselSettings.id, id)).returning();
+        const result = await db12.update(pmsVesselSettings).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(pmsVesselSettings.id, id)).returning();
         if (!result[0]) {
           throw new Error(`PMS Vessel Settings ${id} not found`);
         }
@@ -42663,7 +42611,7 @@ var init_postgresStorage = __esm({
       }
       async deletePmsVesselSettings(id) {
         const db12 = await getDb();
-        await db12.delete(pmsVesselSettings).where(eq30(pmsVesselSettings.id, id));
+        await db12.delete(pmsVesselSettings).where(eq29(pmsVesselSettings.id, id));
       }
       // ============= MODULE 2: MAKERS (using maker_list table) =============
       async getMakers(search) {
@@ -42680,7 +42628,7 @@ var init_postgresStorage = __esm({
       }
       async getMakerById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(makerList).where(eq30(makerList.id, id));
+        const result = await db12.select().from(makerList).where(eq29(makerList.id, id));
         return result[0];
       }
       async createMaker(maker) {
@@ -42699,7 +42647,7 @@ var init_postgresStorage = __esm({
       }
       async updateMaker(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(makerList).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(makerList.id, id)).returning();
+        const result = await db12.update(makerList).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(makerList.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Maker with id ${id} not found`);
         }
@@ -42707,19 +42655,19 @@ var init_postgresStorage = __esm({
       }
       async deleteMaker(id) {
         const db12 = await getDb();
-        await db12.delete(makerList).where(eq30(makerList.id, id));
+        await db12.delete(makerList).where(eq29(makerList.id, id));
       }
       // ============= MODULE 2: MASTER LISTS =============
       async getMasterLists(listType) {
         const db12 = await getDb();
         if (listType) {
-          return await db12.select().from(masterLists).where(and24(eq30(masterLists.listType, listType), eq30(masterLists.isActive, true))).orderBy(asc5(masterLists.listType), asc5(masterLists.displayOrder));
+          return await db12.select().from(masterLists).where(and23(eq29(masterLists.listType, listType), eq29(masterLists.isActive, true))).orderBy(asc5(masterLists.listType), asc5(masterLists.displayOrder));
         }
-        return await db12.select().from(masterLists).where(eq30(masterLists.isActive, true)).orderBy(asc5(masterLists.listType), asc5(masterLists.displayOrder));
+        return await db12.select().from(masterLists).where(eq29(masterLists.isActive, true)).orderBy(asc5(masterLists.listType), asc5(masterLists.displayOrder));
       }
       async getMasterListById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(masterLists).where(eq30(masterLists.id, id));
+        const result = await db12.select().from(masterLists).where(eq29(masterLists.id, id));
         return result[0];
       }
       async getMasterListsByType(listType) {
@@ -42732,14 +42680,14 @@ var init_postgresStorage = __esm({
       }
       async updateMasterList(id, data) {
         const db12 = await getDb();
-        const [saved2] = await db12.select().from(masterLists).where(eq30(masterLists.id, id));
+        const [saved2] = await db12.select().from(masterLists).where(eq29(masterLists.id, id));
         if (saved2 && ["classificationSociety", "surveyType"].includes(saved2.listType) && (data.listKey !== void 0 && data.listKey !== saved2.listKey || data.listType !== void 0 && data.listType !== saved2.listType)) {
           throw Object.assign(new Error("Regulatory master codes are permanent. Edit the display label or retire the value instead."), { statusCode: 400 });
         }
         if (saved2?.listType === "spareCategory" && (data.listKey !== void 0 && data.listKey !== saved2.listKey || data.listType !== void 0 && data.listType !== saved2.listType)) {
           throw Object.assign(new Error("Spare Category keys are permanent. Edit the display label instead."), { statusCode: 400 });
         }
-        const result = await db12.update(masterLists).set(data).where(eq30(masterLists.id, id)).returning();
+        const result = await db12.update(masterLists).set(data).where(eq29(masterLists.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Master list with id ${id} not found`);
         }
@@ -42747,47 +42695,47 @@ var init_postgresStorage = __esm({
       }
       async deleteMasterList(id) {
         const db12 = await getDb();
-        const [saved2] = await db12.select().from(masterLists).where(eq30(masterLists.id, id));
+        const [saved2] = await db12.select().from(masterLists).where(eq29(masterLists.id, id));
         if (saved2 && ["classificationSociety", "surveyType"].includes(saved2.listType)) {
           await db12.update(masterLists).set({
             isActive: false,
             updatedAt: /* @__PURE__ */ new Date(),
             updatedByUuid: getRequestContext()?.userId ?? null
-          }).where(eq30(masterLists.id, id));
+          }).where(eq29(masterLists.id, id));
           return;
         }
         if (saved2?.listType === "spareCategory") {
-          const used = await db12.select({ id: spares.id }).from(spares).where(eq30(spares.spareCategory, saved2.listKey)).limit(1);
-          const fleetUsed = await db12.select({ id: fleetSpares.id }).from(fleetSpares).where(eq30(fleetSpares.spareCategory, saved2.listKey)).limit(1);
+          const used = await db12.select({ id: spares.id }).from(spares).where(eq29(spares.spareCategory, saved2.listKey)).limit(1);
+          const fleetUsed = await db12.select({ id: fleetSpares.id }).from(fleetSpares).where(eq29(fleetSpares.spareCategory, saved2.listKey)).limit(1);
           if (used.length || fleetUsed.length || ["essential", "optimum", "general"].includes(saved2.listKey)) {
             throw Object.assign(new Error("This Spare Category is a policy category or is in use. Deactivate it instead of deleting it."), { statusCode: 400 });
           }
         }
-        await db12.delete(masterLists).where(eq30(masterLists.id, id));
+        await db12.delete(masterLists).where(eq29(masterLists.id, id));
       }
       // ============= MODULE 2: MASTER LIST TYPES =============
       // DB-backed registry of list types (replaces hardcoded LIST_TYPES constant).
       // All queries filter out soft-deleted rows unless explicitly asked.
       async getMasterListTypes(section) {
         const db12 = await getDb();
-        const conds = [eq30(masterListTypes.isDeleted, false), eq30(masterListTypes.isActive, true)];
-        if (section) conds.push(eq30(masterListTypes.section, section));
-        return await db12.select().from(masterListTypes).where(and24(...conds)).orderBy(asc5(masterListTypes.section), asc5(masterListTypes.displayOrder), asc5(masterListTypes.label));
+        const conds = [eq29(masterListTypes.isDeleted, false), eq29(masterListTypes.isActive, true)];
+        if (section) conds.push(eq29(masterListTypes.section, section));
+        return await db12.select().from(masterListTypes).where(and23(...conds)).orderBy(asc5(masterListTypes.section), asc5(masterListTypes.displayOrder), asc5(masterListTypes.label));
       }
       async getAllMasterListTypesIncludingInactive(section) {
         const db12 = await getDb();
-        const conds = [eq30(masterListTypes.isDeleted, false)];
-        if (section) conds.push(eq30(masterListTypes.section, section));
-        return await db12.select().from(masterListTypes).where(and24(...conds)).orderBy(asc5(masterListTypes.section), asc5(masterListTypes.displayOrder), asc5(masterListTypes.label));
+        const conds = [eq29(masterListTypes.isDeleted, false)];
+        if (section) conds.push(eq29(masterListTypes.section, section));
+        return await db12.select().from(masterListTypes).where(and23(...conds)).orderBy(asc5(masterListTypes.section), asc5(masterListTypes.displayOrder), asc5(masterListTypes.label));
       }
       async getMasterListTypeById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(masterListTypes).where(and24(eq30(masterListTypes.id, id), eq30(masterListTypes.isDeleted, false)));
+        const result = await db12.select().from(masterListTypes).where(and23(eq29(masterListTypes.id, id), eq29(masterListTypes.isDeleted, false)));
         return result[0];
       }
       async getMasterListTypeByKey(key) {
         const db12 = await getDb();
-        const result = await db12.select().from(masterListTypes).where(and24(eq30(masterListTypes.listTypeKey, key), eq30(masterListTypes.isDeleted, false)));
+        const result = await db12.select().from(masterListTypes).where(and23(eq29(masterListTypes.listTypeKey, key), eq29(masterListTypes.isDeleted, false)));
         return result[0];
       }
       async createMasterListType(data) {
@@ -42797,7 +42745,7 @@ var init_postgresStorage = __esm({
       }
       async updateMasterListType(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(masterListTypes).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(masterListTypes.id, id)).returning();
+        const result = await db12.update(masterListTypes).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(masterListTypes.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Master list type with id ${id} not found`);
         }
@@ -42805,26 +42753,26 @@ var init_postgresStorage = __esm({
       }
       async softDeleteMasterListType(id, userUuid) {
         const db12 = await getDb();
-        await db12.update(masterListTypes).set({ isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: userUuid ?? null }).where(eq30(masterListTypes.id, id));
+        await db12.update(masterListTypes).set({ isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: userUuid ?? null }).where(eq29(masterListTypes.id, id));
       }
       async countMasterListItemsByType(listTypeKey) {
         const db12 = await getDb();
-        const result = await db12.select({ count: sql23`count(*)::int` }).from(masterLists).where(eq30(masterLists.listType, listTypeKey));
+        const result = await db12.select({ count: sql23`count(*)::int` }).from(masterLists).where(eq29(masterLists.listType, listTypeKey));
         return Number(result[0]?.count || 0);
       }
       // ============= MODULE 2: MAKER LIST =============
       async getMakerList() {
         const db12 = await getDb();
-        return await db12.select().from(makerList).where(eq30(makerList.isActive, true));
+        return await db12.select().from(makerList).where(eq29(makerList.isActive, true));
       }
       async getMakerListItem(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(makerList).where(eq30(makerList.id, id));
+        const result = await db12.select().from(makerList).where(eq29(makerList.id, id));
         return result[0];
       }
       async getMakerListByCode(makerCode) {
         const db12 = await getDb();
-        const result = await db12.select().from(makerList).where(eq30(makerList.makerCode, makerCode));
+        const result = await db12.select().from(makerList).where(eq29(makerList.makerCode, makerCode));
         return result[0];
       }
       async createMakerListItem(maker) {
@@ -42840,7 +42788,7 @@ var init_postgresStorage = __esm({
       }
       async updateMakerListItem(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(makerList).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(makerList.id, id)).returning();
+        const result = await db12.update(makerList).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(makerList.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Maker list item with id ${id} not found`);
         }
@@ -42848,21 +42796,21 @@ var init_postgresStorage = __esm({
       }
       async deleteMakerListItem(id) {
         const db12 = await getDb();
-        await db12.update(makerList).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(makerList.id, id));
+        await db12.update(makerList).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(makerList.id, id));
       }
       // ============= MODULE 2A: FLEET COMPONENTS =============
       async getFleetComponents() {
         const db12 = await getDb();
-        return await db12.select().from(fleetComponents).where(and24(eq30(fleetComponents.isActive, true), eq30(fleetComponents.isDeleted, false)));
+        return await db12.select().from(fleetComponents).where(and23(eq29(fleetComponents.isActive, true), eq29(fleetComponents.isDeleted, false)));
       }
       async getFleetComponent(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleetComponents).where(eq30(fleetComponents.id, id));
+        const result = await db12.select().from(fleetComponents).where(eq29(fleetComponents.id, id));
         return result[0];
       }
       async getFleetComponentByCode(fleetEquipmentCode) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleetComponents).where(eq30(fleetComponents.fleetEquipmentCode, fleetEquipmentCode));
+        const result = await db12.select().from(fleetComponents).where(eq29(fleetComponents.fleetEquipmentCode, fleetEquipmentCode));
         return result[0];
       }
       async createFleetComponent(data) {
@@ -42891,7 +42839,7 @@ var init_postgresStorage = __esm({
       }
       async updateFleetComponent(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(fleetComponents).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleetComponents.id, id)).returning();
+        const result = await db12.update(fleetComponents).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleetComponents.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Fleet component with id ${id} not found`);
         }
@@ -42899,21 +42847,21 @@ var init_postgresStorage = __esm({
       }
       async deleteFleetComponent(id) {
         const db12 = await getDb();
-        await db12.update(fleetComponents).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleetComponents.id, id));
+        await db12.update(fleetComponents).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleetComponents.id, id));
       }
       // ============= FLEET JOBS =============
       async getFleetJobs() {
         const db12 = await getDb();
-        return await db12.select().from(fleetJobs).where(and24(eq30(fleetJobs.isActive, true), eq30(fleetJobs.isDeleted, false)));
+        return await db12.select().from(fleetJobs).where(and23(eq29(fleetJobs.isActive, true), eq29(fleetJobs.isDeleted, false)));
       }
       async getFleetJob(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleetJobs).where(eq30(fleetJobs.id, id));
+        const result = await db12.select().from(fleetJobs).where(eq29(fleetJobs.id, id));
         return result[0];
       }
       async getFleetJobByCode(jobCode) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleetJobs).where(eq30(fleetJobs.jobCode, jobCode));
+        const result = await db12.select().from(fleetJobs).where(eq29(fleetJobs.jobCode, jobCode));
         return result[0];
       }
       async createFleetJob(data) {
@@ -42972,7 +42920,7 @@ var init_postgresStorage = __esm({
           "requiredTools"
         ];
         return await db12.transaction(async (tx) => {
-          const [existing] = await tx.select().from(fleetJobs).where(eq30(fleetJobs.id, id));
+          const [existing] = await tx.select().from(fleetJobs).where(eq29(fleetJobs.id, id));
           if (!existing) {
             throw new Error(`Fleet job with id ${id} not found`);
           }
@@ -42983,28 +42931,28 @@ var init_postgresStorage = __esm({
               globalUpdate[field] = data[field];
             }
           }
-          const results = await tx.update(fleetJobs).set(globalUpdate).where(eq30(fleetJobs.jobCode, jobCode)).returning();
+          const results = await tx.update(fleetJobs).set(globalUpdate).where(eq29(fleetJobs.jobCode, jobCode)).returning();
           const updatedJob = results.find((r) => r.id === id) || results[0];
           return { updatedJob, affectedCount: results.length };
         });
       }
       async deleteFleetJob(id) {
         const db12 = await getDb();
-        await db12.update(fleetJobs).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleetJobs.id, id));
+        await db12.update(fleetJobs).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleetJobs.id, id));
       }
       // ============= MODULE 2: SFI DETAILS =============
       async getSfiDetails() {
         const db12 = await getDb();
-        return await db12.select().from(sfiDetails).where(eq30(sfiDetails.isActive, true));
+        return await db12.select().from(sfiDetails).where(eq29(sfiDetails.isActive, true));
       }
       async getSfiDetail(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(sfiDetails).where(eq30(sfiDetails.id, id));
+        const result = await db12.select().from(sfiDetails).where(eq29(sfiDetails.id, id));
         return result[0];
       }
       async getSfiByCode(componentCode) {
         const db12 = await getDb();
-        const result = await db12.select().from(sfiDetails).where(eq30(sfiDetails.componentCode, componentCode));
+        const result = await db12.select().from(sfiDetails).where(eq29(sfiDetails.componentCode, componentCode));
         return result[0];
       }
       async createSfiDetail(sfi) {
@@ -43019,7 +42967,7 @@ var init_postgresStorage = __esm({
       }
       async updateSfiDetail(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(sfiDetails).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(sfiDetails.id, id)).returning();
+        const result = await db12.update(sfiDetails).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(sfiDetails.id, id)).returning();
         if (!result[0]) {
           throw new Error(`SFI Detail with id ${id} not found`);
         }
@@ -43027,26 +42975,26 @@ var init_postgresStorage = __esm({
       }
       async deleteSfiDetail(id) {
         const db12 = await getDb();
-        await db12.update(sfiDetails).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(sfiDetails.id, id));
+        await db12.update(sfiDetails).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(sfiDetails.id, id));
       }
       // ============= MODULE 2: MASTER DATA =============
       async getMasterDataList() {
         const db12 = await getDb();
-        return await db12.select().from(masterData).where(eq30(masterData.isActive, true));
+        return await db12.select().from(masterData).where(eq29(masterData.isActive, true));
       }
       async getMasterDataItem(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(masterData).where(eq30(masterData.id, id));
+        const result = await db12.select().from(masterData).where(eq29(masterData.id, id));
         return result[0];
       }
       async getMasterDataByFleetCode(fleetEquipmentCode) {
         const db12 = await getDb();
-        const result = await db12.select().from(masterData).where(eq30(masterData.fleetEquipmentCode, fleetEquipmentCode));
+        const result = await db12.select().from(masterData).where(eq29(masterData.fleetEquipmentCode, fleetEquipmentCode));
         return result[0];
       }
       async getMasterDataByMakerModel(makerCode, model) {
         const db12 = await getDb();
-        const result = await db12.select().from(masterData).where(and24(eq30(masterData.makerCode, makerCode), eq30(masterData.model, model)));
+        const result = await db12.select().from(masterData).where(and23(eq29(masterData.makerCode, makerCode), eq29(masterData.model, model)));
         return result[0];
       }
       async createMasterData(data) {
@@ -43071,7 +43019,7 @@ var init_postgresStorage = __esm({
       }
       async updateMasterData(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(masterData).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(masterData.id, id)).returning();
+        const result = await db12.update(masterData).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(masterData.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Master Data with id ${id} not found`);
         }
@@ -43079,11 +43027,11 @@ var init_postgresStorage = __esm({
       }
       async deleteMasterData(id) {
         const db12 = await getDb();
-        await db12.update(masterData).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(masterData.id, id));
+        await db12.update(masterData).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(masterData.id, id));
       }
       async generateFleetEquipmentCode(sfiCode) {
         const db12 = await getDb();
-        const existingCodes = await db12.select({ fleetEquipmentCode: masterData.fleetEquipmentCode }).from(masterData).where(eq30(masterData.sfiCode, sfiCode));
+        const existingCodes = await db12.select({ fleetEquipmentCode: masterData.fleetEquipmentCode }).from(masterData).where(eq29(masterData.sfiCode, sfiCode));
         const codes = existingCodes.map((r) => r.fleetEquipmentCode);
         const seqNumbers = codes.map((code) => {
           const parts = code.split(".");
@@ -43103,40 +43051,40 @@ var init_postgresStorage = __esm({
       async getComponents(vesselId, vesselIds) {
         const db12 = await getDb();
         if (vesselIds && vesselIds.length > 0) {
-          return await db12.select().from(components).where(and24(
+          return await db12.select().from(components).where(and23(
             inArray6(components.vesselId, vesselIds),
-            eq30(components.dataScope, "vessel"),
-            or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+            eq29(components.dataScope, "vessel"),
+            or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
           ));
         }
         if (!vesselId || vesselId === "all") {
-          return await db12.select().from(components).where(and24(
-            eq30(components.dataScope, "vessel"),
-            or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+          return await db12.select().from(components).where(and23(
+            eq29(components.dataScope, "vessel"),
+            or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
           ));
         }
-        return await db12.select().from(components).where(and24(
-          eq30(components.vesselId, vesselId),
-          eq30(components.dataScope, "vessel"),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        return await db12.select().from(components).where(and23(
+          eq29(components.vesselId, vesselId),
+          eq29(components.dataScope, "vessel"),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
       }
       async getComponent(id) {
         const db12 = await getDb();
         const result = await db12.select().from(components).where(
-          and24(
-            or8(eq30(components.cuuid, id), eq30(components.id, id)),
-            or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+          and23(
+            or8(eq29(components.cuuid, id), eq29(components.id, id)),
+            or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
           )
         );
         return result[0];
       }
       async getComponentByCode(componentCode, vesselId) {
         const db12 = await getDb();
-        const result = await db12.select().from(components).where(and24(
-          eq30(components.componentCode, componentCode),
-          eq30(components.vesselId, vesselId),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        const result = await db12.select().from(components).where(and23(
+          eq29(components.componentCode, componentCode),
+          eq29(components.vesselId, vesselId),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
         return result[0];
       }
@@ -43153,9 +43101,9 @@ var init_postgresStorage = __esm({
       }
       async updateComponent(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(components).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(and24(
-          or8(eq30(components.cuuid, id), eq30(components.id, id)),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        const result = await db12.update(components).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(and23(
+          or8(eq29(components.cuuid, id), eq29(components.id, id)),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         )).returning();
         if (!result[0]) {
           throw new Error(`Component ${id} not found`);
@@ -43165,9 +43113,9 @@ var init_postgresStorage = __esm({
       async deleteComponent(id, userId) {
         const db12 = await getDb();
         await db12.transaction(async (tx) => {
-          const existing = await tx.select().from(components).where(and24(
-            or8(eq30(components.cuuid, id), eq30(components.id, id)),
-            or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+          const existing = await tx.select().from(components).where(and23(
+            or8(eq29(components.cuuid, id), eq29(components.id, id)),
+            or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
           )).limit(1);
           const component = existing[0];
           if (!component) {
@@ -43175,14 +43123,14 @@ var init_postgresStorage = __esm({
           }
           const currentStamp = component.currentStamp;
           if (component.vesselId && currentStamp) {
-            const installed = await tx.select().from(rotationalItems).where(and24(
-              eq30(rotationalItems.vesselId, component.vesselId),
-              eq30(rotationalItems.stamp, currentStamp),
-              eq30(rotationalItems.status, "Installed"),
-              eq30(rotationalItems.isDeleted, false)
+            const installed = await tx.select().from(rotationalItems).where(and23(
+              eq29(rotationalItems.vesselId, component.vesselId),
+              eq29(rotationalItems.stamp, currentStamp),
+              eq29(rotationalItems.status, "Installed"),
+              eq29(rotationalItems.isDeleted, false)
             )).limit(1);
             if (installed[0]) {
-              const released = await tx.update(rotationalItems).set({ status: "Spare", updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: userId }).where(eq30(rotationalItems.riuuid, installed[0].riuuid)).returning();
+              const released = await tx.update(rotationalItems).set({ status: "Spare", updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: userId }).where(eq29(rotationalItems.riuuid, installed[0].riuuid)).returning();
               if (!released[0]) {
                 throw new Error(`Unable to release rotational item for component ${id}`);
               }
@@ -43197,7 +43145,7 @@ var init_postgresStorage = __esm({
               );
             }
           }
-          const result = await tx.update(components).set({ isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(components.cuuid, component.cuuid)).returning();
+          const result = await tx.update(components).set({ isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(components.cuuid, component.cuuid)).returning();
           if (!result[0]) {
             throw new Error(`Component ${id} not found`);
           }
@@ -43205,10 +43153,10 @@ var init_postgresStorage = __esm({
       }
       async inactivateComponent(id, vesselId, userId, apply = true) {
         const db12 = await getDb();
-        const componentResult = await db12.select().from(components).where(and24(
-          or8(eq30(components.cuuid, id), eq30(components.id, id)),
-          eq30(components.vesselId, vesselId),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        const componentResult = await db12.select().from(components).where(and23(
+          or8(eq29(components.cuuid, id), eq29(components.id, id)),
+          eq29(components.vesselId, vesselId),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         )).limit(1);
         if (componentResult.length === 0) {
           return {
@@ -43218,11 +43166,11 @@ var init_postgresStorage = __esm({
           };
         }
         const component = componentResult[0];
-        const activeChildren = await db12.select().from(components).where(and24(
-          or8(eq30(components.parentId, component.cuuid), eq30(components.parentId, component.id)),
-          eq30(components.isActive, true),
-          eq30(components.vesselId, vesselId),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        const activeChildren = await db12.select().from(components).where(and23(
+          or8(eq29(components.parentId, component.cuuid), eq29(components.parentId, component.id)),
+          eq29(components.isActive, true),
+          eq29(components.vesselId, vesselId),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
         if (activeChildren.length > 0) {
           return {
@@ -43235,15 +43183,15 @@ var init_postgresStorage = __esm({
         }
         const activeJobIds = /* @__PURE__ */ new Set();
         const componentCode = component.componentCode;
-        const directJobs = await db12.select().from(jobs).where(and24(
+        const directJobs = await db12.select().from(jobs).where(and23(
           or8(
-            eq30(jobs.componentId, component.cuuid),
-            eq30(jobs.componentId, component.id),
-            ...componentCode ? [eq30(jobs.componentCode, componentCode)] : []
+            eq29(jobs.componentId, component.cuuid),
+            eq29(jobs.componentId, component.id),
+            ...componentCode ? [eq29(jobs.componentCode, componentCode)] : []
           ),
-          eq30(jobs.isActive, true),
-          eq30(jobs.vesselId, vesselId),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+          eq29(jobs.isActive, true),
+          eq29(jobs.vesselId, vesselId),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
         ));
         for (const job of directJobs) {
           activeJobIds.add(job.juuid);
@@ -43256,11 +43204,11 @@ var init_postgresStorage = __esm({
         }
         const linkedJobs = Array.from(linkedJobsMap.values());
         for (const link of linkedJobs) {
-          const jobResult = await db12.select().from(jobs).where(and24(
-            eq30(jobs.juuid, link.jobId),
-            eq30(jobs.isActive, true),
-            eq30(jobs.vesselId, vesselId),
-            or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+          const jobResult = await db12.select().from(jobs).where(and23(
+            eq29(jobs.juuid, link.jobId),
+            eq29(jobs.isActive, true),
+            eq29(jobs.vesselId, vesselId),
+            or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
           )).limit(1);
           if (jobResult.length > 0) {
             activeJobIds.add(link.jobId);
@@ -43276,29 +43224,29 @@ var init_postgresStorage = __esm({
           };
         }
         const activeSpareIds = /* @__PURE__ */ new Set();
-        const directSpares = await db12.select({ id: spares.id }).from(spares).where(and24(
+        const directSpares = await db12.select({ id: spares.id }).from(spares).where(and23(
           or8(
-            eq30(spares.componentId, component.cuuid),
-            ...componentCode ? [eq30(spares.componentCode, componentCode)] : []
+            eq29(spares.componentId, component.cuuid),
+            ...componentCode ? [eq29(spares.componentCode, componentCode)] : []
           ),
-          eq30(spares.isActive, true),
-          eq30(spares.vesselId, vesselId),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+          eq29(spares.isActive, true),
+          eq29(spares.vesselId, vesselId),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         ));
         for (const s2 of directSpares) {
           activeSpareIds.add(s2.id);
         }
-        const linkedActiveSpares = await db12.select({ id: spares.id }).from(spareComponentLinks).innerJoin(spares, and24(
+        const linkedActiveSpares = await db12.select({ id: spares.id }).from(spareComponentLinks).innerJoin(spares, and23(
           or8(
-            eq30(spares.suuid, spareComponentLinks.spareUuid),
-            eq30(spares.id, spareComponentLinks.spareId)
+            eq29(spares.suuid, spareComponentLinks.spareUuid),
+            eq29(spares.id, spareComponentLinks.spareId)
           ),
-          eq30(spares.isActive, true),
-          eq30(spares.vesselId, vesselId),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+          eq29(spares.isActive, true),
+          eq29(spares.vesselId, vesselId),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         )).where(or8(
-          eq30(spareComponentLinks.componentId, component.cuuid),
-          ...component.id !== component.cuuid ? [eq30(spareComponentLinks.componentId, component.id)] : []
+          eq29(spareComponentLinks.componentId, component.cuuid),
+          ...component.id !== component.cuuid ? [eq29(spareComponentLinks.componentId, component.id)] : []
         ));
         for (const row of linkedActiveSpares) {
           activeSpareIds.add(row.id);
@@ -43314,9 +43262,9 @@ var init_postgresStorage = __esm({
         }
         let activeWorkOrdersCount = 0;
         if (componentCode) {
-          const woResults = await db12.select().from(workOrders).where(and24(
-            eq30(workOrders.componentCode, componentCode),
-            eq30(workOrders.vesselId, vesselId)
+          const woResults = await db12.select().from(workOrders).where(and23(
+            eq29(workOrders.componentCode, componentCode),
+            eq29(workOrders.vesselId, vesselId)
           ));
           const { isBlockingStatus: isBlockingStatus2 } = await Promise.resolve().then(() => (init_workOrderStatus(), workOrderStatus_exports));
           activeWorkOrdersCount = woResults.filter((wo) => isBlockingStatus2(wo.status)).length;
@@ -43329,9 +43277,9 @@ var init_postgresStorage = __esm({
             activeWorkOrdersCount
           };
         }
-        await db12.update(components).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(and24(
-          eq30(components.cuuid, component.cuuid),
-          eq30(components.vesselId, vesselId)
+        await db12.update(components).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(and23(
+          eq29(components.cuuid, component.cuuid),
+          eq29(components.vesselId, vesselId)
         ));
         return {
           success: true,
@@ -43343,17 +43291,17 @@ var init_postgresStorage = __esm({
       // Fleet-Scoped Components (legacy - queries components table with dataScope='fleet')
       async getFleetScopedComponents() {
         const db12 = await getDb();
-        return await db12.select().from(components).where(and24(
-          eq30(components.dataScope, "fleet"),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        return await db12.select().from(components).where(and23(
+          eq29(components.dataScope, "fleet"),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
       }
       async getFleetScopedComponent(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(components).where(and24(
-          or8(eq30(components.cuuid, id), eq30(components.id, id)),
-          eq30(components.dataScope, "fleet"),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        const result = await db12.select().from(components).where(and23(
+          or8(eq29(components.cuuid, id), eq29(components.id, id)),
+          eq29(components.dataScope, "fleet"),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
         return result[0];
       }
@@ -43377,11 +43325,11 @@ var init_postgresStorage = __esm({
       // Get all MASTER components for a vessel (for RH source selection dropdown)
       async getMasterComponents(vesselId) {
         const db12 = await getDb();
-        return await db12.select().from(components).where(and24(
-          eq30(components.vesselId, vesselId),
-          eq30(components.rhCounterType, "MASTER"),
-          eq30(components.dataScope, "vessel"),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+        return await db12.select().from(components).where(and23(
+          eq29(components.vesselId, vesselId),
+          eq29(components.rhCounterType, "MASTER"),
+          eq29(components.dataScope, "vessel"),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
       }
       // Get all INHERITED components linked to a specific MASTER
@@ -43391,9 +43339,9 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let masterComponent = await this.getComponent(masterComponentId);
         if (!masterComponent) {
-          const byCode = await db12.select().from(components).where(and24(
-            eq30(components.componentCode, masterComponentId),
-            or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+          const byCode = await db12.select().from(components).where(and23(
+            eq29(components.componentCode, masterComponentId),
+            or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
           )).limit(1);
           masterComponent = byCode[0] || null;
         }
@@ -43404,16 +43352,16 @@ var init_postgresStorage = __esm({
           console.warn(`\u26A0\uFE0F [getInheritedComponents] Cannot determine vesselId for master "${masterComponentId}" - returning empty to prevent cross-vessel leak`);
           return [];
         }
-        return await db12.select().from(components).where(and24(
-          eq30(components.rhCounterType, "INHERITED"),
-          eq30(components.vesselId, effectiveVesselId),
+        return await db12.select().from(components).where(and23(
+          eq29(components.rhCounterType, "INHERITED"),
+          eq29(components.vesselId, effectiveVesselId),
           or8(
-            eq30(components.rhMasterComponentId, masterComponentFullId),
-            eq30(components.rhMasterComponentId, masterComponentCode),
-            eq30(components.rhMasterComponentId, masterComponentId),
-            eq30(components.rhCounterSource, masterComponentCode)
+            eq29(components.rhMasterComponentId, masterComponentFullId),
+            eq29(components.rhMasterComponentId, masterComponentCode),
+            eq29(components.rhMasterComponentId, masterComponentId),
+            eq29(components.rhCounterSource, masterComponentCode)
           ),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
         ));
       }
       // Update RH counter type configuration for a component
@@ -43458,7 +43406,7 @@ var init_postgresStorage = __esm({
           updateData.rhCurrentInheritedCached = null;
           updateData.rhInheritedUpdatedAt = null;
         }
-        const result = await db12.update(components).set(updateData).where(eq30(components.cuuid, params.componentId)).returning();
+        const result = await db12.update(components).set(updateData).where(eq29(components.cuuid, params.componentId)).returning();
         if (!result[0]) {
           throw new Error(`Component ${params.componentId} not found`);
         }
@@ -43473,16 +43421,16 @@ var init_postgresStorage = __esm({
       // (rotational_items is BOTH_EDITABLE — unlogged writes never sync ship↔shore).
       async accrueStampRhDelta(tx, vesselId, currentStamp, delta, readingDateIso, userId) {
         if (!vesselId || !currentStamp || !Number.isFinite(delta) || delta === 0) return;
-        const rows = await tx.select().from(rotationalItems).where(and24(
-          eq30(rotationalItems.vesselId, vesselId),
-          eq30(rotationalItems.stamp, currentStamp),
-          eq30(rotationalItems.status, "Installed"),
-          eq30(rotationalItems.isDeleted, false)
+        const rows = await tx.select().from(rotationalItems).where(and23(
+          eq29(rotationalItems.vesselId, vesselId),
+          eq29(rotationalItems.stamp, currentStamp),
+          eq29(rotationalItems.status, "Installed"),
+          eq29(rotationalItems.isDeleted, false)
         ));
         const before = rows[0];
         if (!before) return;
         const newRh = Math.max(0, parseFloat(before.currentRh || "0") + delta);
-        const after = await tx.update(rotationalItems).set({ currentRh: newRh.toFixed(2), rhLastUpdated: readingDateIso, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(rotationalItems.riuuid, before.riuuid)).returning();
+        const after = await tx.update(rotationalItems).set({ currentRh: newRh.toFixed(2), rhLastUpdated: readingDateIso, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(rotationalItems.riuuid, before.riuuid)).returning();
         if (after[0]) {
           await logFieldChanges("rotational_items", before.riuuid, vesselId, before, after[0], userId, tx);
         }
@@ -43506,7 +43454,7 @@ var init_postgresStorage = __esm({
         const rhStr = params.newRHValue.toFixed(2);
         return db12.transaction(async (tx) => {
           await tx.execute(sql23`SELECT pg_advisory_xact_lock(hashtext(${component.cuuid}))`);
-          const freshRows = await tx.select().from(components).where(eq30(components.cuuid, component.cuuid)).limit(1);
+          const freshRows = await tx.select().from(components).where(eq29(components.cuuid, component.cuuid)).limit(1);
           const fresh = freshRows[0] || component;
           const previousRH = parseFloat(fresh.currentCumulativeRH || "0");
           const monotonicity = enforceFreshRHMonotonicity({
@@ -43523,7 +43471,7 @@ var init_postgresStorage = __esm({
             runningHours: rhStr,
             lastUpdated: params.lastUpdated,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(components.cuuid, component.cuuid));
+          }).where(eq29(components.cuuid, component.cuuid));
           await this.accrueStampRhDelta(tx, fresh.vesselId, fresh.currentStamp, params.newRHValue - previousRH, params.readingDateIso, params.userId);
           return { previousRH, changed: true };
         });
@@ -43548,7 +43496,7 @@ var init_postgresStorage = __esm({
         }
         const txResult = await db12.transaction(async (tx) => {
           await tx.execute(sql23`SELECT pg_advisory_xact_lock(hashtext(${component.cuuid}))`);
-          const freshMaster = await tx.select().from(components).where(eq30(components.cuuid, component.cuuid)).limit(1);
+          const freshMaster = await tx.select().from(components).where(eq29(components.cuuid, component.cuuid)).limit(1);
           const freshComponent = freshMaster[0] || component;
           const previousMasterRH = parseFloat(freshComponent.rhCurrentMaster || freshComponent.currentCumulativeRH || "0");
           const delta = params.newRHValue - previousMasterRH;
@@ -43593,7 +43541,7 @@ var init_postgresStorage = __esm({
             rhMasterUpdateSource: params.updateSource,
             lastUpdated: readingDateLocal,
             updatedAt: now
-          }).where(eq30(components.cuuid, component.cuuid)).returning();
+          }).where(eq29(components.cuuid, component.cuuid)).returning();
           if (!masterResult[0]) {
             throw new Error(`Failed to update MASTER component ${params.componentId}`);
           }
@@ -43646,7 +43594,7 @@ var init_postgresStorage = __esm({
               rhInheritedUpdatedAt: readingDate,
               lastUpdated: readingDateLocal,
               updatedAt: now
-            }).where(eq30(components.cuuid, inherited.cuuid));
+            }).where(eq29(components.cuuid, inherited.cuuid));
             const childNotes = params.comments ? `${params.comments} (cascade from master ${masterComponentCode})` : `Cascade from master ${masterComponentCode}`;
             const childRhaResult = await tx.insert(runningHoursAudit).values({
               vesselId: inherited.vesselId || masterVesselId,
@@ -43699,7 +43647,7 @@ var init_postgresStorage = __esm({
         let inheritedComponentsPre = component.rhCounterType === "MASTER" && component.vesselId ? await this.getInheritedComponents(component.cuuid, component.vesselId) : [];
         return db12.transaction(async (tx) => {
           await tx.execute(sql23`SELECT pg_advisory_xact_lock(hashtext(${component.cuuid}))`);
-          const freshRows = await tx.select().from(components).where(eq30(components.cuuid, component.cuuid)).limit(1);
+          const freshRows = await tx.select().from(components).where(eq29(components.cuuid, component.cuuid)).limit(1);
           const freshComponent = freshRows[0] || component;
           if (inheritedComponentsPre.length > 0) {
             inheritedComponentsPre = await tx.select().from(components).where(inArray6(components.cuuid, inheritedComponentsPre.map((i) => i.cuuid)));
@@ -43724,7 +43672,7 @@ var init_postgresStorage = __esm({
               rhMasterUpdateSource: params.updateSource,
               lastUpdated: lastUpdatedValue,
               updatedAt: now
-            }).where(eq30(components.cuuid, component.cuuid)).returning();
+            }).where(eq29(components.cuuid, component.cuuid)).returning();
             if (!result[0]) {
               throw new Error(`Failed to update MASTER component ${params.componentId}`);
             }
@@ -43745,7 +43693,7 @@ var init_postgresStorage = __esm({
                 rhInheritedUpdatedAt: now,
                 lastUpdated: lastUpdatedValue,
                 updatedAt: now
-              }).where(eq30(components.cuuid, inherited.cuuid));
+              }).where(eq29(components.cuuid, inherited.cuuid));
               await this.accrueStampRhDelta(tx, inherited.vesselId || component.vesselId, inherited.currentStamp, delta, readingIso, params.userId);
               inheritedUpdated++;
             }
@@ -43766,7 +43714,7 @@ var init_postgresStorage = __esm({
               rhInheritedUpdatedAt: now,
               lastUpdated: lastUpdatedValue,
               updatedAt: now
-            }).where(eq30(components.cuuid, component.cuuid)).returning();
+            }).where(eq29(components.cuuid, component.cuuid)).returning();
             if (!result[0]) {
               throw new Error(`Failed to update INHERITED component ${params.componentId}`);
             }
@@ -43788,7 +43736,7 @@ var init_postgresStorage = __esm({
               currentCumulativeRH: rhValueStr,
               lastUpdated: lastUpdatedValue,
               updatedAt: now
-            }).where(eq30(components.cuuid, component.cuuid)).returning();
+            }).where(eq29(components.cuuid, component.cuuid)).returning();
             if (!result[0]) {
               throw new Error(`Failed to update component ${params.componentId}`);
             }
@@ -43801,11 +43749,11 @@ var init_postgresStorage = __esm({
       // ============= MODULE 3: COMPONENT DOCUMENTS =============
       async getComponentDocuments(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(componentDocuments).where(eq30(componentDocuments.componentId, componentId));
+        return await db12.select().from(componentDocuments).where(eq29(componentDocuments.componentId, componentId));
       }
       async getComponentDocument(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(componentDocuments).where(eq30(componentDocuments.id, id));
+        const result = await db12.select().from(componentDocuments).where(eq29(componentDocuments.id, id));
         return result[0];
       }
       async createComponentDocument(doc) {
@@ -43820,8 +43768,8 @@ var init_postgresStorage = __esm({
       }
       async updateComponentDocument(id, data) {
         const db12 = await getDb();
-        const existingDoc = await db12.select().from(componentDocuments).where(eq30(componentDocuments.id, id)).limit(1);
-        const result = await db12.update(componentDocuments).set(data).where(eq30(componentDocuments.id, id)).returning();
+        const existingDoc = await db12.select().from(componentDocuments).where(eq29(componentDocuments.id, id)).limit(1);
+        const result = await db12.update(componentDocuments).set(data).where(eq29(componentDocuments.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Component document ${id} not found`);
         }
@@ -43836,23 +43784,23 @@ var init_postgresStorage = __esm({
       }
       async deleteComponentDocument(id) {
         const db12 = await getDb();
-        await db12.delete(componentDocuments).where(eq30(componentDocuments.id, id));
+        await db12.delete(componentDocuments).where(eq29(componentDocuments.id, id));
       }
       // ── Job Work Instructions (mig 183) ─────────────────────────────────────────────────────────────
       // Every write is field-logged so it reaches the ships (ONE_WAY_SHORE_TO_SHIP, identity = the uuid).
       async getJobWorkInstructionFiles(vesselId) {
         const db12 = await getDb();
-        return db12.select().from(jobWorkInstructionFiles).where(and24(eq30(jobWorkInstructionFiles.vesselId, vesselId), eq30(jobWorkInstructionFiles.isDeleted, false))).orderBy(asc5(jobWorkInstructionFiles.fileName));
+        return db12.select().from(jobWorkInstructionFiles).where(and23(eq29(jobWorkInstructionFiles.vesselId, vesselId), eq29(jobWorkInstructionFiles.isDeleted, false))).orderBy(asc5(jobWorkInstructionFiles.fileName));
       }
       async getJobWorkInstructionFile(jwfuuid) {
         const db12 = await getDb();
-        return (await db12.select().from(jobWorkInstructionFiles).where(eq30(jobWorkInstructionFiles.jwfuuid, jwfuuid)).limit(1))[0];
+        return (await db12.select().from(jobWorkInstructionFiles).where(eq29(jobWorkInstructionFiles.jwfuuid, jwfuuid)).limit(1))[0];
       }
       async findJobWorkInstructionFileByName(vesselId, fileName) {
         const db12 = await getDb();
-        return (await db12.select().from(jobWorkInstructionFiles).where(and24(
-          eq30(jobWorkInstructionFiles.vesselId, vesselId),
-          eq30(jobWorkInstructionFiles.isDeleted, false),
+        return (await db12.select().from(jobWorkInstructionFiles).where(and23(
+          eq29(jobWorkInstructionFiles.vesselId, vesselId),
+          eq29(jobWorkInstructionFiles.isDeleted, false),
           sql23`lower(${jobWorkInstructionFiles.fileName}) = lower(${fileName})`
         )).limit(1))[0];
       }
@@ -43868,7 +43816,7 @@ var init_postgresStorage = __esm({
       }
       async getJobWorkInstructionLinks(jobId, includeRemoved = false) {
         const db12 = await getDb();
-        const rows = await db12.select({ link: jobWorkInstructionLinks, file: jobWorkInstructionFiles }).from(jobWorkInstructionLinks).leftJoin(jobWorkInstructionFiles, eq30(jobWorkInstructionFiles.jwfuuid, jobWorkInstructionLinks.fileUuid)).where(includeRemoved ? eq30(jobWorkInstructionLinks.jobId, jobId) : and24(eq30(jobWorkInstructionLinks.jobId, jobId), eq30(jobWorkInstructionLinks.isDeleted, false))).orderBy(asc5(jobWorkInstructionLinks.attachedAt));
+        const rows = await db12.select({ link: jobWorkInstructionLinks, file: jobWorkInstructionFiles }).from(jobWorkInstructionLinks).leftJoin(jobWorkInstructionFiles, eq29(jobWorkInstructionFiles.jwfuuid, jobWorkInstructionLinks.fileUuid)).where(includeRemoved ? eq29(jobWorkInstructionLinks.jobId, jobId) : and23(eq29(jobWorkInstructionLinks.jobId, jobId), eq29(jobWorkInstructionLinks.isDeleted, false))).orderBy(asc5(jobWorkInstructionLinks.attachedAt));
         return rows.map((r) => ({ ...r.link, file: r.file }));
       }
       /** Display names for user ids (master_users.id = the SAILERP user id carried in x-user-id). Unknown ids are absent. */
@@ -43883,11 +43831,11 @@ var init_postgresStorage = __esm({
       }
       async getJobWorkInstructionLink(jwluuid) {
         const db12 = await getDb();
-        return (await db12.select().from(jobWorkInstructionLinks).where(eq30(jobWorkInstructionLinks.jwluuid, jwluuid)).limit(1))[0];
+        return (await db12.select().from(jobWorkInstructionLinks).where(eq29(jobWorkInstructionLinks.jwluuid, jwluuid)).limit(1))[0];
       }
       async findActiveJobWorkInstructionLink(jobId, fileUuid) {
         const db12 = await getDb();
-        return (await db12.select().from(jobWorkInstructionLinks).where(and24(eq30(jobWorkInstructionLinks.jobId, jobId), eq30(jobWorkInstructionLinks.fileUuid, fileUuid), eq30(jobWorkInstructionLinks.isDeleted, false))).limit(1))[0];
+        return (await db12.select().from(jobWorkInstructionLinks).where(and23(eq29(jobWorkInstructionLinks.jobId, jobId), eq29(jobWorkInstructionLinks.fileUuid, fileUuid), eq29(jobWorkInstructionLinks.isDeleted, false))).limit(1))[0];
       }
       async createJobWorkInstructionLink(data) {
         const db12 = await getDb();
@@ -43903,7 +43851,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const before = await this.getJobWorkInstructionLink(jwluuid);
         if (!before) throw new Error(`Work Instruction link ${jwluuid} not found`);
-        const [row] = await db12.update(jobWorkInstructionLinks).set({ isDeleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actorUuid2 }).where(eq30(jobWorkInstructionLinks.jwluuid, jwluuid)).returning();
+        const [row] = await db12.update(jobWorkInstructionLinks).set({ isDeleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actorUuid2 }).where(eq29(jobWorkInstructionLinks.jwluuid, jwluuid)).returning();
         try {
           await logFieldChanges("job_work_instruction_links", row.jwluuid, row.vesselId, before, row, actorUuid2 || "system");
         } catch (e) {
@@ -43914,14 +43862,14 @@ var init_postgresStorage = __esm({
       // ============= MODULE 3: COMPONENT CLASS REGULATORY =============
       async getComponentClassRegulatory(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(componentClassRegulatory).where(and24(
-          eq30(componentClassRegulatory.componentId, componentId),
-          or8(isNull6(componentClassRegulatory.isDeleted), eq30(componentClassRegulatory.isDeleted, false))
+        return await db12.select().from(componentClassRegulatory).where(and23(
+          eq29(componentClassRegulatory.componentId, componentId),
+          or8(isNull6(componentClassRegulatory.isDeleted), eq29(componentClassRegulatory.isDeleted, false))
         ));
       }
       async getComponentClassRegulatoryItem(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(componentClassRegulatory).where(eq30(componentClassRegulatory.id, id));
+        const result = await db12.select().from(componentClassRegulatory).where(eq29(componentClassRegulatory.id, id));
         return result[0];
       }
       async createComponentClassRegulatory(item) {
@@ -43931,7 +43879,7 @@ var init_postgresStorage = __esm({
       }
       async updateComponentClassRegulatory(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(componentClassRegulatory).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(componentClassRegulatory.id, id)).returning();
+        const result = await db12.update(componentClassRegulatory).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(componentClassRegulatory.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Component class regulatory ${id} not found`);
         }
@@ -43939,57 +43887,57 @@ var init_postgresStorage = __esm({
       }
       async deleteComponentClassRegulatory(id) {
         const db12 = await getDb();
-        await db12.delete(componentClassRegulatory).where(eq30(componentClassRegulatory.id, id));
+        await db12.delete(componentClassRegulatory).where(eq29(componentClassRegulatory.id, id));
       }
       // ============= MODULE 3: COMPONENT MAINTENANCE HISTORY (IMMUTABLE) =============
       async getAllComponentMaintenanceHistory(vesselCode) {
         const db12 = await getDb();
         if (vesselCode) {
-          return await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.vesselCode, vesselCode))).orderBy(desc5(componentMaintenanceHistory.createdAt));
+          return await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.vesselCode, vesselCode))).orderBy(desc5(componentMaintenanceHistory.createdAt));
         }
         return await db12.select().from(componentMaintenanceHistory).where(visibleMaintenanceHistory).orderBy(desc5(componentMaintenanceHistory.createdAt));
       }
       async getComponentMaintenanceHistory(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.componentId, componentId))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
+        return await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.componentId, componentId))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
       }
       async getComponentMaintenanceHistoryByCode(componentCode, vesselCode) {
         const db12 = await getDb();
-        return await db12.select().from(componentMaintenanceHistory).where(and24(
+        return await db12.select().from(componentMaintenanceHistory).where(and23(
           visibleMaintenanceHistory,
-          eq30(componentMaintenanceHistory.componentCode, componentCode),
-          eq30(componentMaintenanceHistory.vesselCode, vesselCode)
+          eq29(componentMaintenanceHistory.componentCode, componentCode),
+          eq29(componentMaintenanceHistory.vesselCode, vesselCode)
         )).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
       }
       async getMaintenanceHistoryByJobId(jobId) {
         const db12 = await getDb();
-        return await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.jobId, jobId))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
+        return await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.jobId, jobId))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
       }
       async getMaintenanceHistoryByJobCode(jobCode) {
         const db12 = await getDb();
-        return await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.jobCode, jobCode))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
+        return await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.jobCode, jobCode))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
       }
       async getComponentMaintenanceHistoryItem(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.id, id)));
+        const result = await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.id, id)));
         return result[0];
       }
       async getMaintenanceHistoryByWorkOrderId(workOrderId) {
         const db12 = await getDb();
-        const result = await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.workOrderId, workOrderId)));
+        const result = await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.workOrderId, workOrderId)));
         return result[0];
       }
       async getMaintenanceHistoryByVessel(vesselId) {
         const db12 = await getDb();
-        const history3 = await db12.select().from(componentMaintenanceHistory).where(and24(visibleMaintenanceHistory, eq30(componentMaintenanceHistory.vesselCode, vesselId))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
+        const history3 = await db12.select().from(componentMaintenanceHistory).where(and23(visibleMaintenanceHistory, eq29(componentMaintenanceHistory.vesselCode, vesselId))).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
         if (history3.length === 0) return [];
         const workOrderIds = Array.from(new Set(history3.map((h) => h.workOrderId)));
         const anomalies = await db12.select({
           workOrderId: workOrderAnomalies.workOrderId,
           daysLate: workOrderAnomalies.daysLate
         }).from(workOrderAnomalies).where(
-          and24(
-            eq30(workOrderAnomalies.anomalyType, "BACKDATING"),
+          and23(
+            eq29(workOrderAnomalies.anomalyType, "BACKDATING"),
             sql23`${workOrderAnomalies.workOrderId} = ANY(ARRAY[${sql23.join(workOrderIds.map((id) => sql23`${id}`), sql23`, `)}]::text[])`
           )
         );
@@ -44010,18 +43958,18 @@ var init_postgresStorage = __esm({
       // ============= MODULE 3: COMPONENT REQUISITIONS =============
       async getComponentRequisitions(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(componentRequisitions).where(eq30(componentRequisitions.componentId, componentId)).orderBy(desc5(componentRequisitions.createdAt));
+        return await db12.select().from(componentRequisitions).where(eq29(componentRequisitions.componentId, componentId)).orderBy(desc5(componentRequisitions.createdAt));
       }
       async getAllComponentRequisitions(vesselCode) {
         const db12 = await getDb();
         if (vesselCode) {
-          return await db12.select().from(componentRequisitions).where(eq30(componentRequisitions.vesselCode, vesselCode)).orderBy(desc5(componentRequisitions.createdAt));
+          return await db12.select().from(componentRequisitions).where(eq29(componentRequisitions.vesselCode, vesselCode)).orderBy(desc5(componentRequisitions.createdAt));
         }
         return await db12.select().from(componentRequisitions).orderBy(desc5(componentRequisitions.createdAt));
       }
       async getComponentRequisitionItem(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(componentRequisitions).where(eq30(componentRequisitions.id, id));
+        const result = await db12.select().from(componentRequisitions).where(eq29(componentRequisitions.id, id));
         return result[0];
       }
       async createComponentRequisition(item) {
@@ -44037,7 +43985,7 @@ var init_postgresStorage = __esm({
       async updateComponentRequisition(id, data) {
         const db12 = await getDb();
         const existingReq = await this.getComponentRequisitionItem(id);
-        const result = await db12.update(componentRequisitions).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(componentRequisitions.id, id)).returning();
+        const result = await db12.update(componentRequisitions).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(componentRequisitions.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Component requisition ${id} not found`);
         }
@@ -44052,7 +44000,7 @@ var init_postgresStorage = __esm({
       }
       async deleteComponentRequisition(id) {
         const db12 = await getDb();
-        await db12.delete(componentRequisitions).where(eq30(componentRequisitions.id, id));
+        await db12.delete(componentRequisitions).where(eq29(componentRequisitions.id, id));
       }
       // ============= MODULE 3: RUNNING HOURS AUDIT =============
       async createRunningHoursAudit(audit3) {
@@ -44081,7 +44029,7 @@ var init_postgresStorage = __esm({
       }
       async refreshRhJobEstimatesForMaster(componentId) {
         const db12 = await getDb();
-        const [master2] = await db12.select().from(components).where(or8(eq30(components.cuuid, componentId), eq30(components.id, componentId))).limit(1);
+        const [master2] = await db12.select().from(components).where(or8(eq29(components.cuuid, componentId), eq29(components.id, componentId))).limit(1);
         if (!master2 || master2.rhCounterType !== "MASTER" || !master2.vesselId) return;
         const candidateColumns = {
           juuid: jobs.juuid,
@@ -44093,43 +44041,43 @@ var init_postgresStorage = __esm({
           counterSource: components.rhCounterSource
         };
         const masterMatches = or8(
-          eq30(components.cuuid, master2.cuuid),
-          eq30(components.rhMasterComponentId, master2.cuuid),
-          eq30(components.rhMasterComponentId, master2.id),
-          master2.componentCode ? eq30(components.rhCounterSource, master2.componentCode) : sql23`false`
+          eq29(components.cuuid, master2.cuuid),
+          eq29(components.rhMasterComponentId, master2.cuuid),
+          eq29(components.rhMasterComponentId, master2.id),
+          master2.componentCode ? eq29(components.rhCounterSource, master2.componentCode) : sql23`false`
         );
-        const candidates = await db12.select(candidateColumns).from(jobs).innerJoin(components, and24(
-          eq30(components.vesselId, jobs.vesselId),
+        const candidates = await db12.select(candidateColumns).from(jobs).innerJoin(components, and23(
+          eq29(components.vesselId, jobs.vesselId),
           or8(
-            eq30(components.cuuid, jobs.componentId),
-            eq30(components.id, jobs.componentId)
+            eq29(components.cuuid, jobs.componentId),
+            eq29(components.id, jobs.componentId)
           )
-        )).where(and24(
-          eq30(jobs.vesselId, master2.vesselId),
+        )).where(and23(
+          eq29(jobs.vesselId, master2.vesselId),
           inArray6(jobs.maintenanceBasis, ["Running Hours", "Dual Frequency"]),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
           masterMatches
         ));
-        const linkedCandidates = await db12.select(candidateColumns).from(jobComponentLinks).innerJoin(jobs, eq30(jobComponentLinks.jobId, jobs.juuid)).innerJoin(components, and24(
-          eq30(jobComponentLinks.componentId, components.cuuid),
-          eq30(components.vesselId, jobs.vesselId)
-        )).where(and24(
-          eq30(jobs.vesselId, master2.vesselId),
-          eq30(jobComponentLinks.vesselId, master2.vesselId),
+        const linkedCandidates = await db12.select(candidateColumns).from(jobComponentLinks).innerJoin(jobs, eq29(jobComponentLinks.jobId, jobs.juuid)).innerJoin(components, and23(
+          eq29(jobComponentLinks.componentId, components.cuuid),
+          eq29(components.vesselId, jobs.vesselId)
+        )).where(and23(
+          eq29(jobs.vesselId, master2.vesselId),
+          eq29(jobComponentLinks.vesselId, master2.vesselId),
           inArray6(jobs.maintenanceBasis, ["Running Hours", "Dual Frequency"]),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
-          or8(eq30(jobComponentLinks.isDeleted, false), isNull6(jobComponentLinks.isDeleted)),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
+          or8(eq29(jobComponentLinks.isDeleted, false), isNull6(jobComponentLinks.isDeleted)),
           masterMatches
         ));
-        const codeOnlyCandidates = await db12.select(candidateColumns).from(jobs).innerJoin(components, and24(
-          eq30(components.vesselId, jobs.vesselId),
-          eq30(components.componentCode, jobs.componentCode),
-          or8(eq30(components.isDeleted, false), isNull6(components.isDeleted))
-        )).where(and24(
-          eq30(jobs.vesselId, master2.vesselId),
+        const codeOnlyCandidates = await db12.select(candidateColumns).from(jobs).innerJoin(components, and23(
+          eq29(components.vesselId, jobs.vesselId),
+          eq29(components.componentCode, jobs.componentCode),
+          or8(eq29(components.isDeleted, false), isNull6(components.isDeleted))
+        )).where(and23(
+          eq29(jobs.vesselId, master2.vesselId),
           isNull6(jobs.componentId),
           inArray6(jobs.maintenanceBasis, ["Running Hours", "Dual Frequency"]),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
           masterMatches,
           sql23`NOT EXISTS (
           SELECT 1 FROM job_component_links jcl
@@ -44170,11 +44118,11 @@ var init_postgresStorage = __esm({
         for (const juuid of Array.from(eligibleJobIds)) {
           try {
             await db12.transaction(async (tx) => {
-              const [job] = await tx.select().from(jobs).where(eq30(jobs.juuid, juuid)).for("update");
+              const [job] = await tx.select().from(jobs).where(eq29(jobs.juuid, juuid)).for("update");
               if (!job?.lastDoneDate || job.lastDoneRH == null || job.nextDueRH == null) return;
-              const audits = await tx.select().from(runningHoursAudit).where(and24(
-                eq30(runningHoursAudit.componentId, master2.cuuid),
-                or8(eq30(runningHoursAudit.isDeleted, false), isNull6(runningHoursAudit.isDeleted))
+              const audits = await tx.select().from(runningHoursAudit).where(and23(
+                eq29(runningHoursAudit.componentId, master2.cuuid),
+                or8(eq29(runningHoursAudit.isDeleted, false), isNull6(runningHoursAudit.isDeleted))
               ));
               const estimate = estimateRhDueDate(job.lastDoneDate, job.intervalRunningHour, audits);
               const rate = estimate.averagePerDay == null ? null : String(estimate.averagePerDay);
@@ -44184,7 +44132,7 @@ var init_postgresStorage = __esm({
                 rhAveragePerDay: rate,
                 rhEstimateBasis: estimate.basis,
                 updatedAt: /* @__PURE__ */ new Date()
-              }).where(eq30(jobs.juuid, juuid));
+              }).where(eq29(jobs.juuid, juuid));
             });
           } catch (err2) {
             console.error(`[RH estimate] Could not refresh Job ${juuid}:`, err2);
@@ -44193,16 +44141,16 @@ var init_postgresStorage = __esm({
       }
       async getEarliestAuditTimestamp(vesselId) {
         const db12 = await getDb();
-        const result = await db12.select({ earliest: sql23`MIN(${runningHoursAudit.enteredAtUTC})` }).from(runningHoursAudit).where(eq30(runningHoursAudit.vesselId, vesselId));
+        const result = await db12.select({ earliest: sql23`MIN(${runningHoursAudit.enteredAtUTC})` }).from(runningHoursAudit).where(eq29(runningHoursAudit.vesselId, vesselId));
         return result[0]?.earliest || null;
       }
       async getRunningHoursAudits(componentId, limit) {
         const db12 = await getDb();
         const comp = await this.getComponent(componentId);
         const resolvedId = comp ? comp.cuuid : componentId;
-        let query = db12.select().from(runningHoursAudit).where(and24(
-          or8(eq30(runningHoursAudit.componentId, resolvedId), eq30(runningHoursAudit.componentId, componentId)),
-          or8(eq30(runningHoursAudit.isDeleted, false), isNull6(runningHoursAudit.isDeleted))
+        let query = db12.select().from(runningHoursAudit).where(and23(
+          or8(eq29(runningHoursAudit.componentId, resolvedId), eq29(runningHoursAudit.componentId, componentId)),
+          or8(eq29(runningHoursAudit.isDeleted, false), isNull6(runningHoursAudit.isDeleted))
         )).orderBy(desc5(runningHoursAudit.enteredAtUTC));
         if (limit) {
           return await query.limit(limit);
@@ -44213,8 +44161,8 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const comp = await this.getComponent(componentId);
         const resolvedId = comp ? comp.cuuid : componentId;
-        return await db12.select().from(runningHoursAudit).where(and24(
-          or8(eq30(runningHoursAudit.componentId, resolvedId), eq30(runningHoursAudit.componentId, componentId)),
+        return await db12.select().from(runningHoursAudit).where(and23(
+          or8(eq29(runningHoursAudit.componentId, resolvedId), eq29(runningHoursAudit.componentId, componentId)),
           gte2(runningHoursAudit.enteredAtUTC, startDate),
           lte2(runningHoursAudit.enteredAtUTC, endDate)
         )).orderBy(desc5(runningHoursAudit.enteredAtUTC));
@@ -44225,8 +44173,8 @@ var init_postgresStorage = __esm({
         const resolvedId = comp ? comp.cuuid : componentId;
         const result = await db12.select({
           total: sql23`COALESCE(SUM(CASE WHEN (CAST(${runningHoursAudit.newRH} AS numeric) - CAST(${runningHoursAudit.previousRH} AS numeric)) > 0 THEN (CAST(${runningHoursAudit.newRH} AS numeric) - CAST(${runningHoursAudit.previousRH} AS numeric)) ELSE 0 END), 0)`
-        }).from(runningHoursAudit).where(and24(
-          or8(eq30(runningHoursAudit.componentId, resolvedId), eq30(runningHoursAudit.componentId, componentId)),
+        }).from(runningHoursAudit).where(and23(
+          or8(eq29(runningHoursAudit.componentId, resolvedId), eq29(runningHoursAudit.componentId, componentId)),
           gte2(runningHoursAudit.enteredAtUTC, startDate),
           lte2(runningHoursAudit.enteredAtUTC, endDate)
         ));
@@ -44238,11 +44186,11 @@ var init_postgresStorage = __esm({
         const resolvedId = comp ? comp.cuuid : componentId;
         const parsedDateExpr = readingDayLocalExpr();
         const targetDay = targetReadingDay(targetDate);
-        const idCondition = or8(eq30(runningHoursAudit.componentId, resolvedId), eq30(runningHoursAudit.componentId, componentId));
+        const idCondition = or8(eq29(runningHoursAudit.componentId, resolvedId), eq29(runningHoursAudit.componentId, componentId));
         const result = await db12.select({
           runningHours: runningHoursAudit.cumulativeRH,
           enteredAtUTC: runningHoursAudit.enteredAtUTC
-        }).from(runningHoursAudit).where(and24(
+        }).from(runningHoursAudit).where(and23(
           idCondition,
           sql23`${parsedDateExpr} <= ${targetDay}::date`
         )).orderBy(sql23`${parsedDateExpr} DESC`).limit(1);
@@ -44256,7 +44204,7 @@ var init_postgresStorage = __esm({
         const fallback = await db12.select({
           runningHours: runningHoursAudit.cumulativeRH,
           enteredAtUTC: runningHoursAudit.enteredAtUTC
-        }).from(runningHoursAudit).where(and24(
+        }).from(runningHoursAudit).where(and23(
           idCondition,
           sql23`${parsedDateExpr} > ${targetDay}::date`
         )).orderBy(sql23`${parsedDateExpr} ASC`).limit(1);
@@ -44272,19 +44220,19 @@ var init_postgresStorage = __esm({
       // ============= MODULE 4: JOBS =============
       async getJobs(vesselId, componentId, vesselIds) {
         const db12 = await getDb();
-        const notDeleted2 = or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted));
+        const notDeleted2 = or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted));
         if (vesselIds && vesselIds.length > 0) {
-          return await db12.select().from(jobs).where(and24(
+          return await db12.select().from(jobs).where(and23(
             inArray6(jobs.vesselId, vesselIds),
-            eq30(jobs.dataScope, "vessel"),
+            eq29(jobs.dataScope, "vessel"),
             notDeleted2
           )).orderBy(asc5(jobs.jobNo));
         }
         if (vesselId && vesselId !== "all" && componentId) {
-          const directJobs = await db12.select().from(jobs).where(and24(
-            eq30(jobs.vesselId, vesselId),
-            eq30(jobs.componentId, componentId),
-            eq30(jobs.dataScope, "vessel"),
+          const directJobs = await db12.select().from(jobs).where(and23(
+            eq29(jobs.vesselId, vesselId),
+            eq29(jobs.componentId, componentId),
+            eq29(jobs.dataScope, "vessel"),
             notDeleted2
           )).orderBy(asc5(jobs.jobNo));
           const linkedJobIds = await this.getJobComponentLinksByComponent(componentId);
@@ -44309,29 +44257,29 @@ var init_postgresStorage = __esm({
           );
         }
         if (vesselId && vesselId !== "all") {
-          return await db12.select().from(jobs).where(and24(
-            eq30(jobs.vesselId, vesselId),
-            eq30(jobs.dataScope, "vessel"),
+          return await db12.select().from(jobs).where(and23(
+            eq29(jobs.vesselId, vesselId),
+            eq29(jobs.dataScope, "vessel"),
             notDeleted2
           )).orderBy(asc5(jobs.jobNo));
         }
-        return await db12.select().from(jobs).where(and24(eq30(jobs.dataScope, "vessel"), notDeleted2)).orderBy(asc5(jobs.jobNo));
+        return await db12.select().from(jobs).where(and23(eq29(jobs.dataScope, "vessel"), notDeleted2)).orderBy(asc5(jobs.jobNo));
       }
       async getJob(id) {
         const db12 = await getDb();
         const result = await db12.select().from(jobs).where(
-          and24(
-            or8(eq30(jobs.juuid, id), eq30(jobs.id, id)),
-            or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+          and23(
+            or8(eq29(jobs.juuid, id), eq29(jobs.id, id)),
+            or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
           )
         );
         return result[0];
       }
       async getJobByJobNo(jobNo) {
         const db12 = await getDb();
-        const result = await db12.select().from(jobs).where(and24(
-          eq30(jobs.jobNo, jobNo),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+        const result = await db12.select().from(jobs).where(and23(
+          eq29(jobs.jobNo, jobNo),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
         ));
         return result[0];
       }
@@ -44356,9 +44304,9 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const safeData = { ...data };
         if (Object.prototype.hasOwnProperty.call(safeData, "officeReviewerRoleRuids")) {
-          const existing = (await db12.select().from(jobs).where(and24(
-            or8(eq30(jobs.juuid, id), eq30(jobs.id, id)),
-            or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+          const existing = (await db12.select().from(jobs).where(and23(
+            or8(eq29(jobs.juuid, id), eq29(jobs.id, id)),
+            or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
           )).limit(1))[0];
           if (!existing) throw new Error(`Job ${id} not found`);
           safeData.officeReviewerRoleRuids = await this.validateJobReviewerSelection(
@@ -44370,9 +44318,9 @@ var init_postgresStorage = __esm({
             safeData.level2ReviewerRankId = null;
           }
         }
-        const result = await db12.update(jobs).set({ ...safeData, updatedAt: /* @__PURE__ */ new Date() }).where(and24(
-          or8(eq30(jobs.juuid, id), eq30(jobs.id, id)),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+        const result = await db12.update(jobs).set({ ...safeData, updatedAt: /* @__PURE__ */ new Date() }).where(and23(
+          or8(eq29(jobs.juuid, id), eq29(jobs.id, id)),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
         )).returning();
         if (!result[0]) {
           throw new Error(`Job ${id} not found`);
@@ -44384,9 +44332,9 @@ var init_postgresStorage = __esm({
         try {
           const retained = new Set(normalizeOfficeReviewerRoles(existing));
           const additions = Array.isArray(value) ? value.filter((id) => !retained.has(id)) : [];
-          const active3 = additions.length ? await db12.select({ ruid: admnRoleMaster.ruid }).from(admnRoleMaster).where(and24(
-            eq30(admnRoleMaster.isActive, true),
-            or8(eq30(admnRoleMaster.isDeleted, false), isNull6(admnRoleMaster.isDeleted))
+          const active3 = additions.length ? await db12.select({ ruid: admnRoleMaster.ruid }).from(admnRoleMaster).where(and23(
+            eq29(admnRoleMaster.isActive, true),
+            or8(eq29(admnRoleMaster.isDeleted, false), isNull6(admnRoleMaster.isDeleted))
           )) : [];
           return validateOfficeReviewerRoles(value, existing, active3.map((role) => role.ruid));
         } catch (error) {
@@ -44396,9 +44344,9 @@ var init_postgresStorage = __esm({
       /** Atomic cycle-and-estimate write; retry against a fresh Job on a failed CAS. */
       async updateJobIfRhCycleUnchanged(id, previous, data) {
         const db12 = await getDb();
-        const result = await db12.update(jobs).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(and24(
-          eq30(jobs.juuid, id),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
+        const result = await db12.update(jobs).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(and23(
+          eq29(jobs.juuid, id),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted)),
           sql23`${jobs.lastDoneDate} IS NOT DISTINCT FROM ${previous.lastDoneDate ?? null}`,
           sql23`${jobs.lastDoneRH} IS NOT DISTINCT FROM ${previous.lastDoneRH ?? null}`,
           sql23`${jobs.nextDueRH} IS NOT DISTINCT FROM ${previous.nextDueRH ?? null}`,
@@ -44411,15 +44359,15 @@ var init_postgresStorage = __esm({
       async deleteJob(id) {
         const db12 = await getDb();
         const existing = await db12.select().from(jobs).where(
-          and24(
-            or8(eq30(jobs.juuid, id), eq30(jobs.id, id)),
-            or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+          and23(
+            or8(eq29(jobs.juuid, id), eq29(jobs.id, id)),
+            or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
           )
         );
         if (!existing[0]) {
           throw new Error(`Job ${id} not found`);
         }
-        const result = await db12.update(jobs).set({ isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(jobs.juuid, existing[0].juuid)).returning();
+        const result = await db12.update(jobs).set({ isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(jobs.juuid, existing[0].juuid)).returning();
         if (!result[0]) {
           throw new Error(`Job ${id} not found`);
         }
@@ -44444,7 +44392,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const results = [];
         for (const { jobNo, data } of updates) {
-          const result = await db12.update(jobs).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(jobs.jobNo, jobNo)).returning();
+          const result = await db12.update(jobs).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(jobs.jobNo, jobNo)).returning();
           if (result[0]) {
             results.push(result[0]);
           }
@@ -44458,7 +44406,7 @@ var init_postgresStorage = __esm({
         for (const job of jobList) {
           const existing = job.jobNo ? await this.getJobByJobNo(job.jobNo) : null;
           if (existing) {
-            await db12.update(jobs).set({ ...job, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(jobs.juuid, existing.juuid));
+            await db12.update(jobs).set({ ...job, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(jobs.juuid, existing.juuid));
             updated++;
           } else {
             const id = `JOB-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -44478,15 +44426,15 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let result;
         if (vesselId) {
-          result = await db12.select().from(jobs).where(and24(
+          result = await db12.select().from(jobs).where(and23(
             inArray6(jobs.jobNo, jobNos),
-            eq30(jobs.vesselId, vesselId),
-            or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+            eq29(jobs.vesselId, vesselId),
+            or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
           ));
         } else {
-          result = await db12.select().from(jobs).where(and24(
+          result = await db12.select().from(jobs).where(and23(
             inArray6(jobs.jobNo, jobNos),
-            or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+            or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
           ));
         }
         const map = /* @__PURE__ */ new Map();
@@ -44500,45 +44448,45 @@ var init_postgresStorage = __esm({
       // Full-row getWorkOrders here cost ~930 rows read per WO generated (perf probe 02-Sep-2026).
       async getWorkOrderNumbers(vesselId) {
         const db12 = await getDb();
-        const rows = vesselId ? await db12.select({ workOrderNo: workOrders.workOrderNo }).from(workOrders).where(eq30(workOrders.vesselId, vesselId)) : await db12.select({ workOrderNo: workOrders.workOrderNo }).from(workOrders);
+        const rows = vesselId ? await db12.select({ workOrderNo: workOrders.workOrderNo }).from(workOrders).where(eq29(workOrders.vesselId, vesselId)) : await db12.select({ workOrderNo: workOrders.workOrderNo }).from(workOrders);
         return rows.map((r) => r.workOrderNo).filter((n) => !!n);
       }
       async getWorkOrders(vesselId, vesselIds) {
         const db12 = await getDb();
         if (vesselIds && vesselIds.length > 0) {
-          return await db12.select().from(workOrders).where(and24(
+          return await db12.select().from(workOrders).where(and23(
             inArray6(workOrders.vesselId, vesselIds),
-            eq30(workOrders.dataScope, "vessel")
+            eq29(workOrders.dataScope, "vessel")
           )).orderBy(desc5(workOrders.createdAt));
         }
         if (vesselId && vesselId !== "all") {
-          return await db12.select().from(workOrders).where(and24(
-            eq30(workOrders.vesselId, vesselId),
-            eq30(workOrders.dataScope, "vessel")
+          return await db12.select().from(workOrders).where(and23(
+            eq29(workOrders.vesselId, vesselId),
+            eq29(workOrders.dataScope, "vessel")
           )).orderBy(desc5(workOrders.createdAt));
         }
-        return await db12.select().from(workOrders).where(eq30(workOrders.dataScope, "vessel")).orderBy(desc5(workOrders.createdAt));
+        return await db12.select().from(workOrders).where(eq29(workOrders.dataScope, "vessel")).orderBy(desc5(workOrders.createdAt));
       }
       async getWorkOrder(id) {
         const db12 = await getDb();
         const result = await db12.select().from(workOrders).where(
-          or8(eq30(workOrders.wouuid, id), eq30(workOrders.id, id))
+          or8(eq29(workOrders.wouuid, id), eq29(workOrders.id, id))
         );
         return result[0];
       }
       async getWorkOrderByWorkOrderNo(workOrderNo) {
         const db12 = await getDb();
-        const result = await db12.select().from(workOrders).where(eq30(workOrders.workOrderNo, workOrderNo));
+        const result = await db12.select().from(workOrders).where(eq29(workOrders.workOrderNo, workOrderNo));
         return result[0];
       }
       async getWorkOrderByCode(code) {
         const db12 = await getDb();
-        const result = await db12.select().from(workOrders).where(eq30(workOrders.workOrderNo, code));
+        const result = await db12.select().from(workOrders).where(eq29(workOrders.workOrderNo, code));
         return result[0];
       }
       async getWorkOrdersByJobId(jobId) {
         const db12 = await getDb();
-        return await db12.select().from(workOrders).where(eq30(workOrders.jobId, jobId)).orderBy(desc5(workOrders.createdAt));
+        return await db12.select().from(workOrders).where(eq29(workOrders.jobId, jobId)).orderBy(desc5(workOrders.createdAt));
       }
       async createWorkOrder(wo) {
         wo = withoutWorkOrderObservation(wo);
@@ -44561,7 +44509,7 @@ var init_postgresStorage = __esm({
             sanitizedData[field] = null;
           }
         }
-        const result = await db12.update(workOrders).set({ ...sanitizedData, updatedAt: /* @__PURE__ */ new Date() }).where(or8(eq30(workOrders.wouuid, id), eq30(workOrders.id, id))).returning();
+        const result = await db12.update(workOrders).set({ ...sanitizedData, updatedAt: /* @__PURE__ */ new Date() }).where(or8(eq29(workOrders.wouuid, id), eq29(workOrders.id, id))).returning();
         if (!result[0]) {
           throw new Error(`Work order ${id} not found`);
         }
@@ -44569,7 +44517,7 @@ var init_postgresStorage = __esm({
       }
       async deleteWorkOrder(id) {
         const db12 = await getDb();
-        await db12.delete(workOrders).where(or8(eq30(workOrders.wouuid, id), eq30(workOrders.id, id)));
+        await db12.delete(workOrders).where(or8(eq29(workOrders.wouuid, id), eq29(workOrders.id, id)));
       }
       async bulkCreateWorkOrders(woList) {
         if (woList.length === 0) return [];
@@ -44593,9 +44541,9 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let results;
         if (vesselId) {
-          results = await db12.select().from(workOrders).where(and24(
+          results = await db12.select().from(workOrders).where(and23(
             inArray6(workOrders.templateId, templateIds),
-            eq30(workOrders.vesselId, vesselId)
+            eq29(workOrders.vesselId, vesselId)
           ));
         } else {
           results = await db12.select().from(workOrders).where(inArray6(workOrders.templateId, templateIds));
@@ -44611,13 +44559,13 @@ var init_postgresStorage = __esm({
       // Fleet Work Orders
       async getFleetWorkOrders() {
         const db12 = await getDb();
-        return await db12.select().from(workOrders).where(eq30(workOrders.dataScope, "fleet")).orderBy(desc5(workOrders.createdAt));
+        return await db12.select().from(workOrders).where(eq29(workOrders.dataScope, "fleet")).orderBy(desc5(workOrders.createdAt));
       }
       async getFleetWorkOrder(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(workOrders).where(and24(
-          or8(eq30(workOrders.wouuid, id), eq30(workOrders.id, id)),
-          eq30(workOrders.dataScope, "fleet")
+        const result = await db12.select().from(workOrders).where(and23(
+          or8(eq29(workOrders.wouuid, id), eq29(workOrders.id, id)),
+          eq29(workOrders.dataScope, "fleet")
         ));
         return result[0];
       }
@@ -44643,40 +44591,40 @@ var init_postgresStorage = __esm({
       // ============= MODULE 7: SPARES =============
       async getAllSpares() {
         const db12 = await getDb();
-        return await db12.select().from(spares).where(and24(
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+        return await db12.select().from(spares).where(and23(
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         ));
       }
       async getSpares(vesselId, vesselIds) {
         const db12 = await getDb();
         if (vesselIds && vesselIds.length > 0) {
-          return await db12.select().from(spares).where(and24(
+          return await db12.select().from(spares).where(and23(
             inArray6(spares.vesselId, vesselIds),
-            eq30(spares.dataScope, "vessel"),
-            eq30(spares.deleted, false),
-            or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+            eq29(spares.dataScope, "vessel"),
+            eq29(spares.deleted, false),
+            or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
           ));
         }
         if (!vesselId || vesselId === "all") {
-          return await db12.select().from(spares).where(and24(
-            eq30(spares.dataScope, "vessel"),
-            eq30(spares.deleted, false),
-            or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+          return await db12.select().from(spares).where(and23(
+            eq29(spares.dataScope, "vessel"),
+            eq29(spares.deleted, false),
+            or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
           ));
         }
-        return await db12.select().from(spares).where(and24(
-          eq30(spares.vesselId, vesselId),
-          eq30(spares.dataScope, "vessel"),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+        return await db12.select().from(spares).where(and23(
+          eq29(spares.vesselId, vesselId),
+          eq29(spares.dataScope, "vessel"),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         ));
       }
       async getSpare(id) {
         const db12 = await getDb();
         const numId = Number(id);
         const result = await db12.select().from(spares).where(
-          or8(eq30(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(spares.id, numId)] : [])
+          or8(eq29(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(spares.id, numId)] : [])
         );
         return result[0];
       }
@@ -44788,12 +44736,12 @@ var init_postgresStorage = __esm({
         const updatedSpare = await db12.transaction(async (tx) => {
           let auditSpare = existingSpare;
           if (touchesClassification) {
-            const [locked] = await tx.select().from(spares).where(or8(eq30(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(spares.id, numId)] : [])).for("update");
+            const [locked] = await tx.select().from(spares).where(or8(eq29(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(spares.id, numId)] : [])).for("update");
             if (!locked) throw new Error(`Spare ${id} not found`);
             Object.assign(updateData, await classificationForWrite2(classificationPatch2, locked, false, tx));
             auditSpare = locked;
           }
-          const result = await tx.update(spares).set(updateData).where(or8(eq30(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(spares.id, numId)] : [])).returning();
+          const result = await tx.update(spares).set(updateData).where(or8(eq29(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(spares.id, numId)] : [])).returning();
           if (!result[0]) {
             throw new Error(`Spare ${id} not found`);
           }
@@ -44808,18 +44756,18 @@ var init_postgresStorage = __esm({
             );
             if (locationChanged && stockTargets.length > 0) {
               const activeLocationIds = stockTargets.map((t) => t.locationId);
-              const allStockRows = await tx.select().from(spareLocationStock).where(eq30(spareLocationStock.spareId, updated.id));
+              const allStockRows = await tx.select().from(spareLocationStock).where(eq29(spareLocationStock.spareId, updated.id));
               for (const row of allStockRows) {
                 if (activeLocationIds.includes(row.locationId)) continue;
-                const evidence = await tx.select({ id: inventoryTransactions.id }).from(inventoryTransactions).where(and24(
-                  eq30(inventoryTransactions.spareId, updated.id),
-                  eq30(inventoryTransactions.locationId, row.locationId)
+                const evidence = await tx.select({ id: inventoryTransactions.id }).from(inventoryTransactions).where(and23(
+                  eq29(inventoryTransactions.spareId, updated.id),
+                  eq29(inventoryTransactions.locationId, row.locationId)
                 )).limit(1);
                 if (evidence.length > 0) continue;
                 await tx.delete(spareLocationStock).where(
-                  and24(
-                    eq30(spareLocationStock.spareId, updated.id),
-                    eq30(spareLocationStock.locationId, row.locationId)
+                  and23(
+                    eq29(spareLocationStock.spareId, updated.id),
+                    eq29(spareLocationStock.locationId, row.locationId)
                   )
                 );
               }
@@ -44864,7 +44812,7 @@ var init_postgresStorage = __esm({
           throw new Error(`Spare ${id} not found`);
         }
         const numId = Number(id);
-        await db12.update(spares).set({ deleted: true, isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(or8(eq30(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(spares.id, numId)] : []));
+        await db12.update(spares).set({ deleted: true, isDeleted: true, isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(or8(eq29(spares.suuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(spares.id, numId)] : []));
         if (existingSpare) {
           try {
             await logSoftDelete("spares", existingSpare.suuid, existingSpare.vesselId || null, userId);
@@ -44931,7 +44879,7 @@ var init_postgresStorage = __esm({
             rob: newRob,
             robLocationA: newRobA < 0 ? 0 : newRobA,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           await this.createSpareHistory({
             timestampUTC: /* @__PURE__ */ new Date(),
             vesselId: spare.vesselId || "V001",
@@ -44993,7 +44941,7 @@ var init_postgresStorage = __esm({
             robLocationA: newRobA,
             robLocationB: newRobB,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           await this.createSpareHistory({
             timestampUTC: /* @__PURE__ */ new Date(),
             vesselId: spare.vesselId || "V001",
@@ -45052,7 +45000,7 @@ var init_postgresStorage = __esm({
             robLocationB: newRobB,
             lastOrderDate: dateLocal ?? null,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           await this.createSpareHistory({
             timestampUTC: /* @__PURE__ */ new Date(),
             vesselId: spare.vesselId || "V001",
@@ -45116,7 +45064,7 @@ var init_postgresStorage = __esm({
             robLocationA: newLocA,
             robLocationB: newLocB,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           await this.createSpareHistory({
             timestampUTC: /* @__PURE__ */ new Date(),
             vesselId: spare.vesselId || "V001",
@@ -45176,7 +45124,7 @@ var init_postgresStorage = __esm({
             robLocationA: newLocA,
             robLocationB: newLocB,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           if (isTrueTransfer) {
             const transferQty = Math.abs(deltaA);
             const fromLocation = deltaA < 0 ? "A" : "B";
@@ -45261,7 +45209,7 @@ var init_postgresStorage = __esm({
             robLocationA: newRobA,
             lastOrderDate: dateLocal ?? null,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           await this.createSpareHistory({
             timestampUTC: /* @__PURE__ */ new Date(),
             vesselId: spare.vesselId || "V001",
@@ -45306,7 +45254,7 @@ var init_postgresStorage = __esm({
             rob: newRob,
             robLocationA: newRobA,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(spares.suuid, spare.suuid)).returning();
+          }).where(eq29(spares.suuid, spare.suuid)).returning();
           await this.createSpareHistory({
             timestampUTC: /* @__PURE__ */ new Date(),
             vesselId: spare.vesselId || "V001",
@@ -45369,13 +45317,13 @@ var init_postgresStorage = __esm({
       // Fleet Spares - New fleet_spares table methods
       async getFleetSparesFromTable() {
         const db12 = await getDb();
-        return await db12.select().from(fleetSpares).where(eq30(fleetSpares.isDeleted, false));
+        return await db12.select().from(fleetSpares).where(eq29(fleetSpares.isDeleted, false));
       }
       async getFleetSpareFromTable(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleetSpares).where(and24(
-          eq30(fleetSpares.id, id),
-          eq30(fleetSpares.isDeleted, false)
+        const result = await db12.select().from(fleetSpares).where(and23(
+          eq29(fleetSpares.id, id),
+          eq29(fleetSpares.isDeleted, false)
         ));
         return result[0];
       }
@@ -45392,36 +45340,36 @@ var init_postgresStorage = __esm({
       async updateFleetSpareInTable(id, data) {
         const db12 = await getDb();
         const { classificationForWrite: classificationForWrite2 } = await Promise.resolve().then(() => (init_classification(), classification_exports));
-        const [saved2] = await db12.select().from(fleetSpares).where(eq30(fleetSpares.id, id));
+        const [saved2] = await db12.select().from(fleetSpares).where(eq29(fleetSpares.id, id));
         const classification = await classificationForWrite2(data, saved2);
-        const result = await db12.update(fleetSpares).set({ ...data, ...classification, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleetSpares.id, id)).returning();
+        const result = await db12.update(fleetSpares).set({ ...data, ...classification, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleetSpares.id, id)).returning();
         return result[0];
       }
       async deleteFleetSpareFromTable(id) {
         const db12 = await getDb();
-        await db12.update(fleetSpares).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(fleetSpares.id, id));
+        await db12.update(fleetSpares).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(fleetSpares.id, id));
       }
       async getFleetSpareByPartCode(partCode) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleetSpares).where(and24(
-          eq30(fleetSpares.partCode, partCode),
-          eq30(fleetSpares.isDeleted, false)
+        const result = await db12.select().from(fleetSpares).where(and23(
+          eq29(fleetSpares.partCode, partCode),
+          eq29(fleetSpares.isDeleted, false)
         ));
         return result[0];
       }
       // Legacy Fleet Spares (spares table with dataScope='fleet')
       async getFleetSpares() {
         const db12 = await getDb();
-        return await db12.select().from(spares).where(and24(
-          eq30(spares.dataScope, "fleet"),
-          eq30(spares.deleted, false)
+        return await db12.select().from(spares).where(and23(
+          eq29(spares.dataScope, "fleet"),
+          eq29(spares.deleted, false)
         ));
       }
       async getFleetSpare(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(spares).where(and24(
-          or8(eq30(spares.id, id), eq30(spares.suuid, String(id))),
-          eq30(spares.dataScope, "fleet")
+        const result = await db12.select().from(spares).where(and23(
+          or8(eq29(spares.id, id), eq29(spares.suuid, String(id))),
+          eq29(spares.dataScope, "fleet")
         ));
         return result[0];
       }
@@ -45486,10 +45434,10 @@ var init_postgresStorage = __esm({
         let created = 0;
         let updated = 0;
         for (const spare of sparesList) {
-          const existing = spare.partCode && spare.vesselId ? await db12.select().from(spares).where(and24(
-            eq30(spares.partCode, spare.partCode),
-            eq30(spares.vesselId, spare.vesselId),
-            eq30(spares.deleted, false)
+          const existing = spare.partCode && spare.vesselId ? await db12.select().from(spares).where(and23(
+            eq29(spares.partCode, spare.partCode),
+            eq29(spares.vesselId, spare.vesselId),
+            eq29(spares.deleted, false)
           )).then((r) => r[0]) : null;
           if (existing) {
             const { partCode, ...restSpare } = spare;
@@ -45498,7 +45446,7 @@ var init_postgresStorage = __esm({
             const updateData = partCode != null ? { ...restSpare, ...pair, partCode, updatedAt: /* @__PURE__ */ new Date() } : { ...restSpare, ...pair, updatedAt: /* @__PURE__ */ new Date() };
             const oldSpare = { ...existing };
             await db12.transaction(async (tx) => {
-              const [updatedSpare] = await tx.update(spares).set(updateData).where(eq30(spares.suuid, existing.suuid)).returning();
+              const [updatedSpare] = await tx.update(spares).set(updateData).where(eq29(spares.suuid, existing.suuid)).returning();
               await logFieldChanges("spares", existing.suuid, existing.vesselId || null, oldSpare, updatedSpare, "system", tx);
             });
             updated++;
@@ -45578,12 +45526,12 @@ var init_postgresStorage = __esm({
         if (vesselIds && vesselIds.length > 0) {
           condition = inArray6(sparesHistory.vesselId, vesselIds);
         } else if (vesselId && vesselId !== "all") {
-          condition = eq30(sparesHistory.vesselId, vesselId);
+          condition = eq29(sparesHistory.vesselId, vesselId);
         }
         const query = db12.select({
           history: sparesHistory,
           partNumber: spares.partNumber
-        }).from(sparesHistory).leftJoin(spares, eq30(sparesHistory.spareUuid, spares.suuid)).orderBy(desc5(sparesHistory.timestampUTC));
+        }).from(sparesHistory).leftJoin(spares, eq29(sparesHistory.spareUuid, spares.suuid)).orderBy(desc5(sparesHistory.timestampUTC));
         const rows = condition ? await query.where(condition) : await query;
         return rows.map((r) => ({
           ...r.history,
@@ -45595,7 +45543,7 @@ var init_postgresStorage = __esm({
         const rows = await db12.select({
           history: sparesHistory,
           partNumber: spares.partNumber
-        }).from(sparesHistory).leftJoin(spares, eq30(sparesHistory.spareUuid, spares.suuid)).where(eq30(sparesHistory.spareId, spareId)).orderBy(desc5(sparesHistory.timestampUTC));
+        }).from(sparesHistory).leftJoin(spares, eq29(sparesHistory.spareUuid, spares.suuid)).where(eq29(sparesHistory.spareId, spareId)).orderBy(desc5(sparesHistory.timestampUTC));
         return rows.map((r) => ({
           ...r.history,
           partNumber: r.partNumber ?? null
@@ -45623,22 +45571,22 @@ var init_postgresStorage = __esm({
       // ============= MODULE 8: STORES ITEMS =============
       async getStoresItems(vesselId, itemType, vesselIds) {
         const db12 = await getDb();
-        const vesselCondition = vesselIds && vesselIds.length > 0 ? inArray6(storesItems.vesselId, vesselIds) : vesselId && vesselId !== "all" ? eq30(storesItems.vesselId, vesselId) : void 0;
+        const vesselCondition = vesselIds && vesselIds.length > 0 ? inArray6(storesItems.vesselId, vesselIds) : vesselId && vesselId !== "all" ? eq29(storesItems.vesselId, vesselId) : void 0;
         if (itemType) {
-          const conditions2 = [eq30(storesItems.itemType, itemType), eq30(storesItems.deleted, false)];
+          const conditions2 = [eq29(storesItems.itemType, itemType), eq29(storesItems.deleted, false)];
           if (vesselCondition) conditions2.push(vesselCondition);
-          return await db12.select().from(storesItems).where(and24(...conditions2));
+          return await db12.select().from(storesItems).where(and23(...conditions2));
         }
-        const conditions = [eq30(storesItems.deleted, false)];
+        const conditions = [eq29(storesItems.deleted, false)];
         if (vesselCondition) conditions.push(vesselCondition);
-        return await db12.select().from(storesItems).where(and24(...conditions));
+        return await db12.select().from(storesItems).where(and23(...conditions));
       }
       async inactivateStoresItem(id, vesselId) {
         const db12 = await getDb();
         const existingItem = await this.getStoresItem(id);
         const numId = Number(id);
-        const idCondition = or8(eq30(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(storesItems.id, numId)] : []);
-        const condition = vesselId ? and24(idCondition, eq30(storesItems.vesselId, vesselId)) : idCondition;
+        const idCondition = or8(eq29(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(storesItems.id, numId)] : []);
+        const condition = vesselId ? and23(idCondition, eq29(storesItems.vesselId, vesselId)) : idCondition;
         const [result] = await db12.update(storesItems).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(condition).returning();
         if (existingItem && result) {
           try {
@@ -45652,7 +45600,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const numId = Number(id);
         const result = await db12.select().from(storesItems).where(
-          or8(eq30(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(storesItems.id, numId)] : [])
+          or8(eq29(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(storesItems.id, numId)] : [])
         );
         return result[0];
       }
@@ -45713,7 +45661,7 @@ var init_postgresStorage = __esm({
         }
         const existingItem = await this.getStoresItem(id);
         const numId = Number(id);
-        const idCondition = or8(eq30(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(storesItems.id, numId)] : []);
+        const idCondition = or8(eq29(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(storesItems.id, numId)] : []);
         const result = await db12.update(storesItems).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(idCondition).returning();
         if (!result[0]) {
           throw new Error(`Stores item with id ${id} not found`);
@@ -45731,7 +45679,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const existingItem = await this.getStoresItem(id);
         const numId = Number(id);
-        await db12.update(storesItems).set({ deleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(or8(eq30(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq30(storesItems.id, numId)] : []));
+        await db12.update(storesItems).set({ deleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(or8(eq29(storesItems.stuuid, id), ...Number.isInteger(numId) && numId > 0 ? [eq29(storesItems.id, numId)] : []));
         if (existingItem) {
           try {
             await logSoftDelete("stores_items", existingItem.stuuid, existingItem.vesselId || null, "system");
@@ -45756,7 +45704,7 @@ var init_postgresStorage = __esm({
             rob: String(newTotalRob),
             ...location === "A" ? { robLocationA: String(newLocationRob) } : { robLocationB: String(newLocationRob) },
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(storesItems.stuuid, item.stuuid)).returning();
+          }).where(eq29(storesItems.stuuid, item.stuuid)).returning();
           await this.insertStoresLedgerEntry({
             vesselId: item.vesselId,
             section: item.itemType,
@@ -45800,7 +45748,7 @@ var init_postgresStorage = __esm({
             rob: String(newTotalRob),
             ...location === "A" ? { robLocationA: String(newLocationRob) } : { robLocationB: String(newLocationRob) },
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(storesItems.stuuid, item.stuuid)).returning();
+          }).where(eq29(storesItems.stuuid, item.stuuid)).returning();
           await this.insertStoresLedgerEntry({
             vesselId: item.vesselId,
             section: item.itemType,
@@ -45859,7 +45807,7 @@ var init_postgresStorage = __esm({
             robLocationA: String(newLocA),
             robLocationB: String(newLocB),
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(storesItems.stuuid, item.stuuid)).returning();
+          }).where(eq29(storesItems.stuuid, item.stuuid)).returning();
           if (isTrueTransfer) {
             const transferQty = Math.abs(deltaA);
             const fromLocation = deltaA < 0 ? "A" : "B";
@@ -45977,7 +45925,7 @@ var init_postgresStorage = __esm({
             robLocationA: String(newLocA),
             robLocationB: String(newLocB),
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(eq30(storesItems.stuuid, item.stuuid)).returning();
+          }).where(eq29(storesItems.stuuid, item.stuuid)).returning();
           await this.insertStoresLedgerEntry({
             vesselId: item.vesselId,
             section: item.itemType,
@@ -46009,47 +45957,47 @@ var init_postgresStorage = __esm({
       // ============= MODULE 8: STORES LEDGER =============
       async getStoresTransactionHistory(vesselId, itemType, vesselIds) {
         const db12 = await getDb();
-        const vesselCondition = vesselIds && vesselIds.length > 0 ? inArray6(storesLedger.vesselId, vesselIds) : vesselId && vesselId !== "all" ? eq30(storesLedger.vesselId, vesselId) : void 0;
+        const vesselCondition = vesselIds && vesselIds.length > 0 ? inArray6(storesLedger.vesselId, vesselIds) : vesselId && vesselId !== "all" ? eq29(storesLedger.vesselId, vesselId) : void 0;
         if (itemType) {
-          const conditions = [eq30(storesLedger.section, itemType)];
+          const conditions = [eq29(storesLedger.section, itemType)];
           if (vesselCondition) conditions.push(vesselCondition);
-          return await db12.select().from(storesLedger).where(and24(...conditions)).orderBy(desc5(storesLedger.timestampUTC));
+          return await db12.select().from(storesLedger).where(and23(...conditions)).orderBy(desc5(storesLedger.timestampUTC));
         }
         return vesselCondition ? await db12.select().from(storesLedger).where(vesselCondition).orderBy(desc5(storesLedger.timestampUTC)) : await db12.select().from(storesLedger).orderBy(desc5(storesLedger.timestampUTC));
       }
       async getStoresItemHistory(itemId) {
         const db12 = await getDb();
-        return await db12.select().from(storesLedger).where(eq30(storesLedger.storeUuid, itemId)).orderBy(desc5(storesLedger.timestampUTC));
+        return await db12.select().from(storesLedger).where(eq29(storesLedger.storeUuid, itemId)).orderBy(desc5(storesLedger.timestampUTC));
       }
       // ============= MODULE 9: DEFECTS =============
       async getDefects(filters) {
         const db12 = await getDb();
         const conditions = [];
         if (filters?.vesselId && filters.vesselId !== "all") {
-          conditions.push(eq30(defects.vesselId, filters.vesselId));
+          conditions.push(eq29(defects.vesselId, filters.vesselId));
         }
         if (filters?.statusView === "active") {
           conditions.push(or8(
-            eq30(defects.status, "Open"),
-            eq30(defects.status, "Pending"),
-            eq30(defects.status, "In-Progress"),
-            eq30(defects.status, "Awaiting Parts"),
-            eq30(defects.status, "Deferred")
+            eq29(defects.status, "Open"),
+            eq29(defects.status, "Pending"),
+            eq29(defects.status, "In-Progress"),
+            eq29(defects.status, "Awaiting Parts"),
+            eq29(defects.status, "Deferred")
           ));
         } else if (filters?.statusView === "resolved") {
           conditions.push(or8(
-            eq30(defects.status, "Closed"),
-            eq30(defects.status, "Cancelled")
+            eq29(defects.status, "Closed"),
+            eq29(defects.status, "Cancelled")
           ));
         }
         if (filters?.isCoC !== void 0) {
-          conditions.push(eq30(defects.is_coc, filters.isCoC));
+          conditions.push(eq29(defects.is_coc, filters.isCoC));
         }
         if (filters?.category) {
-          conditions.push(eq30(defects.category, filters.category));
+          conditions.push(eq29(defects.category, filters.category));
         }
         if (filters?.priority) {
-          conditions.push(eq30(defects.priority, filters.priority));
+          conditions.push(eq29(defects.priority, filters.priority));
         }
         if (filters?.dueOverdue === "overdue") {
           const today = /* @__PURE__ */ new Date();
@@ -46066,7 +46014,7 @@ var init_postgresStorage = __esm({
         }
         let query = db12.select().from(defects);
         if (conditions.length > 0) {
-          query = query.where(and24(...conditions));
+          query = query.where(and23(...conditions));
         }
         query = query.orderBy(desc5(defects.issueDate));
         if (filters?.page !== void 0 && filters?.pageSize !== void 0) {
@@ -46079,28 +46027,28 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const conditions = [];
         if (filters?.vesselId && filters.vesselId !== "all") {
-          conditions.push(eq30(defects.vesselId, filters.vesselId));
+          conditions.push(eq29(defects.vesselId, filters.vesselId));
         }
         if (filters?.statusView === "active") {
           conditions.push(or8(
-            eq30(defects.status, "Open"),
-            eq30(defects.status, "Pending"),
-            eq30(defects.status, "In-Progress"),
-            eq30(defects.status, "Awaiting Parts"),
-            eq30(defects.status, "Deferred")
+            eq29(defects.status, "Open"),
+            eq29(defects.status, "Pending"),
+            eq29(defects.status, "In-Progress"),
+            eq29(defects.status, "Awaiting Parts"),
+            eq29(defects.status, "Deferred")
           ));
         } else if (filters?.statusView === "resolved") {
           conditions.push(or8(
-            eq30(defects.status, "Closed"),
-            eq30(defects.status, "Cancelled")
+            eq29(defects.status, "Closed"),
+            eq29(defects.status, "Cancelled")
           ));
         }
         if (filters?.isCoC !== void 0) {
-          conditions.push(eq30(defects.is_coc, filters.isCoC));
+          conditions.push(eq29(defects.is_coc, filters.isCoC));
         }
         let query = db12.select({ count: sql23`count(*)` }).from(defects);
         if (conditions.length > 0) {
-          query = query.where(and24(...conditions));
+          query = query.where(and23(...conditions));
         }
         const result = await query;
         return Number(result[0]?.count || 0);
@@ -46108,13 +46056,13 @@ var init_postgresStorage = __esm({
       async getDefect(id) {
         const db12 = await getDb();
         const result = await db12.select().from(defects).where(
-          or8(eq30(defects.duuid, id), eq30(defects.id, id))
+          or8(eq29(defects.duuid, id), eq29(defects.id, id))
         );
         return result[0];
       }
       async getDefectBySeedId(seedId) {
         const db12 = await getDb();
-        const result = await db12.select().from(defects).where(eq30(defects.seedId, seedId));
+        const result = await db12.select().from(defects).where(eq29(defects.seedId, seedId));
         return result[0];
       }
       async createDefect(defect) {
@@ -46123,12 +46071,12 @@ var init_postgresStorage = __esm({
         const vesselId = defect.vesselId;
         const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
         const yearShort = currentYear % 100;
-        const vesselResult = await db12.select({ vesselSequence: vessels.vesselSequence, vCode: vessels.vCode }).from(vessels).where(eq30(vessels.vuuid, vesselId));
+        const vesselResult = await db12.select({ vesselSequence: vessels.vesselSequence, vCode: vessels.vCode }).from(vessels).where(eq29(vessels.vuuid, vesselId));
         let vesselSeq = vesselResult[0]?.vesselSequence;
         if (vesselResult.length > 0 && !vesselSeq) {
           const maxSeqResult = await db12.select({ max: sql23`COALESCE(MAX(vessel_sequence), 0)` }).from(vessels);
           vesselSeq = (maxSeqResult[0]?.max || 0) + 1;
-          await db12.update(vessels).set({ vesselSequence: vesselSeq }).where(eq30(vessels.vuuid, vesselId));
+          await db12.update(vessels).set({ vesselSequence: vesselSeq }).where(eq29(vessels.vuuid, vesselId));
         }
         if (!vesselSeq) {
           const existingVesselSeqs = await db12.execute(sql23`
@@ -46149,7 +46097,7 @@ var init_postgresStorage = __esm({
         const usedIds = await db12.execute(sql23`SELECT id FROM defects WHERE vessel_id = ${vesselId} AND (id LIKE ${prefix2 + "%"} OR id LIKE ${legacyPrefix + "%"})`);
         const used = usedIds.rows.map((r) => String(r.id));
         let nextSeq = Math.max(highestInSeries(used, prefix2), highestInSeries(used, legacyPrefix)) + 1;
-        const existingSeq = side === "ship" ? await db12.select().from(defectSequences).where(and24(eq30(defectSequences.vesselId, vesselId), eq30(defectSequences.year, currentYear))) : [];
+        const existingSeq = side === "ship" ? await db12.select().from(defectSequences).where(and23(eq29(defectSequences.vesselId, vesselId), eq29(defectSequences.year, currentYear))) : [];
         if (existingSeq.length > 0) nextSeq = Math.max(nextSeq, existingSeq[0].lastSequence + 1);
         let result = [];
         for (let attempt = 0; ; attempt++) {
@@ -46170,7 +46118,7 @@ var init_postgresStorage = __esm({
           if (existingSeq.length === 0) {
             await db12.insert(defectSequences).values({ vesselId, year: currentYear, lastSequence: nextSeq });
           } else if (nextSeq > existingSeq[0].lastSequence) {
-            await db12.update(defectSequences).set({ lastSequence: nextSeq }).where(and24(eq30(defectSequences.vesselId, vesselId), eq30(defectSequences.year, currentYear)));
+            await db12.update(defectSequences).set({ lastSequence: nextSeq }).where(and23(eq29(defectSequences.vesselId, vesselId), eq29(defectSequences.year, currentYear)));
           }
         }
         if (fileCommit) await logFieldChanges("defects", result[0].duuid, defect.vesselId || null, null, result[0], fileCommit.actorUuid, db12);
@@ -46188,7 +46136,7 @@ var init_postgresStorage = __esm({
         if (!existingDefect) {
           throw new Error(`Defect ${id} not found`);
         }
-        const result = await db12.update(defects).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(defects.duuid, existingDefect.duuid)).returning();
+        const result = await db12.update(defects).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(defects.duuid, existingDefect.duuid)).returning();
         if (!result[0]) {
           throw new Error(`Defect ${id} not found`);
         }
@@ -46202,9 +46150,9 @@ var init_postgresStorage = __esm({
       }
       async getDefectClosureHistory(defectDuuid) {
         const db12 = await getDb();
-        return db12.select().from(defectClosureHistory).where(and24(
-          eq30(defectClosureHistory.defectDuuid, defectDuuid),
-          eq30(defectClosureHistory.isDeleted, false)
+        return db12.select().from(defectClosureHistory).where(and23(
+          eq29(defectClosureHistory.defectDuuid, defectDuuid),
+          eq29(defectClosureHistory.isDeleted, false)
         )).orderBy(asc5(defectClosureHistory.attemptNumber));
       }
       async reopenDefectAfterVerificationReturn(input) {
@@ -46217,7 +46165,7 @@ var init_postgresStorage = __esm({
         if (!existingDefect) {
           throw new Error(`Defect ${id} not found`);
         }
-        await db12.delete(defects).where(eq30(defects.duuid, existingDefect.duuid));
+        await db12.delete(defects).where(eq29(defects.duuid, existingDefect.duuid));
         try {
           await logFieldChanges("defects", existingDefect.duuid, existingDefect.vesselId || null, { is_deleted: false }, { is_deleted: true }, "system");
         } catch (e) {
@@ -46239,7 +46187,7 @@ var init_postgresStorage = __esm({
         };
         const existingNotes = Array.isArray(defect.notes) ? defect.notes : [];
         const updatedNotes = [...existingNotes, newNote];
-        const result = await db12.update(defects).set({ notes: updatedNotes, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(defects.duuid, defect.duuid)).returning();
+        const result = await db12.update(defects).set({ notes: updatedNotes, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(defects.duuid, defect.duuid)).returning();
         try {
           await logFieldChanges("defects", defect.duuid, defect.vesselId || null, defect, result[0], note.createdBy || "system");
         } catch (e) {
@@ -46255,7 +46203,7 @@ var init_postgresStorage = __esm({
         }
         const existingLinks = Array.isArray(defect.linkedDefects) ? defect.linkedDefects : [];
         const mergedLinks = Array.from(/* @__PURE__ */ new Set([...existingLinks, ...linkedDefectIds]));
-        const result = await db12.update(defects).set({ linkedDefects: mergedLinks, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(defects.duuid, defect.duuid)).returning();
+        const result = await db12.update(defects).set({ linkedDefects: mergedLinks, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(defects.duuid, defect.duuid)).returning();
         try {
           await logFieldChanges("defects", defect.duuid, defect.vesselId || null, defect, result[0], "system");
         } catch (e) {
@@ -46266,7 +46214,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 9: DEFECT ACTIONS =============
       async getDefectActions(defectId) {
         const db12 = await getDb();
-        return await db12.select().from(defectActions).where(eq30(defectActions.defectId, defectId)).orderBy(desc5(defectActions.createdAt));
+        return await db12.select().from(defectActions).where(eq29(defectActions.defectId, defectId)).orderBy(desc5(defectActions.createdAt));
       }
       async createDefectAction(action) {
         const db12 = await getDb();
@@ -46281,12 +46229,12 @@ var init_postgresStorage = __esm({
       }
       async updateDefectAction(id, updates) {
         const db12 = await getDb();
-        const existing = await db12.select().from(defectActions).where(eq30(defectActions.id, id)).limit(1);
+        const existing = await db12.select().from(defectActions).where(eq29(defectActions.id, id)).limit(1);
         if (!existing[0]) {
           throw new Error(`Defect action ${id} not found`);
         }
         const existingAction = existing[0];
-        const result = await db12.update(defectActions).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(defectActions.id, id)).returning();
+        const result = await db12.update(defectActions).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(defectActions.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Defect action ${id} not found`);
         }
@@ -46300,12 +46248,12 @@ var init_postgresStorage = __esm({
       }
       async deleteDefectAction(id) {
         const db12 = await getDb();
-        const existing = await db12.select().from(defectActions).where(eq30(defectActions.id, id)).limit(1);
+        const existing = await db12.select().from(defectActions).where(eq29(defectActions.id, id)).limit(1);
         if (!existing[0]) {
           throw new Error(`Defect action ${id} not found`);
         }
         const vIdDel = await this.defVesselId(existing[0].defectId);
-        await db12.delete(defectActions).where(eq30(defectActions.id, id));
+        await db12.delete(defectActions).where(eq29(defectActions.id, id));
         try {
           await logFieldChanges("defect_actions", existing[0].dauuid, vIdDel, { is_deleted: false }, { is_deleted: true }, "system");
         } catch (e) {
@@ -46315,7 +46263,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 9: DEFECT ATTACHMENTS =============
       async getDefectAttachments(defectId) {
         const db12 = await getDb();
-        return await db12.select().from(defectAttachments).where(eq30(defectAttachments.defectId, defectId));
+        return await db12.select().from(defectAttachments).where(eq29(defectAttachments.defectId, defectId));
       }
       async createDefectAttachment(attachment) {
         const db12 = await getDb();
@@ -46337,15 +46285,15 @@ var init_postgresStorage = __esm({
       }
       async getDefectAttachmentById(id) {
         const db12 = await getDb();
-        return (await db12.select().from(defectAttachments).where(eq30(defectAttachments.id, id)).limit(1))[0];
+        return (await db12.select().from(defectAttachments).where(eq29(defectAttachments.id, id)).limit(1))[0];
       }
       async deleteDefectAttachment(id) {
         const db12 = await getDb();
-        const existing = await db12.select().from(defectAttachments).where(eq30(defectAttachments.id, id)).limit(1);
+        const existing = await db12.select().from(defectAttachments).where(eq29(defectAttachments.id, id)).limit(1);
         if (!existing[0]) {
           throw new Error(`Defect attachment ${id} not found`);
         }
-        await db12.delete(defectAttachments).where(eq30(defectAttachments.id, id));
+        await db12.delete(defectAttachments).where(eq29(defectAttachments.id, id));
         try {
           await logFieldChanges("defect_attachments", existing[0].datuuid, null, { is_deleted: false }, { is_deleted: true }, "system");
         } catch (e) {
@@ -46357,25 +46305,25 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const conditions = [];
         if (filters?.windowMonths !== void 0) {
-          conditions.push(eq30(recurringDefects.windowMonths, filters.windowMonths));
+          conditions.push(eq29(recurringDefects.windowMonths, filters.windowMonths));
         }
         if (filters?.minOccurrences !== void 0) {
           conditions.push(gte2(recurringDefects.occurrenceCount, filters.minOccurrences));
         }
         if (filters?.hasCoc !== void 0) {
-          conditions.push(eq30(recurringDefects.hasCoc, filters.hasCoc));
+          conditions.push(eq29(recurringDefects.hasCoc, filters.hasCoc));
         }
         if (filters?.equipmentKey) {
-          conditions.push(eq30(recurringDefects.equipmentKey, filters.equipmentKey));
+          conditions.push(eq29(recurringDefects.equipmentKey, filters.equipmentKey));
         }
         if (conditions.length > 0) {
-          return await db12.select().from(recurringDefects).where(and24(...conditions)).orderBy(desc5(recurringDefects.occurrenceCount));
+          return await db12.select().from(recurringDefects).where(and23(...conditions)).orderBy(desc5(recurringDefects.occurrenceCount));
         }
         return await db12.select().from(recurringDefects).orderBy(desc5(recurringDefects.occurrenceCount));
       }
       async getRecurringDefect(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(recurringDefects).where(eq30(recurringDefects.id, id));
+        const result = await db12.select().from(recurringDefects).where(eq29(recurringDefects.id, id));
         return result[0];
       }
       async createRecurringDefect(recurring) {
@@ -46385,7 +46333,7 @@ var init_postgresStorage = __esm({
       }
       async updateRecurringDefect(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(recurringDefects).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(recurringDefects.id, id)).returning();
+        const result = await db12.update(recurringDefects).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(recurringDefects.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Recurring defect ${id} not found`);
         }
@@ -46393,12 +46341,12 @@ var init_postgresStorage = __esm({
       }
       async deleteRecurringDefect(id) {
         const db12 = await getDb();
-        await db12.delete(recurringDefects).where(eq30(recurringDefects.id, id));
+        await db12.delete(recurringDefects).where(eq29(recurringDefects.id, id));
       }
       // ============= MODULE 9: RECURRING DEFECT LINKS =============
       async getRecurringDefectLinks(recurringId) {
         const db12 = await getDb();
-        return await db12.select().from(recurringDefectLinks).where(eq30(recurringDefectLinks.recurringId, recurringId));
+        return await db12.select().from(recurringDefectLinks).where(eq29(recurringDefectLinks.recurringId, recurringId));
       }
       async getDefectsForRecurring(recurringId) {
         const db12 = await getDb();
@@ -46416,9 +46364,9 @@ var init_postgresStorage = __esm({
       }
       async deleteRecurringDefectLink(recurringId, defectId) {
         const db12 = await getDb();
-        await db12.delete(recurringDefectLinks).where(and24(
-          eq30(recurringDefectLinks.recurringId, recurringId),
-          eq30(recurringDefectLinks.defectId, defectId)
+        await db12.delete(recurringDefectLinks).where(and23(
+          eq29(recurringDefectLinks.recurringId, recurringId),
+          eq29(recurringDefectLinks.defectId, defectId)
         ));
       }
       // ============= MODULE 10: ALERT POLICIES =============
@@ -46428,7 +46376,7 @@ var init_postgresStorage = __esm({
       }
       async getAlertPolicy(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(alertPolicies).where(eq30(alertPolicies.apuuid, id));
+        const result = await db12.select().from(alertPolicies).where(eq29(alertPolicies.apuuid, id));
         return result[0];
       }
       async createAlertPolicy(policy) {
@@ -46448,7 +46396,7 @@ var init_postgresStorage = __esm({
           updatedAt: _ignoredUpdatedAt,
           ...mutableData
         } = data;
-        const result = await db12.update(alertPolicies).set({ ...mutableData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(alertPolicies.apuuid, id)).returning();
+        const result = await db12.update(alertPolicies).set({ ...mutableData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(alertPolicies.apuuid, id)).returning();
         if (!result[0]) {
           throw new Error(`Alert policy ${id} not found`);
         }
@@ -46456,20 +46404,20 @@ var init_postgresStorage = __esm({
       }
       async deleteAlertPolicy(id) {
         const db12 = await getDb();
-        await db12.delete(alertPolicies).where(eq30(alertPolicies.apuuid, id));
+        await db12.delete(alertPolicies).where(eq29(alertPolicies.apuuid, id));
       }
       // ============= MODULE 10: ALERT EVENTS =============
       async getAlertEvents(filters) {
         const db12 = await getDb();
         const conditions = [];
         if (filters?.policyId !== void 0) {
-          conditions.push(eq30(alertEvents.policyId, filters.policyId));
+          conditions.push(eq29(alertEvents.policyId, filters.policyId));
         }
         if (filters?.alertType) {
-          conditions.push(eq30(alertEvents.alertType, filters.alertType));
+          conditions.push(eq29(alertEvents.alertType, filters.alertType));
         }
         if (filters?.vesselId) {
-          conditions.push(eq30(alertEvents.vesselId, filters.vesselId));
+          conditions.push(eq29(alertEvents.vesselId, filters.vesselId));
         }
         if (filters?.acknowledged !== void 0) {
           if (filters.acknowledged) {
@@ -46479,13 +46427,13 @@ var init_postgresStorage = __esm({
           }
         }
         if (conditions.length > 0) {
-          return await db12.select().from(alertEvents).where(and24(...conditions)).orderBy(desc5(alertEvents.createdAt));
+          return await db12.select().from(alertEvents).where(and23(...conditions)).orderBy(desc5(alertEvents.createdAt));
         }
         return await db12.select().from(alertEvents).orderBy(desc5(alertEvents.createdAt));
       }
       async getAlertEvent(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(alertEvents).where(eq30(alertEvents.aeuuid, id));
+        const result = await db12.select().from(alertEvents).where(eq29(alertEvents.aeuuid, id));
         return result[0];
       }
       async createAlertEvent(event) {
@@ -46498,7 +46446,7 @@ var init_postgresStorage = __esm({
       }
       async acknowledgeAlertEvent(id, userId) {
         const db12 = await getDb();
-        const result = await db12.update(alertEvents).set({ ackBy: userId, ackAt: /* @__PURE__ */ new Date() }).where(eq30(alertEvents.aeuuid, id)).returning();
+        const result = await db12.update(alertEvents).set({ ackBy: userId, ackAt: /* @__PURE__ */ new Date() }).where(eq29(alertEvents.aeuuid, id)).returning();
         if (!result[0]) {
           throw new Error(`Alert event ${id} not found`);
         }
@@ -46507,7 +46455,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 10: ALERT DELIVERIES =============
       async getAlertDeliveries(eventId) {
         const db12 = await getDb();
-        return await db12.select().from(alertDeliveries).where(eq30(alertDeliveries.eventUuid, eventId)).orderBy(desc5(alertDeliveries.createdAt));
+        return await db12.select().from(alertDeliveries).where(eq29(alertDeliveries.eventUuid, eventId)).orderBy(desc5(alertDeliveries.createdAt));
       }
       async createAlertDelivery(delivery) {
         const db12 = await getDb();
@@ -46526,7 +46474,7 @@ var init_postgresStorage = __esm({
         if (errorMessage !== void 0) {
           updateData.errorMessage = errorMessage;
         }
-        const result = await db12.update(alertDeliveries).set(updateData).where(eq30(alertDeliveries.id, id)).returning();
+        const result = await db12.update(alertDeliveries).set(updateData).where(eq29(alertDeliveries.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Alert delivery ${id} not found`);
         }
@@ -46535,7 +46483,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 10: ALERT CONFIG =============
       async getAlertConfig(vesselId) {
         const db12 = await getDb();
-        const result = await db12.select().from(alertConfig).where(eq30(alertConfig.vesselId, vesselId));
+        const result = await db12.select().from(alertConfig).where(eq29(alertConfig.vesselId, vesselId));
         return result[0];
       }
       async createOrUpdateAlertConfig(config) {
@@ -46549,7 +46497,7 @@ var init_postgresStorage = __esm({
           ...mutableConfig
         } = config;
         if (existing) {
-          const result = await db12.update(alertConfig).set({ ...mutableConfig, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(alertConfig.id, existing.id)).returning();
+          const result = await db12.update(alertConfig).set({ ...mutableConfig, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(alertConfig.id, existing.id)).returning();
           return result[0];
         } else {
           const result = await db12.insert(alertConfig).values(mutableConfig).returning();
@@ -46559,7 +46507,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 10: ALERT ACKNOWLEDGEMENTS =============
       async getAlertAcknowledgements(eventUuid) {
         const db12 = await getDb();
-        return await db12.select().from(alertAcknowledgements).where(eq30(alertAcknowledgements.eventUuid, eventUuid)).orderBy(desc5(alertAcknowledgements.createdAt));
+        return await db12.select().from(alertAcknowledgements).where(eq29(alertAcknowledgements.eventUuid, eventUuid)).orderBy(desc5(alertAcknowledgements.createdAt));
       }
       async createAlertAcknowledgement(ack) {
         const db12 = await getDb();
@@ -46577,9 +46525,9 @@ var init_postgresStorage = __esm({
       }
       async getWorkOrdersWithMissedCycles() {
         const db12 = await getDb();
-        return await db12.select().from(workOrders).where(and24(
+        return await db12.select().from(workOrders).where(and23(
           sql23`${workOrders.missedCycles} > 0`,
-          eq30(workOrders.dataScope, "vessel")
+          eq29(workOrders.dataScope, "vessel")
         ));
       }
       // Alert-scan candidate WOs: only rows whose authored status can still compute to a
@@ -46590,8 +46538,8 @@ var init_postgresStorage = __esm({
       // enriches anything. NULL status = candidate.
       async getAlertCandidateWorkOrders() {
         const db12 = await getDb();
-        return await db12.select().from(workOrders).where(and24(
-          eq30(workOrders.dataScope, "vessel"),
+        return await db12.select().from(workOrders).where(and23(
+          eq29(workOrders.dataScope, "vessel"),
           sql23`${workOrders.isDeleted} IS NOT TRUE`,
           sql23`(${workOrders.status} IS NULL OR (
           lower(trim(${workOrders.status})) NOT IN ('completed','approved','closed','cancelled','canceled')
@@ -46616,10 +46564,10 @@ var init_postgresStorage = __esm({
           componentCode: spares.componentCode,
           componentName: spares.componentName,
           vesselId: spares.vesselId
-        }).from(spares).where(and24(
-          eq30(spares.dataScope, "vessel"),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted)),
+        }).from(spares).where(and23(
+          eq29(spares.dataScope, "vessel"),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted)),
           sql23`${spares.vesselId} IS NOT NULL`,
           sql23`lower(${spares.critical}) IN ('critical','yes')`,
           sql23`${spares.min} > 0`,
@@ -46628,10 +46576,10 @@ var init_postgresStorage = __esm({
       }
       async getAllVesselSpares() {
         const db12 = await getDb();
-        return await db12.select().from(spares).where(and24(
-          eq30(spares.dataScope, "vessel"),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+        return await db12.select().from(spares).where(and23(
+          eq29(spares.dataScope, "vessel"),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         ));
       }
       async getUnacknowledgedAlertEventsForRole(userRole, vesselId) {
@@ -46640,9 +46588,9 @@ var init_postgresStorage = __esm({
           sql23`${alertEvents.ackBy} IS NULL`
         ];
         if (vesselId) {
-          conditions.push(eq30(alertEvents.vesselId, vesselId));
+          conditions.push(eq29(alertEvents.vesselId, vesselId));
         }
-        const policies = await db12.select().from(alertPolicies).where(eq30(alertPolicies.enabled, true));
+        const policies = await db12.select().from(alertPolicies).where(eq29(alertPolicies.enabled, true));
         const adminRoles = ["PMS Admin", "Sail Admin", "Super Admin"];
         const isAdmin = adminRoles.includes(userRole);
         const allowedPolicyUuids = [];
@@ -46666,7 +46614,7 @@ var init_postgresStorage = __esm({
         conditions.push(
           sql23`${alertEvents.policyUuid} IN (${sql23.join(allowedPolicyUuids.map((u) => sql23`${u}`), sql23`, `)})`
         );
-        return await db12.select().from(alertEvents).where(and24(...conditions)).orderBy(desc5(alertEvents.createdAt));
+        return await db12.select().from(alertEvents).where(and23(...conditions)).orderBy(desc5(alertEvents.createdAt));
       }
       // ============= MODULE 11: FORM DEFINITIONS =============
       async getFormDefinitions() {
@@ -46675,12 +46623,12 @@ var init_postgresStorage = __esm({
       }
       async getFormDefinition(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(formDefinitions).where(eq30(formDefinitions.fduuid, id));
+        const result = await db12.select().from(formDefinitions).where(eq29(formDefinitions.fduuid, id));
         return result[0];
       }
       async getFormDefinitionByName(name2) {
         const db12 = await getDb();
-        const result = await db12.select().from(formDefinitions).where(eq30(formDefinitions.name, name2));
+        const result = await db12.select().from(formDefinitions).where(eq29(formDefinitions.name, name2));
         return result[0];
       }
       async createFormDefinition(form) {
@@ -46694,18 +46642,18 @@ var init_postgresStorage = __esm({
       // ============= MODULE 11: FORM VERSIONS =============
       async getFormVersions(formId) {
         const db12 = await getDb();
-        return await db12.select().from(formVersions).where(eq30(formVersions.formDefinitionUuid, formId)).orderBy(desc5(formVersions.versionNo));
+        return await db12.select().from(formVersions).where(eq29(formVersions.formDefinitionUuid, formId)).orderBy(desc5(formVersions.versionNo));
       }
       async getFormVersion(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(formVersions).where(eq30(formVersions.fvuuid, id));
+        const result = await db12.select().from(formVersions).where(eq29(formVersions.fvuuid, id));
         return result[0];
       }
       async getLatestPublishedVersion(formId) {
         const db12 = await getDb();
-        const result = await db12.select().from(formVersions).where(and24(
-          eq30(formVersions.formDefinitionUuid, formId),
-          eq30(formVersions.status, "PUBLISHED")
+        const result = await db12.select().from(formVersions).where(and23(
+          eq29(formVersions.formDefinitionUuid, formId),
+          eq29(formVersions.status, "PUBLISHED")
         )).orderBy(desc5(formVersions.versionNo)).limit(1);
         return result[0];
       }
@@ -46724,7 +46672,7 @@ var init_postgresStorage = __esm({
       }
       async updateFormVersion(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(formVersions).set(data).where(eq30(formVersions.fvuuid, id)).returning();
+        const result = await db12.update(formVersions).set(data).where(eq29(formVersions.fvuuid, id)).returning();
         if (!result[0]) {
           throw new Error(`Form version ${id} not found`);
         }
@@ -46737,7 +46685,7 @@ var init_postgresStorage = __esm({
           authorUserId: userId,
           changelog,
           versionDate: /* @__PURE__ */ new Date()
-        }).where(eq30(formVersions.fvuuid, id)).returning();
+        }).where(eq29(formVersions.fvuuid, id)).returning();
         if (!result[0]) {
           throw new Error(`Form version ${id} not found`);
         }
@@ -46745,7 +46693,7 @@ var init_postgresStorage = __esm({
       }
       async discardFormVersion(id) {
         const db12 = await getDb();
-        await db12.delete(formVersions).where(eq30(formVersions.fvuuid, id));
+        await db12.delete(formVersions).where(eq29(formVersions.fvuuid, id));
       }
       // ============= MODULE 11: FORM VERSION USAGE =============
       async createFormVersionUsage(usage) {
@@ -46755,7 +46703,7 @@ var init_postgresStorage = __esm({
       }
       async getFormVersionUsage(formVersionId) {
         const db12 = await getDb();
-        return await db12.select().from(formVersionUsage).where(eq30(formVersionUsage.formVersionUuid, formVersionId));
+        return await db12.select().from(formVersionUsage).where(eq29(formVersionUsage.formVersionUuid, formVersionId));
       }
       async seedForms() {
         const existingForms = await this.getFormDefinitions();
@@ -46779,20 +46727,20 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let conditions = [];
         if (filters?.category) {
-          conditions.push(eq30(changeRequest.category, filters.category));
+          conditions.push(eq29(changeRequest.category, filters.category));
         }
         if (filters?.status) {
-          conditions.push(eq30(changeRequest.status, filters.status));
+          conditions.push(eq29(changeRequest.status, filters.status));
         }
         if (filters?.vesselId) {
-          conditions.push(eq30(changeRequest.vesselId, filters.vesselId));
+          conditions.push(eq29(changeRequest.vesselId, filters.vesselId));
         }
         if (filters?.q) {
           conditions.push(ilike3(changeRequest.title, `%${filters.q}%`));
         }
         let allRequests;
         if (conditions.length > 0) {
-          allRequests = await db12.select().from(changeRequest).where(and24(...conditions)).orderBy(desc5(changeRequest.createdAt));
+          allRequests = await db12.select().from(changeRequest).where(and23(...conditions)).orderBy(desc5(changeRequest.createdAt));
         } else {
           allRequests = await db12.select().from(changeRequest).orderBy(desc5(changeRequest.createdAt));
         }
@@ -46801,17 +46749,17 @@ var init_postgresStorage = __esm({
           const submittedRequests = allRequests.filter((cr) => cr.status === "submitted");
           const filtered = [];
           for (const cr of submittedRequests) {
-            const steps = await db12.select().from(changeRequestApproval).where(and24(
-              eq30(changeRequestApproval.changeRequestId, cr.id),
-              eq30(changeRequestApproval.isDeleted, false)
+            const steps = await db12.select().from(changeRequestApproval).where(and23(
+              eq29(changeRequestApproval.changeRequestId, cr.id),
+              eq29(changeRequestApproval.isDeleted, false)
             ));
             const activeStep = steps.find((s2) => s2.status === "Pending");
             if (!activeStep) continue;
-            const rows = await db12.select({ level: mocApprovers.approverLevel }).from(mocApprovers).where(and24(
-              eq30(mocApprovers.isActive, 1),
-              eq30(mocApprovers.isDeleted, false),
-              eq30(mocApprovers.modulename, "Technical"),
-              eq30(mocApprovers.userUuid, approverUuid)
+            const rows = await db12.select({ level: mocApprovers.approverLevel }).from(mocApprovers).where(and23(
+              eq29(mocApprovers.isActive, 1),
+              eq29(mocApprovers.isDeleted, false),
+              eq29(mocApprovers.modulename, "Technical"),
+              eq29(mocApprovers.userUuid, approverUuid)
             ));
             if (rows.some((r) => levelsMatch(r.level, activeStep.approvalLevel))) filtered.push(cr);
           }
@@ -46821,12 +46769,12 @@ var init_postgresStorage = __esm({
       }
       async getChangeRequest(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(changeRequest).where(eq30(changeRequest.id, id));
+        const result = await db12.select().from(changeRequest).where(eq29(changeRequest.id, id));
         return result[0];
       }
       async getChangeRequestByUuid(cruuid) {
         const db12 = await getDb();
-        return (await db12.select().from(changeRequest).where(eq30(changeRequest.cruuid, cruuid)).limit(1))[0];
+        return (await db12.select().from(changeRequest).where(eq29(changeRequest.cruuid, cruuid)).limit(1))[0];
       }
       async createChangeRequest(request) {
         const db12 = await getDb();
@@ -46855,7 +46803,7 @@ var init_postgresStorage = __esm({
         if (existingCR && (Object.prototype.hasOwnProperty.call(data, "proposedChangesJson") || Object.prototype.hasOwnProperty.call(data, "targetType") || Object.prototype.hasOwnProperty.call(data, "targetId"))) {
           await this.validateReviewerChangeRequest(db12, { ...existingCR, ...data });
         }
-        const result = await db12.update(changeRequest).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(changeRequest.id, id)).returning();
+        const result = await db12.update(changeRequest).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(changeRequest.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Change request ${id} not found`);
         }
@@ -46877,9 +46825,9 @@ var init_postgresStorage = __esm({
         if (request.targetType !== "job" || !request.targetId) {
           throw new ValidationError("Office Reviewer configuration must target a Job");
         }
-        const job = (await db12.select().from(jobs).where(and24(
-          or8(eq30(jobs.juuid, request.targetId), eq30(jobs.id, request.targetId)),
-          or8(eq30(jobs.isDeleted, false), isNull6(jobs.isDeleted))
+        const job = (await db12.select().from(jobs).where(and23(
+          or8(eq29(jobs.juuid, request.targetId), eq29(jobs.id, request.targetId)),
+          or8(eq29(jobs.isDeleted, false), isNull6(jobs.isDeleted))
         )).limit(1))[0];
         if (!job) throw new ValidationError("Office Reviewer target Job not found");
         for (const change of changes) {
@@ -46894,7 +46842,7 @@ var init_postgresStorage = __esm({
       }
       async deleteChangeRequest(id) {
         const db12 = await getDb();
-        await db12.delete(changeRequest).where(eq30(changeRequest.id, id));
+        await db12.delete(changeRequest).where(eq29(changeRequest.id, id));
       }
       async submitChangeRequest(id, userId) {
         return this.updateChangeRequest(id, {
@@ -46906,9 +46854,9 @@ var init_postgresStorage = __esm({
       // ── Approval Step CRUD ───────────────────────────────────────────────────
       async getChangeRequestApprovalSteps(changeRequestId) {
         const db12 = await getDb();
-        return db12.select().from(changeRequestApproval).where(and24(
-          eq30(changeRequestApproval.changeRequestId, changeRequestId),
-          eq30(changeRequestApproval.isDeleted, false)
+        return db12.select().from(changeRequestApproval).where(and23(
+          eq29(changeRequestApproval.changeRequestId, changeRequestId),
+          eq29(changeRequestApproval.isDeleted, false)
         )).orderBy(changeRequestApproval.approvalLevel);
       }
       // ── Approval-sync parent-vessel helpers ─────────────────────────────────
@@ -46919,13 +46867,13 @@ var init_postgresStorage = __esm({
       /** The change request's UUID for a local id — stamped on comments/attachments so sync can find the right parent. */
       async crUuid(changeRequestId) {
         const db12 = await getDb();
-        const r = await db12.select({ u: changeRequest.cruuid }).from(changeRequest).where(eq30(changeRequest.id, changeRequestId)).limit(1);
+        const r = await db12.select({ u: changeRequest.cruuid }).from(changeRequest).where(eq29(changeRequest.id, changeRequestId)).limit(1);
         return r[0]?.u ?? null;
       }
       async crVesselId(changeRequestId) {
         try {
           const db12 = await getDb();
-          const r = await db12.select({ v: changeRequest.vesselId }).from(changeRequest).where(eq30(changeRequest.id, changeRequestId)).limit(1);
+          const r = await db12.select({ v: changeRequest.vesselId }).from(changeRequest).where(eq29(changeRequest.id, changeRequestId)).limit(1);
           return r[0]?.v ?? null;
         } catch {
           return null;
@@ -46934,7 +46882,7 @@ var init_postgresStorage = __esm({
       async wopVesselId(postponementId) {
         try {
           const db12 = await getDb();
-          const r = await db12.select({ v: workOrderPostponements.vesselId }).from(workOrderPostponements).where(eq30(workOrderPostponements.id, postponementId)).limit(1);
+          const r = await db12.select({ v: workOrderPostponements.vesselId }).from(workOrderPostponements).where(eq29(workOrderPostponements.id, postponementId)).limit(1);
           return r[0]?.v ?? null;
         } catch {
           return null;
@@ -46944,7 +46892,7 @@ var init_postgresStorage = __esm({
       async defVesselId(defectDuuid) {
         try {
           const db12 = await getDb();
-          const r = await db12.select({ v: defects.vesselId }).from(defects).where(eq30(defects.duuid, defectDuuid)).limit(1);
+          const r = await db12.select({ v: defects.vesselId }).from(defects).where(eq29(defects.duuid, defectDuuid)).limit(1);
           return r[0]?.v ?? null;
         } catch {
           return null;
@@ -46963,8 +46911,8 @@ var init_postgresStorage = __esm({
       }
       async updateChangeRequestApprovalStep(id, data) {
         const db12 = await getDb();
-        const existing = (await db12.select().from(changeRequestApproval).where(eq30(changeRequestApproval.id, id)).limit(1))[0];
-        const result = await db12.update(changeRequestApproval).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(changeRequestApproval.id, id)).returning();
+        const existing = (await db12.select().from(changeRequestApproval).where(eq29(changeRequestApproval.id, id)).limit(1))[0];
+        const result = await db12.update(changeRequestApproval).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(changeRequestApproval.id, id)).returning();
         if (!result[0]) throw new Error(`Approval step ${id} not found`);
         try {
           const vId = await this.crVesselId(result[0].changeRequestId);
@@ -46977,11 +46925,11 @@ var init_postgresStorage = __esm({
       // ── Internal: verify a user is an active approver for a given level ──────
       async verifyApproverForLevel_internal(reviewerId, approvalLevel) {
         const db12 = await getDb();
-        const rows = await db12.select({ level: mocApprovers.approverLevel }).from(mocApprovers).where(and24(
-          eq30(mocApprovers.isActive, 1),
-          eq30(mocApprovers.isDeleted, false),
-          eq30(mocApprovers.modulename, "Technical"),
-          eq30(mocApprovers.userUuid, reviewerId)
+        const rows = await db12.select({ level: mocApprovers.approverLevel }).from(mocApprovers).where(and23(
+          eq29(mocApprovers.isActive, 1),
+          eq29(mocApprovers.isDeleted, false),
+          eq29(mocApprovers.modulename, "Technical"),
+          eq29(mocApprovers.userUuid, reviewerId)
         ));
         return rows.some((r) => levelsMatch(r.level, approvalLevel));
       }
@@ -46997,14 +46945,14 @@ var init_postgresStorage = __esm({
         try {
           const result = await db12.transaction(async (tx) => {
             if (stepId !== null) {
-              const oldStep = (await tx.select().from(changeRequestApproval).where(eq30(changeRequestApproval.id, stepId)).limit(1))[0];
+              const oldStep = (await tx.select().from(changeRequestApproval).where(eq29(changeRequestApproval.id, stepId)).limit(1))[0];
               const updatedStep = (await tx.update(changeRequestApproval).set({
                 status: "Approved",
                 actionByUserId: reviewerId,
                 actionAt: now,
                 remarks: comment,
                 updatedAt: now
-              }).where(eq30(changeRequestApproval.id, stepId)).returning())[0];
+              }).where(eq29(changeRequestApproval.id, stepId)).returning())[0];
               if (updatedStep) {
                 try {
                   await logFieldChanges(
@@ -47089,7 +47037,7 @@ var init_postgresStorage = __esm({
               revisionNumber: newRevisionNumber,
               revisionHistory: updatedHistory,
               updatedAt: now
-            }).where(eq30(changeRequest.id, id)).returning();
+            }).where(eq29(changeRequest.id, id)).returning();
             if (!updateResult[0]) throw new Error("Failed to update change request status");
             return updateResult[0];
           });
@@ -47259,7 +47207,7 @@ var init_postgresStorage = __esm({
        */
       async applyComponentChangesInTx(tx, componentId, updateData) {
         const existing = await tx.select().from(components).where(
-          or8(eq30(components.cuuid, componentId), eq30(components.id, componentId))
+          or8(eq29(components.cuuid, componentId), eq29(components.id, componentId))
         );
         if (!existing[0]) {
           throw new Error(`Component ${componentId} not found`);
@@ -47310,7 +47258,7 @@ var init_postgresStorage = __esm({
         for (const field of Object.keys(safeUpdateData)) {
           console.log(`  - ${field}: "${beforeState[field]}" -> "${safeUpdateData[field]}"`);
         }
-        const result = await tx.update(components).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(components.cuuid, resolvedCuuid)).returning();
+        const result = await tx.update(components).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(components.cuuid, resolvedCuuid)).returning();
         if (!result[0]) {
           throw new Error(`Failed to update component ${componentId} - no rows returned`);
         }
@@ -47336,7 +47284,7 @@ var init_postgresStorage = __esm({
        */
       async applyJobChangesInTx(tx, jobId, updateData) {
         const existing = await tx.select().from(jobs).where(
-          or8(eq30(jobs.juuid, jobId), eq30(jobs.id, jobId))
+          or8(eq29(jobs.juuid, jobId), eq29(jobs.id, jobId))
         );
         if (!existing[0]) {
           throw new Error(`Job ${jobId} not found`);
@@ -47382,7 +47330,7 @@ var init_postgresStorage = __esm({
         }
         if ("jobNo" in safeUpdateData && safeUpdateData.jobNo !== beforeState.jobNo) {
           const vesselId = beforeState.vesselId;
-          const links = await tx.select({ componentId: jobComponentLinks.componentId }).from(jobComponentLinks).where(eq30(jobComponentLinks.jobId, resolvedJuuid));
+          const links = await tx.select({ componentId: jobComponentLinks.componentId }).from(jobComponentLinks).where(eq29(jobComponentLinks.jobId, resolvedJuuid));
           const componentIds = Array.from(
             /* @__PURE__ */ new Set([
               ...links.map((l) => l.componentId),
@@ -47390,18 +47338,18 @@ var init_postgresStorage = __esm({
             ])
           );
           for (const compId of componentIds) {
-            const direct = await tx.select({ juuid: jobs.juuid }).from(jobs).where(and24(
-              eq30(jobs.vesselId, vesselId),
-              eq30(jobs.componentId, compId),
-              eq30(jobs.jobNo, safeUpdateData.jobNo)
+            const direct = await tx.select({ juuid: jobs.juuid }).from(jobs).where(and23(
+              eq29(jobs.vesselId, vesselId),
+              eq29(jobs.componentId, compId),
+              eq29(jobs.jobNo, safeUpdateData.jobNo)
             ));
             if (direct.find((j) => j.juuid !== resolvedJuuid)) {
               throw new Error(`Job code "${safeUpdateData.jobNo}" is already used by another job on this component. Please choose a different code.`);
             }
-            const siblingLinks = await tx.select({ jobId: jobComponentLinks.jobId }).from(jobComponentLinks).where(eq30(jobComponentLinks.componentId, compId));
+            const siblingLinks = await tx.select({ jobId: jobComponentLinks.jobId }).from(jobComponentLinks).where(eq29(jobComponentLinks.componentId, compId));
             for (const sl of siblingLinks) {
               if (sl.jobId === resolvedJuuid) continue;
-              const linked = await tx.select({ jobNo: jobs.jobNo }).from(jobs).where(eq30(jobs.juuid, sl.jobId));
+              const linked = await tx.select({ jobNo: jobs.jobNo }).from(jobs).where(eq29(jobs.juuid, sl.jobId));
               if (linked[0]?.jobNo === safeUpdateData.jobNo) {
                 throw new Error(`Job code "${safeUpdateData.jobNo}" is already used by another job on this component. Please choose a different code.`);
               }
@@ -47424,7 +47372,7 @@ var init_postgresStorage = __esm({
         for (const field of Object.keys(safeUpdateData)) {
           console.log(`  - ${field}: "${beforeState[field]}" -> "${safeUpdateData[field]}"`);
         }
-        const result = await tx.update(jobs).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(jobs.juuid, resolvedJuuid)).returning();
+        const result = await tx.update(jobs).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(jobs.juuid, resolvedJuuid)).returning();
         if (!result[0]) {
           throw new Error(`Failed to update job ${jobId} - no rows returned`);
         }
@@ -47443,7 +47391,7 @@ var init_postgresStorage = __esm({
        */
       async applyWorkOrderChangesInTx(tx, workOrderId, updateData) {
         const existing = await tx.select().from(workOrders).where(
-          or8(eq30(workOrders.wouuid, workOrderId), eq30(workOrders.id, workOrderId))
+          or8(eq29(workOrders.wouuid, workOrderId), eq29(workOrders.id, workOrderId))
         );
         if (!existing[0]) {
           throw new Error(`Work Order ${workOrderId} not found`);
@@ -47463,7 +47411,7 @@ var init_postgresStorage = __esm({
         for (const field of Object.keys(safeUpdateData)) {
           console.log(`  - ${field}: "${beforeState[field]}" -> "${safeUpdateData[field]}"`);
         }
-        const result = await tx.update(workOrders).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(workOrders.wouuid, resolvedWouuid)).returning();
+        const result = await tx.update(workOrders).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(workOrders.wouuid, resolvedWouuid)).returning();
         if (!result[0]) {
           throw new Error(`Failed to update work order ${workOrderId} - no rows returned`);
         }
@@ -47483,7 +47431,7 @@ var init_postgresStorage = __esm({
       async applySpareChangesInTx(tx, spareId, updateData) {
         const numId = Number(spareId);
         const existing = await tx.select().from(spares).where(
-          or8(eq30(spares.suuid, spareId), ...Number.isInteger(numId) && numId > 0 ? [eq30(spares.id, numId)] : [])
+          or8(eq29(spares.suuid, spareId), ...Number.isInteger(numId) && numId > 0 ? [eq29(spares.id, numId)] : [])
         );
         if (!existing[0]) {
           throw new Error(`Spare ${spareId} not found`);
@@ -47508,7 +47456,7 @@ var init_postgresStorage = __esm({
         for (const field of Object.keys(safeUpdateData)) {
           console.log(`  - ${field}: "${beforeState[field]}" -> "${safeUpdateData[field]}"`);
         }
-        const result = await tx.update(spares).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(spares.suuid, resolvedSuuid)).returning();
+        const result = await tx.update(spares).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(spares.suuid, resolvedSuuid)).returning();
         if (!result[0]) {
           throw new Error(`Failed to update spare ${spareId} - no rows returned`);
         }
@@ -47528,7 +47476,7 @@ var init_postgresStorage = __esm({
       async applyStoreChangesInTx(tx, storeId, updateData) {
         const numId = Number(storeId);
         const existing = await tx.select().from(storesItems).where(
-          or8(eq30(storesItems.stuuid, storeId), ...Number.isInteger(numId) && numId > 0 ? [eq30(storesItems.id, numId)] : [])
+          or8(eq29(storesItems.stuuid, storeId), ...Number.isInteger(numId) && numId > 0 ? [eq29(storesItems.id, numId)] : [])
         );
         if (!existing[0]) {
           throw new Error(`Store item ${storeId} not found`);
@@ -47553,7 +47501,7 @@ var init_postgresStorage = __esm({
         for (const field of Object.keys(safeUpdateData)) {
           console.log(`  - ${field}: "${beforeState[field]}" -> "${safeUpdateData[field]}"`);
         }
-        const result = await tx.update(storesItems).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(storesItems.stuuid, resolvedStuuid)).returning();
+        const result = await tx.update(storesItems).set({ ...safeUpdateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(storesItems.stuuid, resolvedStuuid)).returning();
         if (!result[0]) {
           throw new Error(`Failed to update store item ${storeId} - no rows returned`);
         }
@@ -47632,7 +47580,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 12: CHANGE REQUEST ATTACHMENTS =============
       async getChangeRequestAttachments(changeRequestId) {
         const db12 = await getDb();
-        return await db12.select().from(changeRequestAttachment).where(eq30(changeRequestAttachment.changeRequestId, changeRequestId));
+        return await db12.select().from(changeRequestAttachment).where(eq29(changeRequestAttachment.changeRequestId, changeRequestId));
       }
       async createChangeRequestAttachment(attachment) {
         const db12 = await getDb();
@@ -47657,7 +47605,7 @@ var init_postgresStorage = __esm({
       // ============= MODULE 12: CHANGE REQUEST COMMENTS =============
       async getChangeRequestComments(changeRequestId) {
         const db12 = await getDb();
-        return await db12.select().from(changeRequestComment).where(eq30(changeRequestComment.changeRequestId, changeRequestId)).orderBy(asc5(changeRequestComment.createdAt));
+        return await db12.select().from(changeRequestComment).where(eq29(changeRequestComment.changeRequestId, changeRequestId)).orderBy(asc5(changeRequestComment.createdAt));
       }
       async createChangeRequestComment(comment) {
         const db12 = await getDb();
@@ -47676,16 +47624,16 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let result;
         if (type === "component") {
-          result = await db12.select().from(ihmItems).where(eq30(ihmItems.componentId, id));
+          result = await db12.select().from(ihmItems).where(eq29(ihmItems.componentId, id));
         } else {
-          result = await db12.select().from(ihmItems).where(eq30(ihmItems.spareId, id));
+          result = await db12.select().from(ihmItems).where(eq29(ihmItems.spareId, id));
         }
         return result[0];
       }
       async getIhmItems(vesselId) {
         const db12 = await getDb();
         if (vesselId) {
-          return await db12.select().from(ihmItems).where(eq30(ihmItems.vesselId, vesselId));
+          return await db12.select().from(ihmItems).where(eq29(ihmItems.vesselId, vesselId));
         }
         return await db12.select().from(ihmItems);
       }
@@ -47693,14 +47641,14 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let existing;
         if (item.componentId) {
-          const results = await db12.select().from(ihmItems).where(eq30(ihmItems.componentId, item.componentId));
+          const results = await db12.select().from(ihmItems).where(eq29(ihmItems.componentId, item.componentId));
           existing = results[0];
         } else if (item.spareId) {
-          const results = await db12.select().from(ihmItems).where(eq30(ihmItems.spareId, item.spareId));
+          const results = await db12.select().from(ihmItems).where(eq29(ihmItems.spareId, item.spareId));
           existing = results[0];
         }
         if (existing) {
-          const result = await db12.update(ihmItems).set({ ...item, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(ihmItems.id, existing.id)).returning();
+          const result = await db12.update(ihmItems).set({ ...item, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(ihmItems.id, existing.id)).returning();
           try {
             await logFieldChanges("ihm_items", String(existing.id), existing.vesselId || null, existing, result[0], "system");
           } catch (e) {
@@ -47719,26 +47667,26 @@ var init_postgresStorage = __esm({
       }
       async deleteIhmItem(id) {
         const db12 = await getDb();
-        await db12.delete(ihmItems).where(eq30(ihmItems.id, id));
+        await db12.delete(ihmItems).where(eq29(ihmItems.id, id));
       }
       // ============= MODULE 13: IHM MAINTENANCE LOG =============
       async getIhmMaintenanceLog(filters) {
         const db12 = await getDb();
         let conditions = [];
         if (filters.vesselId) {
-          conditions.push(eq30(ihmMaintenanceLog.vesselId, filters.vesselId));
+          conditions.push(eq29(ihmMaintenanceLog.vesselId, filters.vesselId));
         }
         if (filters.componentId) {
-          conditions.push(eq30(ihmMaintenanceLog.targetComponent, filters.componentId));
+          conditions.push(eq29(ihmMaintenanceLog.targetComponent, filters.componentId));
         }
         if (filters.spareId) {
-          conditions.push(eq30(ihmMaintenanceLog.targetSpare, filters.spareId));
+          conditions.push(eq29(ihmMaintenanceLog.targetSpare, filters.spareId));
         }
         if (filters.workOrderId) {
-          conditions.push(eq30(ihmMaintenanceLog.workOrderId, filters.workOrderId));
+          conditions.push(eq29(ihmMaintenanceLog.workOrderId, filters.workOrderId));
         }
         if (conditions.length > 0) {
-          return await db12.select().from(ihmMaintenanceLog).where(and24(...conditions)).orderBy(desc5(ihmMaintenanceLog.createdAt));
+          return await db12.select().from(ihmMaintenanceLog).where(and23(...conditions)).orderBy(desc5(ihmMaintenanceLog.createdAt));
         }
         return await db12.select().from(ihmMaintenanceLog).orderBy(desc5(ihmMaintenanceLog.createdAt));
       }
@@ -47760,24 +47708,24 @@ var init_postgresStorage = __esm({
         if (!vesselId || vesselId === "all") {
           return await db12.select().from(ihmItems);
         }
-        return await db12.select().from(ihmItems).where(eq30(ihmItems.vesselId, vesselId));
+        return await db12.select().from(ihmItems).where(eq29(ihmItems.vesselId, vesselId));
       }
       // ============= MODULE 14: FLEET VESSEL MAPPING =============
       async getFleetVesselMappings(fleetEquipmentCode) {
         const db12 = await getDb();
         if (fleetEquipmentCode) {
-          return await db12.select().from(fleetVesselMapping).where(and24(
-            eq30(fleetVesselMapping.fleetEquipmentCode, fleetEquipmentCode),
-            eq30(fleetVesselMapping.isActive, true)
+          return await db12.select().from(fleetVesselMapping).where(and23(
+            eq29(fleetVesselMapping.fleetEquipmentCode, fleetEquipmentCode),
+            eq29(fleetVesselMapping.isActive, true)
           ));
         }
-        return await db12.select().from(fleetVesselMapping).where(eq30(fleetVesselMapping.isActive, true));
+        return await db12.select().from(fleetVesselMapping).where(eq29(fleetVesselMapping.isActive, true));
       }
       async getFleetVesselMappingsByVessel(vesselCode) {
         const db12 = await getDb();
-        return await db12.select().from(fleetVesselMapping).where(and24(
-          eq30(fleetVesselMapping.vesselCode, vesselCode),
-          eq30(fleetVesselMapping.isActive, true)
+        return await db12.select().from(fleetVesselMapping).where(and23(
+          eq29(fleetVesselMapping.vesselCode, vesselCode),
+          eq29(fleetVesselMapping.isActive, true)
         ));
       }
       async createFleetVesselMappingRecord(mapping) {
@@ -47793,24 +47741,24 @@ var init_postgresStorage = __esm({
       }
       async removeFleetVesselMappingRecord(fleetEquipmentCode, vesselCode) {
         const db12 = await getDb();
-        await db12.update(fleetVesselMapping).set({ isActive: false }).where(and24(
-          eq30(fleetVesselMapping.fleetEquipmentCode, fleetEquipmentCode),
-          eq30(fleetVesselMapping.vesselCode, vesselCode)
+        await db12.update(fleetVesselMapping).set({ isActive: false }).where(and23(
+          eq29(fleetVesselMapping.fleetEquipmentCode, fleetEquipmentCode),
+          eq29(fleetVesselMapping.vesselCode, vesselCode)
         ));
       }
       // ============= MODULE 14: FLEET COMPONENT MAPPING =============
       async getFleetComponentMappings(fleetEquipmentCode) {
         const db12 = await getDb();
-        return await db12.select().from(fleetComponentMapping).where(and24(
-          eq30(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode),
-          eq30(fleetComponentMapping.isActive, true)
+        return await db12.select().from(fleetComponentMapping).where(and23(
+          eq29(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode),
+          eq29(fleetComponentMapping.isActive, true)
         ));
       }
       async getFleetComponentMappingsByVessel(vesselCode) {
         const db12 = await getDb();
-        return await db12.select().from(fleetComponentMapping).where(and24(
-          eq30(fleetComponentMapping.vesselCode, vesselCode),
-          eq30(fleetComponentMapping.isActive, true)
+        return await db12.select().from(fleetComponentMapping).where(and23(
+          eq29(fleetComponentMapping.vesselCode, vesselCode),
+          eq29(fleetComponentMapping.isActive, true)
         ));
       }
       async createFleetComponentMappingRecord(mapping) {
@@ -47828,23 +47776,23 @@ var init_postgresStorage = __esm({
       }
       async removeFleetComponentMappingRecord(fleetEquipmentCode, vesselCode, componentCode) {
         const db12 = await getDb();
-        await db12.update(fleetComponentMapping).set({ isActive: false }).where(and24(
-          eq30(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode),
-          eq30(fleetComponentMapping.vesselCode, vesselCode),
-          eq30(fleetComponentMapping.componentCode, componentCode)
+        await db12.update(fleetComponentMapping).set({ isActive: false }).where(and23(
+          eq29(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode),
+          eq29(fleetComponentMapping.vesselCode, vesselCode),
+          eq29(fleetComponentMapping.componentCode, componentCode)
         ));
       }
       // ============= MODULE 14: FLEET JOB VESSEL MAPPING =============
       async getFleetJobVesselMappings(fleetEquipmentCode, jobCode) {
         const db12 = await getDb();
-        let conditions = [eq30(fleetJobVesselMapping.isActive, true)];
+        let conditions = [eq29(fleetJobVesselMapping.isActive, true)];
         if (fleetEquipmentCode) {
-          conditions.push(eq30(fleetJobVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
+          conditions.push(eq29(fleetJobVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
         }
         if (jobCode) {
-          conditions.push(eq30(fleetJobVesselMapping.jobCode, jobCode));
+          conditions.push(eq29(fleetJobVesselMapping.jobCode, jobCode));
         }
-        return await db12.select().from(fleetJobVesselMapping).where(and24(...conditions));
+        return await db12.select().from(fleetJobVesselMapping).where(and23(...conditions));
       }
       async createFleetJobVesselMappingRecord(mapping) {
         const db12 = await getDb();
@@ -47862,50 +47810,50 @@ var init_postgresStorage = __esm({
       async removeFleetJobVesselMappingRecord(jobCode, vesselCode, jobId) {
         const db12 = await getDb();
         const conditions = [
-          eq30(fleetJobVesselMapping.jobCode, jobCode),
-          eq30(fleetJobVesselMapping.vesselCode, vesselCode)
+          eq29(fleetJobVesselMapping.jobCode, jobCode),
+          eq29(fleetJobVesselMapping.vesselCode, vesselCode)
         ];
         if (jobId) {
-          conditions.push(eq30(fleetJobVesselMapping.jobId, jobId));
+          conditions.push(eq29(fleetJobVesselMapping.jobId, jobId));
         }
-        await db12.update(fleetJobVesselMapping).set({ isActive: false }).where(and24(...conditions));
+        await db12.update(fleetJobVesselMapping).set({ isActive: false }).where(and23(...conditions));
       }
       // ============= MODULE 14: FLEET SPARE VESSEL MAPPING =============
       async getFleetSpareVesselMappings(fleetEquipmentCode, partCode) {
         const db12 = await getDb();
-        let conditions = [eq30(fleetSpareVesselMapping.isActive, true)];
+        let conditions = [eq29(fleetSpareVesselMapping.isActive, true)];
         if (fleetEquipmentCode) {
-          conditions.push(eq30(fleetSpareVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
+          conditions.push(eq29(fleetSpareVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
         }
         if (partCode) {
-          conditions.push(eq30(fleetSpareVesselMapping.partCode, partCode));
+          conditions.push(eq29(fleetSpareVesselMapping.partCode, partCode));
         }
-        return await db12.select().from(fleetSpareVesselMapping).where(and24(...conditions));
+        return await db12.select().from(fleetSpareVesselMapping).where(and23(...conditions));
       }
       async createFleetSpareVesselMappingRecord(mapping) {
         const db12 = await getDb();
         return db12.transaction(async (tx) => {
-          const [fleet] = await tx.select().from(fleetSpares).where(and24(
-            eq30(fleetSpares.partCode, mapping.partCode),
-            eq30(fleetSpares.fleetEquipmentCode, mapping.fleetEquipmentCode),
-            eq30(fleetSpares.isDeleted, false)
+          const [fleet] = await tx.select().from(fleetSpares).where(and23(
+            eq29(fleetSpares.partCode, mapping.partCode),
+            eq29(fleetSpares.fleetEquipmentCode, mapping.fleetEquipmentCode),
+            eq29(fleetSpares.isDeleted, false)
           ));
-          const [saved2] = mapping.spareId ? await tx.select().from(spares).where(and24(
-            eq30(spares.suuid, mapping.spareId),
-            eq30(spares.vesselId, mapping.vesselCode)
+          const [saved2] = mapping.spareId ? await tx.select().from(spares).where(and23(
+            eq29(spares.suuid, mapping.spareId),
+            eq29(spares.vesselId, mapping.vesselCode)
           )).for("update") : [];
           if (!fleet || !saved2) throw Object.assign(new Error("Fleet spare or vessel spare not found within the mapping scope."), { statusCode: 400 });
           const { classificationForWrite: classificationForWrite2 } = await Promise.resolve().then(() => (init_classification(), classification_exports));
           const pair = await classificationForWrite2({ spareCategory: fleet.spareCategory, optimumQty: fleet.optimumQty }, saved2, false, tx);
-          const [existingMapping] = await tx.select().from(fleetSpareVesselMapping).where(and24(
-            eq30(fleetSpareVesselMapping.spareId, saved2.suuid),
-            eq30(fleetSpareVesselMapping.partCode, mapping.partCode),
-            eq30(fleetSpareVesselMapping.vesselCode, mapping.vesselCode),
-            eq30(fleetSpareVesselMapping.fleetEquipmentCode, mapping.fleetEquipmentCode),
-            eq30(fleetSpareVesselMapping.isActive, true)
+          const [existingMapping] = await tx.select().from(fleetSpareVesselMapping).where(and23(
+            eq29(fleetSpareVesselMapping.spareId, saved2.suuid),
+            eq29(fleetSpareVesselMapping.partCode, mapping.partCode),
+            eq29(fleetSpareVesselMapping.vesselCode, mapping.vesselCode),
+            eq29(fleetSpareVesselMapping.fleetEquipmentCode, mapping.fleetEquipmentCode),
+            eq29(fleetSpareVesselMapping.isActive, true)
           ));
           if (existingMapping) return existingMapping;
-          const [updated] = await tx.update(spares).set({ ...pair, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(spares.suuid, saved2.suuid)).returning();
+          const [updated] = await tx.update(spares).set({ ...pair, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(spares.suuid, saved2.suuid)).returning();
           await logFieldChanges("spares", saved2.suuid, saved2.vesselId, saved2, updated, "system", tx);
           const result = await tx.insert(fleetSpareVesselMapping).values({
             fleetEquipmentCode: mapping.fleetEquipmentCode,
@@ -47922,13 +47870,13 @@ var init_postgresStorage = __esm({
       async removeFleetSpareVesselMappingRecord(partCode, vesselCode, spareId) {
         const db12 = await getDb();
         const conditions = [
-          eq30(fleetSpareVesselMapping.partCode, partCode),
-          eq30(fleetSpareVesselMapping.vesselCode, vesselCode)
+          eq29(fleetSpareVesselMapping.partCode, partCode),
+          eq29(fleetSpareVesselMapping.vesselCode, vesselCode)
         ];
         if (spareId) {
-          conditions.push(eq30(fleetSpareVesselMapping.spareId, spareId));
+          conditions.push(eq29(fleetSpareVesselMapping.spareId, spareId));
         }
-        await db12.update(fleetSpareVesselMapping).set({ isActive: false }).where(and24(...conditions));
+        await db12.update(fleetSpareVesselMapping).set({ isActive: false }).where(and23(...conditions));
       }
       // ============= MODULE 15: IMPORT ENGINE =============
       async createImportHistory(history3) {
@@ -47958,8 +47906,8 @@ var init_postgresStorage = __esm({
         let query = db12.select().from(importHistory);
         let countQuery = db12.select({ count: sql23`count(*)` }).from(importHistory);
         if (type) {
-          query = query.where(eq30(importHistory.type, type));
-          countQuery = countQuery.where(eq30(importHistory.type, type));
+          query = query.where(eq29(importHistory.type, type));
+          countQuery = countQuery.where(eq29(importHistory.type, type));
         }
         const items = await query.orderBy(desc5(importHistory.startedAt)).limit(limit).offset(offset);
         const countResult = await countQuery;
@@ -47968,12 +47916,12 @@ var init_postgresStorage = __esm({
       }
       async getImportHistoryById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(importHistory).where(eq30(importHistory.id, id));
+        const result = await db12.select().from(importHistory).where(eq29(importHistory.id, id));
         return result[0];
       }
       async updateImportHistory(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(importHistory).set(data).where(eq30(importHistory.id, id)).returning();
+        const result = await db12.update(importHistory).set(data).where(eq29(importHistory.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Import history with id ${id} not found`);
         }
@@ -47995,30 +47943,30 @@ var init_postgresStorage = __esm({
       }
       async getImportChangeLogs(importHistoryId) {
         const db12 = await getDb();
-        return await db12.select().from(importChangeLog).where(eq30(importChangeLog.importHistoryId, importHistoryId)).orderBy(desc5(importChangeLog.createdAt));
+        return await db12.select().from(importChangeLog).where(eq29(importChangeLog.importHistoryId, importHistoryId)).orderBy(desc5(importChangeLog.createdAt));
       }
       async deleteImportChangeLogs(importHistoryId) {
         const db12 = await getDb();
-        await db12.delete(importChangeLog).where(eq30(importChangeLog.importHistoryId, importHistoryId));
+        await db12.delete(importChangeLog).where(eq29(importChangeLog.importHistoryId, importHistoryId));
       }
       // ============= MODULE 16: BULK IMPORT =============
       async getBulkImportHistory(vesselCode, moduleType) {
         const db12 = await getDb();
         let conditions = [];
         if (vesselCode) {
-          conditions.push(eq30(bulkImportHistory.vesselCode, vesselCode));
+          conditions.push(eq29(bulkImportHistory.vesselCode, vesselCode));
         }
         if (moduleType) {
-          conditions.push(eq30(bulkImportHistory.moduleType, moduleType));
+          conditions.push(eq29(bulkImportHistory.moduleType, moduleType));
         }
         if (conditions.length > 0) {
-          return await db12.select().from(bulkImportHistory).where(and24(...conditions)).orderBy(desc5(bulkImportHistory.uploadedAt));
+          return await db12.select().from(bulkImportHistory).where(and23(...conditions)).orderBy(desc5(bulkImportHistory.uploadedAt));
         }
         return await db12.select().from(bulkImportHistory).orderBy(desc5(bulkImportHistory.uploadedAt));
       }
       async getBulkImportHistoryItem(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(bulkImportHistory).where(eq30(bulkImportHistory.biuuid, id));
+        const result = await db12.select().from(bulkImportHistory).where(eq29(bulkImportHistory.biuuid, id));
         return result[0];
       }
       async createBulkImportHistory(history3) {
@@ -48047,7 +47995,7 @@ var init_postgresStorage = __esm({
       }
       async updateBulkImportHistory(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(bulkImportHistory).set(data).where(eq30(bulkImportHistory.biuuid, id)).returning();
+        const result = await db12.update(bulkImportHistory).set(data).where(eq29(bulkImportHistory.biuuid, id)).returning();
         if (!result[0]) {
           throw new Error(`Bulk Import History with id ${id} not found`);
         }
@@ -48055,7 +48003,7 @@ var init_postgresStorage = __esm({
       }
       async getBulkImportErrors(importId) {
         const db12 = await getDb();
-        return await db12.select().from(bulkImportErrors).where(eq30(bulkImportErrors.importUuid, importId)).orderBy(asc5(bulkImportErrors.rowNumber));
+        return await db12.select().from(bulkImportErrors).where(eq29(bulkImportErrors.importUuid, importId)).orderBy(asc5(bulkImportErrors.rowNumber));
       }
       async createBulkImportError(error) {
         const db12 = await getDb();
@@ -48120,14 +48068,14 @@ var init_postgresStorage = __esm({
         const conditions = [];
         conditions.push(isNull6(auditLog.disposedAt));
         if (!filters) return conditions;
-        if (filters.vesselCode) conditions.push(eq30(auditLog.vesselCode, filters.vesselCode));
-        if (filters.componentCode) conditions.push(eq30(auditLog.componentCode, filters.componentCode));
-        if (filters.entityType) conditions.push(eq30(auditLog.entityType, filters.entityType));
+        if (filters.vesselCode) conditions.push(eq29(auditLog.vesselCode, filters.vesselCode));
+        if (filters.componentCode) conditions.push(eq29(auditLog.componentCode, filters.componentCode));
+        if (filters.entityType) conditions.push(eq29(auditLog.entityType, filters.entityType));
         if (filters.entityTypes && filters.entityTypes.length > 0) conditions.push(inArray6(auditLog.entityType, filters.entityTypes));
-        if (filters.entityId) conditions.push(eq30(auditLog.entityId, filters.entityId));
-        if (filters.actionType) conditions.push(eq30(auditLog.actionType, filters.actionType));
-        if (filters.userId) conditions.push(eq30(auditLog.userId, filters.userId));
-        if (filters.source) conditions.push(eq30(auditLog.source, filters.source));
+        if (filters.entityId) conditions.push(eq29(auditLog.entityId, filters.entityId));
+        if (filters.actionType) conditions.push(eq29(auditLog.actionType, filters.actionType));
+        if (filters.userId) conditions.push(eq29(auditLog.userId, filters.userId));
+        if (filters.source) conditions.push(eq29(auditLog.source, filters.source));
         if (filters.actor) {
           const a = `%${filters.actor}%`;
           conditions.push(sql23`(${auditLog.userId} ILIKE ${a} OR ${auditLog.payload}->>'actorLabel' ILIKE ${a})`);
@@ -48144,7 +48092,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const conditions = this.buildAuditLogConditions(filters);
         let q = db12.select({ n: sql23`count(*)::int` }).from(auditLog);
-        if (conditions.length > 0) q = q.where(and24(...conditions));
+        if (conditions.length > 0) q = q.where(and23(...conditions));
         const r = await q;
         return Number(r[0]?.n ?? 0);
       }
@@ -48153,7 +48101,7 @@ var init_postgresStorage = __esm({
         const conditions = this.buildAuditLogConditions(filters);
         let query = db12.select().from(auditLog);
         if (conditions.length > 0) {
-          query = query.where(and24(...conditions));
+          query = query.where(and23(...conditions));
         }
         query = query.orderBy(desc5(auditLog.timestamp));
         if (filters?.limit) {
@@ -48166,14 +48114,14 @@ var init_postgresStorage = __esm({
       }
       async getAuditLogsByEntity(entityType, entityId) {
         const db12 = await getDb();
-        return await db12.select().from(auditLog).where(and24(
-          eq30(auditLog.entityType, entityType),
-          eq30(auditLog.entityId, entityId)
+        return await db12.select().from(auditLog).where(and23(
+          eq29(auditLog.entityType, entityType),
+          eq29(auditLog.entityId, entityId)
         )).orderBy(desc5(auditLog.timestamp));
       }
       async getAuditLogsByUser(userId, limit = 100) {
         const db12 = await getDb();
-        return await db12.select().from(auditLog).where(eq30(auditLog.userId, userId)).orderBy(desc5(auditLog.timestamp)).limit(limit);
+        return await db12.select().from(auditLog).where(eq29(auditLog.userId, userId)).orderBy(desc5(auditLog.timestamp)).limit(limit);
       }
       // ============= SUPERINTENDENT NOTIFICATIONS (Layer 5) =============
       async createSuperintendentNotification(notification) {
@@ -48189,26 +48137,26 @@ var init_postgresStorage = __esm({
       async getSuperintendentNotifications(vesselName) {
         const db12 = await getDb();
         const conditions = [
-          eq30(superintendentNotifications.isAcknowledged, false),
-          or8(eq30(superintendentNotifications.isDeleted, false), isNull6(superintendentNotifications.isDeleted))
+          eq29(superintendentNotifications.isAcknowledged, false),
+          or8(eq29(superintendentNotifications.isDeleted, false), isNull6(superintendentNotifications.isDeleted))
         ];
         if (vesselName) {
-          conditions.push(eq30(superintendentNotifications.vesselName, vesselName));
+          conditions.push(eq29(superintendentNotifications.vesselName, vesselName));
         }
-        return await db12.select().from(superintendentNotifications).where(and24(...conditions)).orderBy(desc5(superintendentNotifications.createdAt));
+        return await db12.select().from(superintendentNotifications).where(and23(...conditions)).orderBy(desc5(superintendentNotifications.createdAt));
       }
       async getAllSuperintendentNotifications(vesselName) {
         const db12 = await getDb();
         const activeCondition = or8(
-          eq30(superintendentNotifications.isDeleted, false),
+          eq29(superintendentNotifications.isDeleted, false),
           isNull6(superintendentNotifications.isDeleted)
         );
-        return await db12.select().from(superintendentNotifications).where(vesselName ? and24(activeCondition, eq30(superintendentNotifications.vesselName, vesselName)) : activeCondition).orderBy(desc5(superintendentNotifications.createdAt));
+        return await db12.select().from(superintendentNotifications).where(vesselName ? and23(activeCondition, eq29(superintendentNotifications.vesselName, vesselName)) : activeCondition).orderBy(desc5(superintendentNotifications.createdAt));
       }
       async acknowledgeSuperintendentNotification(id) {
         const db12 = await getDb();
-        const [existing] = await db12.select().from(superintendentNotifications).where(eq30(superintendentNotifications.id, id));
-        const [result] = await db12.update(superintendentNotifications).set({ isAcknowledged: true, acknowledgedAt: /* @__PURE__ */ new Date() }).where(eq30(superintendentNotifications.id, id)).returning();
+        const [existing] = await db12.select().from(superintendentNotifications).where(eq29(superintendentNotifications.id, id));
+        const [result] = await db12.update(superintendentNotifications).set({ isAcknowledged: true, acknowledgedAt: /* @__PURE__ */ new Date() }).where(eq29(superintendentNotifications.id, id)).returning();
         if (existing && result) {
           try {
             await logFieldChanges("superintendent_notifications", existing.snuuid || String(id), existing.vesselId || null, existing, result, "system");
@@ -48228,13 +48176,13 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const conditions = [];
         if (filters?.status) {
-          conditions.push(eq30(workOrderAnomalies.status, filters.status));
+          conditions.push(eq29(workOrderAnomalies.status, filters.status));
         }
         if (filters?.severity) {
-          conditions.push(eq30(workOrderAnomalies.severity, filters.severity));
+          conditions.push(eq29(workOrderAnomalies.severity, filters.severity));
         }
         if (filters?.vesselId) {
-          conditions.push(eq30(workOrderAnomalies.vesselId, filters.vesselId));
+          conditions.push(eq29(workOrderAnomalies.vesselId, filters.vesselId));
         }
         if (filters?.dateFrom) {
           conditions.push(sql23`${workOrderAnomalies.detectedAt} >= ${filters.dateFrom}`);
@@ -48243,7 +48191,7 @@ var init_postgresStorage = __esm({
           conditions.push(sql23`${workOrderAnomalies.detectedAt} <= ${filters.dateTo}`);
         }
         const query = db12.select().from(workOrderAnomalies);
-        const whereClause = conditions.length > 0 ? and24(...conditions) : void 0;
+        const whereClause = conditions.length > 0 ? and23(...conditions) : void 0;
         const results = whereClause ? await query.where(whereClause).orderBy(
           sql23`CASE ${workOrderAnomalies.severity} WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END`,
           desc5(workOrderAnomalies.detectedAt)
@@ -48255,7 +48203,7 @@ var init_postgresStorage = __esm({
       }
       async getWorkOrderAnomalyByWorkOrderId(workOrderId) {
         const db12 = await getDb();
-        return await db12.select().from(workOrderAnomalies).where(eq30(workOrderAnomalies.workOrderId, workOrderId)).orderBy(desc5(workOrderAnomalies.detectedAt));
+        return await db12.select().from(workOrderAnomalies).where(eq29(workOrderAnomalies.workOrderId, workOrderId)).orderBy(desc5(workOrderAnomalies.detectedAt));
       }
       async acknowledgeWorkOrderAnomaly(id, reviewedBy, notes) {
         const db12 = await getDb();
@@ -48265,16 +48213,16 @@ var init_postgresStorage = __esm({
           reviewedAt: /* @__PURE__ */ new Date(),
           justification: notes || null,
           updatedAt: /* @__PURE__ */ new Date()
-        }).where(eq30(workOrderAnomalies.id, id)).returning();
+        }).where(eq29(workOrderAnomalies.id, id)).returning();
         return result;
       }
       async getWorkOrderAnomalyStatistics(vesselId) {
         const db12 = await getDb();
         const conditions = [];
         if (vesselId) {
-          conditions.push(eq30(workOrderAnomalies.vesselId, vesselId));
+          conditions.push(eq29(workOrderAnomalies.vesselId, vesselId));
         }
-        const whereClause = conditions.length > 0 ? and24(...conditions) : void 0;
+        const whereClause = conditions.length > 0 ? and23(...conditions) : void 0;
         const allAnomalies = whereClause ? await db12.select().from(workOrderAnomalies).where(whereClause) : await db12.select().from(workOrderAnomalies);
         const pending = allAnomalies.filter((a) => a.status === "PENDING_REVIEW");
         const lastDetected = allAnomalies.length > 0 ? allAnomalies.reduce((latest, a) => {
@@ -48304,16 +48252,16 @@ var init_postgresStorage = __esm({
       // ============= WORK ORDER EXECUTIONS (Original) =============
       async getWorkOrderExecutions(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(workOrderExecutions).where(eq30(workOrderExecutions.componentId, componentId)).orderBy(desc5(workOrderExecutions.createdAt));
+        return await db12.select().from(workOrderExecutions).where(eq29(workOrderExecutions.componentId, componentId)).orderBy(desc5(workOrderExecutions.createdAt));
       }
       async getWorkOrderExecutionById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(workOrderExecutions).where(eq30(workOrderExecutions.id, id)).limit(1);
+        const result = await db12.select().from(workOrderExecutions).where(eq29(workOrderExecutions.id, id)).limit(1);
         return result[0] || null;
       }
       async updateWorkOrderExecution(id, data) {
         const db12 = await getDb();
-        const result = await db12.update(workOrderExecutions).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(workOrderExecutions.id, id)).returning();
+        const result = await db12.update(workOrderExecutions).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(workOrderExecutions.id, id)).returning();
         if (result.length === 0) {
           throw new Error(`WorkOrderExecution not found: ${id}`);
         }
@@ -48322,11 +48270,11 @@ var init_postgresStorage = __esm({
       // ============= CERTIFICATES =============
       async getCertificates() {
         const db12 = await getDb();
-        return await db12.select().from(certificates).where(eq30(certificates.isActive, true)).orderBy(asc5(certificates.certificateName));
+        return await db12.select().from(certificates).where(eq29(certificates.isActive, true)).orderBy(asc5(certificates.certificateName));
       }
       async getCertificate(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(certificates).where(eq30(certificates.id, id)).limit(1);
+        const result = await db12.select().from(certificates).where(eq29(certificates.id, id)).limit(1);
         return result[0];
       }
       async createCertificate(certificate) {
@@ -48346,7 +48294,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const existingCert = await this.getCertificate(id);
         const { id: _, createdAt: __, ...updateData } = data;
-        const result = await db12.update(certificates).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(certificates.id, id)).returning();
+        const result = await db12.update(certificates).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(certificates.id, id)).returning();
         if (result.length === 0) {
           throw new Error(`Certificate not found: ${id}`);
         }
@@ -48362,7 +48310,7 @@ var init_postgresStorage = __esm({
       async deleteCertificate(id) {
         const db12 = await getDb();
         const existingCert = await this.getCertificate(id);
-        const [result] = await db12.update(certificates).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(certificates.id, id)).returning();
+        const [result] = await db12.update(certificates).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(certificates.id, id)).returning();
         if (existingCert && result) {
           try {
             await logFieldChanges("certificates", id, existingCert.vesselId || null, existingCert, result, "system");
@@ -48374,11 +48322,11 @@ var init_postgresStorage = __esm({
       // ============= SURVEYS =============
       async getSurveys() {
         const db12 = await getDb();
-        return await db12.select().from(surveys).where(eq30(surveys.isActive, true)).orderBy(asc5(surveys.surveyName));
+        return await db12.select().from(surveys).where(eq29(surveys.isActive, true)).orderBy(asc5(surveys.surveyName));
       }
       async getSurvey(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(surveys).where(eq30(surveys.id, id)).limit(1);
+        const result = await db12.select().from(surveys).where(eq29(surveys.id, id)).limit(1);
         return result[0];
       }
       async createSurvey(survey) {
@@ -48398,7 +48346,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const existingSurvey = await this.getSurvey(id);
         const { id: _, createdAt: __, ...updateData } = data;
-        const result = await db12.update(surveys).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(surveys.id, id)).returning();
+        const result = await db12.update(surveys).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(surveys.id, id)).returning();
         if (result.length === 0) {
           throw new Error(`Survey not found: ${id}`);
         }
@@ -48414,7 +48362,7 @@ var init_postgresStorage = __esm({
       async deleteSurvey(id) {
         const db12 = await getDb();
         const existingSurvey = await this.getSurvey(id);
-        const [result] = await db12.update(surveys).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(surveys.id, id)).returning();
+        const [result] = await db12.update(surveys).set({ isActive: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(surveys.id, id)).returning();
         if (existingSurvey && result) {
           try {
             await logFieldChanges("surveys", id, existingSurvey.vesselId || null, existingSurvey, result, "system");
@@ -48426,11 +48374,11 @@ var init_postgresStorage = __esm({
       // ============= WORK ORDER EXECUTION DETAILS =============
       async getWorkOrderExecutionDetails(workOrderId) {
         const db12 = await getDb();
-        return await db12.select().from(workOrderExecutionDetails).where(eq30(workOrderExecutionDetails.workOrderId, workOrderId)).orderBy(desc5(workOrderExecutionDetails.createdAt));
+        return await db12.select().from(workOrderExecutionDetails).where(eq29(workOrderExecutionDetails.workOrderId, workOrderId)).orderBy(desc5(workOrderExecutionDetails.createdAt));
       }
       async getWorkOrderExecutionDetailById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(workOrderExecutionDetails).where(eq30(workOrderExecutionDetails.id, id)).limit(1);
+        const result = await db12.select().from(workOrderExecutionDetails).where(eq29(workOrderExecutionDetails.id, id)).limit(1);
         return result[0];
       }
       async createWorkOrderExecutionDetail(detail) {
@@ -48446,9 +48394,9 @@ var init_postgresStorage = __esm({
       }
       async updateWorkOrderExecutionDetail(id, data) {
         const db12 = await getDb();
-        const existing = await db12.select().from(workOrderExecutionDetails).where(eq30(workOrderExecutionDetails.id, id));
+        const existing = await db12.select().from(workOrderExecutionDetails).where(eq29(workOrderExecutionDetails.id, id));
         const { id: _, createdAt: __, ...updateData } = data;
-        const result = await db12.update(workOrderExecutionDetails).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(workOrderExecutionDetails.id, id)).returning();
+        const result = await db12.update(workOrderExecutionDetails).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(workOrderExecutionDetails.id, id)).returning();
         if (result.length === 0) {
           throw new Error(`WorkOrderExecutionDetail not found: ${id}`);
         }
@@ -48466,12 +48414,12 @@ var init_postgresStorage = __esm({
       // ============= WORK ORDER POSTPONEMENTS (History/Audit Table) =============
       async getWorkOrderPostponements(vesselId, filters, vesselIds) {
         const db12 = await getDb();
-        const conditions = vesselId && vesselId !== "all" ? [eq30(workOrderPostponements.vesselId, vesselId)] : vesselIds?.length ? [inArray6(workOrderPostponements.vesselId, vesselIds)] : [];
+        const conditions = vesselId && vesselId !== "all" ? [eq29(workOrderPostponements.vesselId, vesselId)] : vesselIds?.length ? [inArray6(workOrderPostponements.vesselId, vesselIds)] : [];
         if (filters?.workOrderId) {
-          conditions.push(eq30(workOrderPostponements.workOrderId, filters.workOrderId));
+          conditions.push(eq29(workOrderPostponements.workOrderId, filters.workOrderId));
         }
         if (filters?.status && filters.status !== "All") {
-          conditions.push(eq30(workOrderPostponements.status, filters.status));
+          conditions.push(eq29(workOrderPostponements.status, filters.status));
         }
         if (filters?.dateFrom) {
           conditions.push(gte2(workOrderPostponements.submittedDate, filters.dateFrom));
@@ -48479,20 +48427,20 @@ var init_postgresStorage = __esm({
         if (filters?.dateTo) {
           conditions.push(lte2(workOrderPostponements.submittedDate, filters.dateTo));
         }
-        return await db12.select().from(workOrderPostponements).where(and24(...conditions)).orderBy(desc5(workOrderPostponements.submittedDate));
+        return await db12.select().from(workOrderPostponements).where(and23(...conditions)).orderBy(desc5(workOrderPostponements.submittedDate));
       }
       async getWorkOrderPostponementById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(workOrderPostponements).where(eq30(workOrderPostponements.id, id));
+        const result = await db12.select().from(workOrderPostponements).where(eq29(workOrderPostponements.id, id));
         return result[0];
       }
       async getWorkOrderPostponementsByWorkOrderId(workOrderId) {
         const db12 = await getDb();
-        return await db12.select().from(workOrderPostponements).where(eq30(workOrderPostponements.workOrderId, workOrderId)).orderBy(desc5(workOrderPostponements.postponementNumber));
+        return await db12.select().from(workOrderPostponements).where(eq29(workOrderPostponements.workOrderId, workOrderId)).orderBy(desc5(workOrderPostponements.postponementNumber));
       }
       async getWorkOrderPostponementCount(workOrderId) {
         const db12 = await getDb();
-        const result = await db12.select({ count: sql23`count(*)` }).from(workOrderPostponements).where(eq30(workOrderPostponements.workOrderId, workOrderId));
+        const result = await db12.select({ count: sql23`count(*)` }).from(workOrderPostponements).where(eq29(workOrderPostponements.workOrderId, workOrderId));
         return Number(result[0]?.count || 0);
       }
       async createWorkOrderPostponement(postponement) {
@@ -48510,7 +48458,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const existing = await this.getWorkOrderPostponementById(id);
         const { id: _, ...updateData } = updates;
-        const result = await db12.update(workOrderPostponements).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(workOrderPostponements.id, id)).returning();
+        const result = await db12.update(workOrderPostponements).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(workOrderPostponements.id, id)).returning();
         if (result.length === 0) {
           throw new Error(`WorkOrderPostponement not found: ${id}`);
         }
@@ -48527,9 +48475,9 @@ var init_postgresStorage = __esm({
       // ── WO Postponement Approval Steps ──────────────────────
       async getWoPostponementApprovalSteps(postponementId) {
         const db12 = await getDb();
-        return db12.select().from(woPostponementApprovals).where(and24(
-          eq30(woPostponementApprovals.postponementId, postponementId),
-          eq30(woPostponementApprovals.isDeleted, false)
+        return db12.select().from(woPostponementApprovals).where(and23(
+          eq29(woPostponementApprovals.postponementId, postponementId),
+          eq29(woPostponementApprovals.isDeleted, false)
         )).orderBy(woPostponementApprovals.approvalLevel);
       }
       async createWoPostponementApprovalStep(step) {
@@ -48545,8 +48493,8 @@ var init_postgresStorage = __esm({
       }
       async updateWoPostponementApprovalStep(id, data) {
         const db12 = await getDb();
-        const existing = (await db12.select().from(woPostponementApprovals).where(eq30(woPostponementApprovals.id, id)).limit(1))[0];
-        const result = await db12.update(woPostponementApprovals).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(woPostponementApprovals.id, id)).returning();
+        const existing = (await db12.select().from(woPostponementApprovals).where(eq29(woPostponementApprovals.id, id)).limit(1))[0];
+        const result = await db12.update(woPostponementApprovals).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(woPostponementApprovals.id, id)).returning();
         if (!result[0]) throw new Error(`WO postponement approval step ${id} not found`);
         try {
           const vId = await this.wopVesselId(result[0].postponementId);
@@ -48568,14 +48516,14 @@ var init_postgresStorage = __esm({
       async finalizePostponementApproval(params) {
         const db12 = await getDb();
         return db12.transaction(async (tx) => {
-          const before = (await tx.select().from(workOrders).where(or8(eq30(workOrders.wouuid, params.workOrderId), eq30(workOrders.id, params.workOrderId))).limit(1))[0];
+          const before = (await tx.select().from(workOrders).where(or8(eq29(workOrders.wouuid, params.workOrderId), eq29(workOrders.id, params.workOrderId))).limit(1))[0];
           if (!before) throw new Error(`Work order ${params.workOrderId} not found`);
-          const updated = (await tx.update(workOrders).set({ ...withoutWorkOrderObservation(params.woUpdates), updatedAt: /* @__PURE__ */ new Date() }).where(eq30(workOrders.wouuid, before.wouuid)).returning())[0];
+          const updated = (await tx.update(workOrders).set({ ...withoutWorkOrderObservation(params.woUpdates), updatedAt: /* @__PURE__ */ new Date() }).where(eq29(workOrders.wouuid, before.wouuid)).returning())[0];
           await logFieldChanges("work_orders", before.wouuid, before.vesselId || null, before, updated, params.actor, tx);
           if (params.awaitingPostponementId) {
-            const reqBefore = (await tx.select().from(workOrderPostponements).where(eq30(workOrderPostponements.id, params.awaitingPostponementId)).limit(1))[0];
+            const reqBefore = (await tx.select().from(workOrderPostponements).where(eq29(workOrderPostponements.id, params.awaitingPostponementId)).limit(1))[0];
             if (reqBefore) {
-              const reqAfter = (await tx.update(workOrderPostponements).set({ ...params.awaitingUpdates, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(workOrderPostponements.id, params.awaitingPostponementId)).returning())[0];
+              const reqAfter = (await tx.update(workOrderPostponements).set({ ...params.awaitingUpdates, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(workOrderPostponements.id, params.awaitingPostponementId)).returning())[0];
               await logFieldChanges("work_order_postponements", params.awaitingPostponementId, reqBefore.vesselId || null, reqBefore, reqAfter, params.actor, tx);
             }
           }
@@ -48586,9 +48534,9 @@ var init_postgresStorage = __esm({
       }
       async getLatestAwaitingPostponement(workOrderId) {
         const db12 = await getDb();
-        const rows = await db12.select().from(workOrderPostponements).where(and24(
-          eq30(workOrderPostponements.workOrderId, workOrderId),
-          eq30(workOrderPostponements.status, "Awaiting Approval")
+        const rows = await db12.select().from(workOrderPostponements).where(and23(
+          eq29(workOrderPostponements.workOrderId, workOrderId),
+          eq29(workOrderPostponements.status, "Awaiting Approval")
         )).orderBy(desc5(workOrderPostponements.postponementNumber));
         return rows[0];
       }
@@ -48598,14 +48546,14 @@ var init_postgresStorage = __esm({
       // ============= REMAINING FILE-BOUND METHODS =============
       async getRunningHourParents(vesselId) {
         const db12 = await getDb();
-        const parents = await db12.select().from(components).where(and24(
-          eq30(components.vesselId, vesselId),
-          eq30(components.isParent, true),
-          eq30(components.isActive, true)
+        const parents = await db12.select().from(components).where(and23(
+          eq29(components.vesselId, vesselId),
+          eq29(components.isParent, true),
+          eq29(components.isActive, true)
         )).orderBy(asc5(components.name));
         const result = [];
         for (const parent2 of parents) {
-          const children = await db12.select().from(components).where(eq30(components.parentId, parent2.id));
+          const children = await db12.select().from(components).where(eq29(components.parentId, parent2.id));
           result.push({
             ...parent2,
             childCount: children.length,
@@ -48620,9 +48568,9 @@ var init_postgresStorage = __esm({
         const now = /* @__PURE__ */ new Date();
         const dateUpdated = requireReadingDayInput(params.dateUpdated ?? null) ?? formatReadingDay(now);
         const readingDate = parseReadingDayStrict(dateUpdated);
-        const parentResult = await db12.select().from(components).where(or8(eq30(components.cuuid, parentComponentId), eq30(components.id, parentComponentId))).limit(1);
+        const parentResult = await db12.select().from(components).where(or8(eq29(components.cuuid, parentComponentId), eq29(components.id, parentComponentId))).limit(1);
         const resolvedParentId = parentResult.length > 0 ? parentResult[0].cuuid : parentComponentId;
-        const children = await db12.select().from(components).where(or8(eq30(components.parentId, resolvedParentId), eq30(components.parentId, parentComponentId)));
+        const children = await db12.select().from(components).where(or8(eq29(components.parentId, resolvedParentId), eq29(components.parentId, parentComponentId)));
         let newRH = 0;
         let updateData = {};
         let parentAuditValues = null;
@@ -48732,14 +48680,14 @@ var init_postgresStorage = __esm({
             if (!masterVesselId) {
               console.warn(`\u26A0\uFE0F [updateRunningHoursBulk] Cannot determine vesselId for master "${parentComponentId}" - skipping inherited cascade to prevent cross-vessel leak`);
             } else {
-              inheritedComponents = await db12.select().from(components).where(and24(
-                eq30(components.rhCounterType, "INHERITED"),
-                eq30(components.vesselId, masterVesselId),
+              inheritedComponents = await db12.select().from(components).where(and23(
+                eq29(components.rhCounterType, "INHERITED"),
+                eq29(components.vesselId, masterVesselId),
                 or8(
-                  eq30(components.rhMasterComponentId, resolvedParentId),
-                  eq30(components.rhMasterComponentId, parentComponentId),
-                  eq30(components.rhMasterComponentId, masterComponentCode),
-                  eq30(components.rhCounterSource, masterComponentCode)
+                  eq29(components.rhMasterComponentId, resolvedParentId),
+                  eq29(components.rhMasterComponentId, parentComponentId),
+                  eq29(components.rhMasterComponentId, masterComponentCode),
+                  eq29(components.rhCounterSource, masterComponentCode)
                 )
               ));
             }
@@ -48763,7 +48711,7 @@ var init_postgresStorage = __esm({
           }
           if (parentResult.length > 0) {
             await tx.execute(sql23`SELECT pg_advisory_xact_lock(hashtext(${resolvedParentId}))`);
-            const freshParentResult = await tx.select().from(components).where(eq30(components.cuuid, resolvedParentId)).limit(1);
+            const freshParentResult = await tx.select().from(components).where(eq29(components.cuuid, resolvedParentId)).limit(1);
             if (freshParentResult.length > 0) {
               computeDerived(freshParentResult[0]);
             }
@@ -48787,7 +48735,7 @@ var init_postgresStorage = __esm({
             if (inheritedComponents.length > 0) {
               inheritedComponents = await tx.select().from(components).where(inArray6(components.cuuid, inheritedComponents.map((i) => i.cuuid)));
             }
-            await tx.update(components).set(updateData).where(eq30(components.cuuid, resolvedParentId));
+            await tx.update(components).set(updateData).where(eq29(components.cuuid, resolvedParentId));
             const parentAuditResult = await tx.insert(runningHoursAudit).values(parentAuditValues).returning();
             await logFieldChanges("running_hours_audit", parentAuditResult[0].rhauuid, parentAuditResult[0].vesselId || null, null, parentAuditResult[0], userId || "system", tx);
             if (!meterReplaced && !isRenewalReset) {
@@ -48806,7 +48754,7 @@ var init_postgresStorage = __esm({
                 currentCumulativeRH: newInheritedRH.toString(),
                 lastUpdated: dateUpdated,
                 updatedAt: now
-              }).where(eq30(components.cuuid, inherited.cuuid));
+              }).where(eq29(components.cuuid, inherited.cuuid));
               const inheritedAuditResult = await tx.insert(runningHoursAudit).values({
                 vesselId: inherited.vesselId || "unknown",
                 componentId: inherited.cuuid,
@@ -48859,7 +48807,7 @@ var init_postgresStorage = __esm({
               childUpdateData.rhCurrentInheritedCached = masterTotalRH.toString();
               childUpdateData.rhInheritedUpdatedAt = now;
             }
-            await tx.update(components).set(childUpdateData).where(eq30(components.cuuid, child.cuuid));
+            await tx.update(components).set(childUpdateData).where(eq29(components.cuuid, child.cuuid));
             const childAuditResult = await tx.insert(runningHoursAudit).values({
               vesselId: child.vesselId || "unknown",
               componentId: child.cuuid,
@@ -48898,7 +48846,7 @@ var init_postgresStorage = __esm({
         const results = [];
         for (const update8 of updates) {
           const { id: _, ...updateData } = update8.data;
-          const result = await db12.update(components).set(updateData).where(eq30(components.cuuid, update8.cuuid)).returning();
+          const result = await db12.update(components).set(updateData).where(eq29(components.cuuid, update8.cuuid)).returning();
           if (result.length > 0) {
             results.push(result[0]);
           }
@@ -48916,9 +48864,9 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         let results;
         if (vesselId) {
-          results = await db12.select().from(components).where(and24(
+          results = await db12.select().from(components).where(and23(
             inArray6(components.componentCode, codes),
-            eq30(components.vesselId, vesselId)
+            eq29(components.vesselId, vesselId)
           ));
         } else {
           results = await db12.select().from(components).where(inArray6(components.componentCode, codes));
@@ -48933,7 +48881,7 @@ var init_postgresStorage = __esm({
       }
       async archiveComponent(id) {
         const db12 = await getDb();
-        const result = await db12.update(components).set({ isActive: false }).where(or8(eq30(components.cuuid, id), eq30(components.id, id))).returning();
+        const result = await db12.update(components).set({ isActive: false }).where(or8(eq29(components.cuuid, id), eq29(components.id, id))).returning();
         if (result.length === 0) {
           throw new Error(`Component not found: ${id}`);
         }
@@ -48941,7 +48889,7 @@ var init_postgresStorage = __esm({
       }
       async archiveJob(id) {
         const db12 = await getDb();
-        const result = await db12.update(jobs).set({ isActive: false }).where(or8(eq30(jobs.juuid, id), eq30(jobs.id, id))).returning();
+        const result = await db12.update(jobs).set({ isActive: false }).where(or8(eq29(jobs.juuid, id), eq29(jobs.id, id))).returning();
         if (result.length === 0) {
           throw new Error(`Job not found: ${id}`);
         }
@@ -48950,7 +48898,7 @@ var init_postgresStorage = __esm({
       async archiveWorkOrder(id) {
         const db12 = await getDb();
         const existingWO = await this.getWorkOrder(id);
-        const result = await db12.update(workOrders).set({ isActive: false }).where(or8(eq30(workOrders.wouuid, id), eq30(workOrders.id, id))).returning();
+        const result = await db12.update(workOrders).set({ isActive: false }).where(or8(eq29(workOrders.wouuid, id), eq29(workOrders.id, id))).returning();
         if (result.length === 0) {
           throw new Error(`WorkOrder not found: ${id}`);
         }
@@ -48965,7 +48913,7 @@ var init_postgresStorage = __esm({
       }
       async calculateAndUpdateRecurringDefects(vesselId) {
         const db12 = await getDb();
-        const vesselDefects = await db12.select().from(defects).where(eq30(defects.vesselId, vesselId));
+        const vesselDefects = await db12.select().from(defects).where(eq29(defects.vesselId, vesselId));
         const defectGroups = /* @__PURE__ */ new Map();
         for (const defect of vesselDefects) {
           const key = `${defect.vesselId}-${defect.defectCategory || "uncategorized"}`;
@@ -48977,7 +48925,7 @@ var init_postgresStorage = __esm({
         for (const [key, group] of Array.from(defectGroups)) {
           if (group.length >= 2) {
             for (const defect of group) {
-              const [updated] = await db12.update(defects).set({ updatedAt: /* @__PURE__ */ new Date() }).where(eq30(defects.duuid, defect.duuid)).returning();
+              const [updated] = await db12.update(defects).set({ updatedAt: /* @__PURE__ */ new Date() }).where(eq29(defects.duuid, defect.duuid)).returning();
               if (updated) {
                 try {
                   await logFieldChanges("defects", defect.duuid, defect.vesselId || null, defect, updated, "system");
@@ -48998,23 +48946,23 @@ var init_postgresStorage = __esm({
       }
       async purgeJobsAndLinkedData(vesselId) {
         const db12 = await getDb();
-        const vesselJobs = await db12.select().from(jobs).where(eq30(jobs.vesselId, vesselId));
+        const vesselJobs = await db12.select().from(jobs).where(eq29(jobs.vesselId, vesselId));
         const jobIds = vesselJobs.map((j) => j.juuid);
         let workOrdersDeleted = 0;
         if (jobIds.length > 0) {
           const woResult = await db12.delete(workOrders).where(inArray6(workOrders.jobId, jobIds)).returning();
           workOrdersDeleted = woResult.length;
         }
-        const jobResult = await db12.delete(jobs).where(eq30(jobs.vesselId, vesselId)).returning();
+        const jobResult = await db12.delete(jobs).where(eq29(jobs.vesselId, vesselId)).returning();
         return { jobsDeleted: jobResult.length, workOrdersDeleted };
       }
       async getVesselsByFleet(fleetId, options2 = {}) {
         const db12 = await getDb();
-        return await db12.select().from(vessels).where(options2.includeDeleted ? eq30(vessels.fleetId, fleetId) : and24(eq30(vessels.fleetId, fleetId), or8(eq30(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
+        return await db12.select().from(vessels).where(options2.includeDeleted ? eq29(vessels.fleetId, fleetId) : and23(eq29(vessels.fleetId, fleetId), or8(eq29(vessels.isDeleted, false), isNull6(vessels.isDeleted))));
       }
       async getVesselsWithFleets(options2 = {}) {
         const db12 = await getDb();
-        const allVessels = options2.includeDeleted ? await db12.select().from(vessels) : await db12.select().from(vessels).where(or8(eq30(vessels.isDeleted, false), isNull6(vessels.isDeleted)));
+        const allVessels = options2.includeDeleted ? await db12.select().from(vessels) : await db12.select().from(vessels).where(or8(eq29(vessels.isDeleted, false), isNull6(vessels.isDeleted)));
         const allFleets = await db12.select().from(fleets);
         const fleetMap = new Map(allFleets.map((f) => [f.id, f]));
         return allVessels.map((vessel) => {
@@ -49030,7 +48978,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const makersResult = await db12.select({ count: sql23`count(*)` }).from(makers);
         const masterListsResult = await db12.select({ count: sql23`count(*)` }).from(masterLists);
-        const fleetComponentsResult = await db12.select({ count: sql23`count(*)` }).from(components).where(eq30(components.dataScope, "fleet"));
+        const fleetComponentsResult = await db12.select({ count: sql23`count(*)` }).from(components).where(eq29(components.dataScope, "fleet"));
         const modelsResult = await db12.select({ count: sql23`count(distinct model)` }).from(components).where(sql23`model is not null`);
         return {
           totalMakers: Number(makersResult[0]?.count || 0),
@@ -49042,19 +48990,19 @@ var init_postgresStorage = __esm({
       // ============= FLEET VESSEL MAPPING (Rule #16) =============
       async deleteFleetVesselMapping(id) {
         const db12 = await getDb();
-        await db12.delete(fleetVesselMapping).where(eq30(fleetVesselMapping.id, parseInt(id)));
+        await db12.delete(fleetVesselMapping).where(eq29(fleetVesselMapping.id, parseInt(id)));
       }
       // ============= POSTPONED WO REAPPEARANCE (Rule #5) =============
       async checkAndRevertPostponedWorkOrders(vesselId) {
         const db12 = await getDb();
         const today = /* @__PURE__ */ new Date();
         const todayStr = today.toISOString().split("T")[0];
-        let query = db12.select().from(workOrders).where(and24(
+        let query = db12.select().from(workOrders).where(and23(
           or8(
-            eq30(workOrders.status, "Postponed"),
-            eq30(workOrders.status, "Postponement Approved")
+            eq29(workOrders.status, "Postponed"),
+            eq29(workOrders.status, "Postponement Approved")
           ),
-          eq30(workOrders.isActive, true)
+          eq29(workOrders.isActive, true)
         ));
         const postponedWOs = await query;
         const revertedWorkOrders = [];
@@ -49080,7 +49028,7 @@ var init_postgresStorage = __esm({
           mappedAt: fleetComponentMapping.mappedAt,
           isActive: fleetComponentMapping.isActive,
           vesselName: vessels.name
-        }).from(fleetComponentMapping).leftJoin(vessels, eq30(fleetComponentMapping.vesselCode, vessels.vuuid));
+        }).from(fleetComponentMapping).leftJoin(vessels, eq29(fleetComponentMapping.vesselCode, vessels.vuuid));
         return rows;
       }
       async createComponentVesselMapping(data) {
@@ -49100,24 +49048,24 @@ var init_postgresStorage = __esm({
           return result[0];
         }
         const existing = await db12.select().from(fleetComponentMapping).where(
-          and24(
-            eq30(fleetComponentMapping.fleetEquipmentCode, data.fleetEquipmentCode),
-            eq30(fleetComponentMapping.vesselCode, data.vesselCode),
-            eq30(fleetComponentMapping.componentCode, componentCode)
+          and23(
+            eq29(fleetComponentMapping.fleetEquipmentCode, data.fleetEquipmentCode),
+            eq29(fleetComponentMapping.vesselCode, data.vesselCode),
+            eq29(fleetComponentMapping.componentCode, componentCode)
           )
         ).limit(1);
         return existing[0];
       }
       async deleteComponentVesselMapping(id) {
         const db12 = await getDb();
-        await db12.delete(fleetComponentMapping).where(eq30(fleetComponentMapping.id, id));
+        await db12.delete(fleetComponentMapping).where(eq29(fleetComponentMapping.id, id));
       }
       // ============= PMS VESSEL SETTINGS =============
       async createOrUpdatePmsVesselSettings(settings) {
         const db12 = await getDb();
-        const existing = await db12.select().from(pmsVesselSettings).where(eq30(pmsVesselSettings.vesselId, settings.vesselId)).limit(1);
+        const existing = await db12.select().from(pmsVesselSettings).where(eq29(pmsVesselSettings.vesselId, settings.vesselId)).limit(1);
         if (existing.length > 0) {
-          const result = await db12.update(pmsVesselSettings).set({ ...settings, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(pmsVesselSettings.vesselId, settings.vesselId)).returning();
+          const result = await db12.update(pmsVesselSettings).set({ ...settings, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(pmsVesselSettings.vesselId, settings.vesselId)).returning();
           return result[0];
         } else {
           const result = await db12.insert(pmsVesselSettings).values(settings).returning();
@@ -49134,7 +49082,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const existing = await db12.select().from(companyStandardGraceSettings).limit(1);
         if (existing.length > 0) {
-          const result = await db12.update(companyStandardGraceSettings).set({ ...settings, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(companyStandardGraceSettings.id, existing[0].id)).returning();
+          const result = await db12.update(companyStandardGraceSettings).set({ ...settings, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(companyStandardGraceSettings.id, existing[0].id)).returning();
           return result[0];
         } else {
           const result = await db12.insert(companyStandardGraceSettings).values(settings).returning();
@@ -49150,7 +49098,7 @@ var init_postgresStorage = __esm({
         const db12 = await getDb();
         const existing = await db12.select().from(companyApprovalSettings).limit(1);
         if (existing.length > 0) {
-          const result = await db12.update(companyApprovalSettings).set({ superintendentLockEnabled: settings.superintendentLockEnabled, updatedBy: settings.updatedBy ?? null, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(companyApprovalSettings.id, existing[0].id)).returning();
+          const result = await db12.update(companyApprovalSettings).set({ superintendentLockEnabled: settings.superintendentLockEnabled, updatedBy: settings.updatedBy ?? null, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(companyApprovalSettings.id, existing[0].id)).returning();
           return result[0];
         } else {
           const result = await db12.insert(companyApprovalSettings).values({ singletonKey: "ACTIVE", superintendentLockEnabled: settings.superintendentLockEnabled, updatedBy: settings.updatedBy ?? null }).returning();
@@ -49159,7 +49107,7 @@ var init_postgresStorage = __esm({
       }
       async getDefectApprovalSettings() {
         const db12 = await getDb();
-        const result = await db12.select().from(defectApprovalSettings).where(eq30(defectApprovalSettings.singletonKey, "default")).limit(1);
+        const result = await db12.select().from(defectApprovalSettings).where(eq29(defectApprovalSettings.singletonKey, "default")).limit(1);
         return result[0];
       }
       async upsertDefectApprovalSettings(settings) {
@@ -49182,10 +49130,10 @@ var init_postgresStorage = __esm({
       }
       async hasActiveUserVesselAssignment(userUuid, vesselId) {
         const db12 = await getDb();
-        const result = await db12.select({ id: masterUserVessels.id }).from(masterUserVessels).where(and24(
-          eq30(masterUserVessels.userUuid, userUuid),
-          eq30(masterUserVessels.vesselId, vesselId),
-          eq30(masterUserVessels.isActive, true)
+        const result = await db12.select({ id: masterUserVessels.id }).from(masterUserVessels).where(and23(
+          eq29(masterUserVessels.userUuid, userUuid),
+          eq29(masterUserVessels.vesselId, vesselId),
+          eq29(masterUserVessels.isActive, true)
         )).limit(1);
         return result.length > 0;
       }
@@ -49196,12 +49144,12 @@ var init_postgresStorage = __esm({
       }
       async getFleetById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(fleets).where(eq30(fleets.id, id)).limit(1);
+        const result = await db12.select().from(fleets).where(eq29(fleets.id, id)).limit(1);
         return result[0];
       }
       async assignVesselToFleet(vesselId, fleetId) {
         const db12 = await getDb();
-        const result = await db12.update(vessels).set({ fleetId, updatedAt: /* @__PURE__ */ new Date() }).where(eq30(vessels.vuuid, vesselId)).returning();
+        const result = await db12.update(vessels).set({ fleetId, updatedAt: /* @__PURE__ */ new Date() }).where(eq29(vessels.vuuid, vesselId)).returning();
         if (result.length === 0) {
           throw new Error(`Vessel not found: ${vesselId}`);
         }
@@ -49210,18 +49158,18 @@ var init_postgresStorage = __esm({
       // ============= INVENTORY MANAGEMENT: LOCATIONS =============
       async getLocations(vesselId) {
         const db12 = await getDb();
-        return await db12.select().from(locations).where(eq30(locations.vesselId, vesselId)).orderBy(asc5(locations.locationName));
+        return await db12.select().from(locations).where(eq29(locations.vesselId, vesselId)).orderBy(asc5(locations.locationName));
       }
       async getLocationById(id) {
         const db12 = await getDb();
-        const result = await db12.select().from(locations).where(eq30(locations.id, id));
+        const result = await db12.select().from(locations).where(eq29(locations.id, id));
         return result[0];
       }
       async getLocationByName(vesselId, locationName) {
         const db12 = await getDb();
         const normalizedName = locationName.trim().toUpperCase();
-        const result = await db12.select().from(locations).where(and24(
-          eq30(locations.vesselId, vesselId),
+        const result = await db12.select().from(locations).where(and23(
+          eq29(locations.vesselId, vesselId),
           sql23`UPPER(TRIM(${locations.locationName})) = ${normalizedName}`
         ));
         return result[0];
@@ -49256,7 +49204,7 @@ var init_postgresStorage = __esm({
       async updateLocation(id, data) {
         const db12 = await getDb();
         const existingLoc = await this.getLocationById(id);
-        const result = await db12.update(locations).set(data).where(eq30(locations.id, id)).returning();
+        const result = await db12.update(locations).set(data).where(eq29(locations.id, id)).returning();
         if (!result[0]) {
           throw new Error(`Location ${id} not found`);
         }
@@ -49271,25 +49219,25 @@ var init_postgresStorage = __esm({
       }
       async deleteLocation(id) {
         const db12 = await getDb();
-        await db12.delete(locations).where(eq30(locations.id, id));
+        await db12.delete(locations).where(eq29(locations.id, id));
       }
       // ============= INVENTORY MANAGEMENT: SPARE-COMPONENT LINKS =============
       async getSpareComponentLinks(vesselId) {
         const db12 = await getDb();
-        return await db12.select().from(spareComponentLinks).where(eq30(spareComponentLinks.vesselId, vesselId));
+        return await db12.select().from(spareComponentLinks).where(eq29(spareComponentLinks.vesselId, vesselId));
       }
       async getSpareComponentLinksBySpare(spareId) {
         const db12 = await getDb();
-        return await db12.select().from(spareComponentLinks).where(eq30(spareComponentLinks.spareId, spareId));
+        return await db12.select().from(spareComponentLinks).where(eq29(spareComponentLinks.spareId, spareId));
       }
       async getSpareComponentLinkCountByVessel(vesselId) {
         const db12 = await getDb();
-        const result = await db12.select({ count: sql23`count(*)` }).from(spareComponentLinks).where(eq30(spareComponentLinks.vesselId, vesselId));
+        const result = await db12.select({ count: sql23`count(*)` }).from(spareComponentLinks).where(eq29(spareComponentLinks.vesselId, vesselId));
         return Number(result[0]?.count ?? 0);
       }
       async getSpareComponentLinksByComponent(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(spareComponentLinks).where(eq30(spareComponentLinks.componentId, componentId));
+        return await db12.select().from(spareComponentLinks).where(eq29(spareComponentLinks.componentId, componentId));
       }
       async createSpareComponentLink(link, skipSiblingSync = false) {
         const db12 = await getDb();
@@ -49297,10 +49245,10 @@ var init_postgresStorage = __esm({
           const result = await db12.insert(spareComponentLinks).values(link).onConflictDoNothing({ target: [spareComponentLinks.spareId, spareComponentLinks.componentId, spareComponentLinks.vesselId] }).returning();
           if (result.length === 0) {
             const existing = await db12.select().from(spareComponentLinks).where(
-              and24(
-                eq30(spareComponentLinks.spareId, link.spareId),
-                eq30(spareComponentLinks.componentId, link.componentId),
-                eq30(spareComponentLinks.vesselId, link.vesselId)
+              and23(
+                eq29(spareComponentLinks.spareId, link.spareId),
+                eq29(spareComponentLinks.componentId, link.componentId),
+                eq29(spareComponentLinks.vesselId, link.vesselId)
               )
             );
             return existing[0];
@@ -49322,10 +49270,10 @@ var init_postgresStorage = __esm({
         } catch (insertError) {
           if (insertError.message?.includes("duplicate") || insertError.code === "23505") {
             const existing = await db12.select().from(spareComponentLinks).where(
-              and24(
-                eq30(spareComponentLinks.spareId, link.spareId),
-                eq30(spareComponentLinks.componentId, link.componentId),
-                eq30(spareComponentLinks.vesselId, link.vesselId)
+              and23(
+                eq29(spareComponentLinks.spareId, link.spareId),
+                eq29(spareComponentLinks.componentId, link.componentId),
+                eq29(spareComponentLinks.vesselId, link.vesselId)
               )
             );
             if (existing.length > 0) return existing[0];
@@ -49336,11 +49284,11 @@ var init_postgresStorage = __esm({
       async getComponentSiblings(componentId) {
         const db12 = await getDb();
         const comp = await db12.select().from(components).where(
-          or8(eq30(components.cuuid, componentId), eq30(components.id, componentId))
+          or8(eq29(components.cuuid, componentId), eq29(components.id, componentId))
         );
         if (!comp[0] || !comp[0].parentId) return [];
-        const siblings = await db12.select({ cuuid: components.cuuid, name: components.name }).from(components).where(and24(
-          eq30(components.parentId, comp[0].parentId),
+        const siblings = await db12.select({ cuuid: components.cuuid, name: components.name }).from(components).where(and23(
+          eq29(components.parentId, comp[0].parentId),
           sql23`${components.cuuid} != ${componentId}`
         ));
         return siblings;
@@ -49410,11 +49358,11 @@ var init_postgresStorage = __esm({
       async deleteSpareComponentLink(spareId, componentId) {
         const db12 = await getDb();
         const existing = await db12.select().from(spareComponentLinks).where(
-          and24(eq30(spareComponentLinks.spareId, spareId), eq30(spareComponentLinks.componentId, componentId))
+          and23(eq29(spareComponentLinks.spareId, spareId), eq29(spareComponentLinks.componentId, componentId))
         );
-        await db12.delete(spareComponentLinks).where(and24(
-          eq30(spareComponentLinks.spareId, spareId),
-          eq30(spareComponentLinks.componentId, componentId)
+        await db12.delete(spareComponentLinks).where(and23(
+          eq29(spareComponentLinks.spareId, spareId),
+          eq29(spareComponentLinks.componentId, componentId)
         ));
         if (existing[0]) {
           try {
@@ -49427,15 +49375,15 @@ var init_postgresStorage = __esm({
       }
       async getLinkedComponentsForSpare(spareId, vesselId) {
         const db12 = await getDb();
-        const conditions = [eq30(spareComponentLinks.spareId, spareId)];
+        const conditions = [eq29(spareComponentLinks.spareId, spareId)];
         if (vesselId) {
-          conditions.push(eq30(components.vesselId, vesselId));
+          conditions.push(eq29(components.vesselId, vesselId));
         }
         const links = await db12.select({
           componentId: spareComponentLinks.componentId,
           componentCode: components.componentCode,
           componentName: components.name
-        }).from(spareComponentLinks).innerJoin(components, eq30(spareComponentLinks.componentId, components.cuuid)).where(and24(...conditions));
+        }).from(spareComponentLinks).innerJoin(components, eq29(spareComponentLinks.componentId, components.cuuid)).where(and23(...conditions));
         return links.map((l) => ({
           componentId: l.componentId,
           componentCode: l.componentCode || "",
@@ -49445,7 +49393,7 @@ var init_postgresStorage = __esm({
       // ============= JOB-COMPONENT LINKS (Many-to-Many for Shared Jobs) =============
       async getJobComponentLinks(vesselId) {
         const db12 = await getDb();
-        return await db12.select().from(jobComponentLinks).where(eq30(jobComponentLinks.vesselId, vesselId));
+        return await db12.select().from(jobComponentLinks).where(eq29(jobComponentLinks.vesselId, vesselId));
       }
       async getAllJobComponentLinks() {
         const db12 = await getDb();
@@ -49453,23 +49401,23 @@ var init_postgresStorage = __esm({
       }
       async getMaintenanceHistoryByJobAndComponent(jobId, componentCode) {
         const db12 = await getDb();
-        let results = await db12.select().from(componentMaintenanceHistory).where(and24(
+        let results = await db12.select().from(componentMaintenanceHistory).where(and23(
           visibleMaintenanceHistory,
-          eq30(componentMaintenanceHistory.jobId, jobId),
-          eq30(componentMaintenanceHistory.componentCode, componentCode)
+          eq29(componentMaintenanceHistory.jobId, jobId),
+          eq29(componentMaintenanceHistory.componentCode, componentCode)
         )).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
         if (results.length > 0) return results;
-        const job = await db12.select().from(jobs).where(eq30(jobs.juuid, jobId)).limit(1);
+        const job = await db12.select().from(jobs).where(eq29(jobs.juuid, jobId)).limit(1);
         if (job.length === 0 || !job[0].jobNo) return [];
         const jobNo = job[0].jobNo;
-        const vessel = job[0].vesselId ? await db12.select({ vCode: vessels.vCode }).from(vessels).where(eq30(vessels.vuuid, job[0].vesselId)).limit(1) : [];
+        const vessel = job[0].vesselId ? await db12.select({ vCode: vessels.vCode }).from(vessels).where(eq29(vessels.vuuid, job[0].vesselId)).limit(1) : [];
         const vesselCode = vessel[0]?.vCode;
-        const allRecords = await db12.select().from(componentMaintenanceHistory).where(and24(
+        const allRecords = await db12.select().from(componentMaintenanceHistory).where(and23(
           visibleMaintenanceHistory,
-          eq30(componentMaintenanceHistory.componentCode, componentCode),
+          eq29(componentMaintenanceHistory.componentCode, componentCode),
           or8(
-            eq30(componentMaintenanceHistory.vesselCode, job[0].vesselId ?? ""),
-            eq30(componentMaintenanceHistory.vesselCode, vesselCode ?? "")
+            eq29(componentMaintenanceHistory.vesselCode, job[0].vesselId ?? ""),
+            eq29(componentMaintenanceHistory.vesselCode, vesselCode ?? "")
           )
         )).orderBy(desc5(componentMaintenanceHistory.dateCompleted));
         return allRecords.filter((record2) => {
@@ -49479,11 +49427,11 @@ var init_postgresStorage = __esm({
       }
       async getJobComponentLinksByJob(jobId) {
         const db12 = await getDb();
-        return await db12.select().from(jobComponentLinks).where(eq30(jobComponentLinks.jobId, jobId));
+        return await db12.select().from(jobComponentLinks).where(eq29(jobComponentLinks.jobId, jobId));
       }
       async getJobComponentLinksByComponent(componentId) {
         const db12 = await getDb();
-        return await db12.select().from(jobComponentLinks).where(eq30(jobComponentLinks.componentId, componentId));
+        return await db12.select().from(jobComponentLinks).where(eq29(jobComponentLinks.componentId, componentId));
       }
       async createJobComponentLink(link) {
         const db12 = await getDb();
@@ -49492,9 +49440,9 @@ var init_postgresStorage = __esm({
       }
       async deleteJobComponentLink(jobId, componentId) {
         const db12 = await getDb();
-        await db12.delete(jobComponentLinks).where(and24(
-          eq30(jobComponentLinks.jobId, jobId),
-          eq30(jobComponentLinks.componentId, componentId)
+        await db12.delete(jobComponentLinks).where(and23(
+          eq29(jobComponentLinks.jobId, jobId),
+          eq29(jobComponentLinks.componentId, componentId)
         ));
       }
       async getLinkedComponentsForJob(jobId) {
@@ -49503,7 +49451,7 @@ var init_postgresStorage = __esm({
           componentId: jobComponentLinks.componentId,
           componentCode: components.componentCode,
           componentName: components.name
-        }).from(jobComponentLinks).innerJoin(components, eq30(jobComponentLinks.componentId, components.cuuid)).where(eq30(jobComponentLinks.jobId, jobId));
+        }).from(jobComponentLinks).innerJoin(components, eq29(jobComponentLinks.componentId, components.cuuid)).where(eq29(jobComponentLinks.jobId, jobId));
         return links.map((l) => ({
           componentId: l.componentId,
           componentCode: l.componentCode || "",
@@ -49525,7 +49473,7 @@ var init_postgresStorage = __esm({
           componentId: jobComponentLinks.componentId,
           componentCode: components.componentCode,
           componentName: components.name
-        }).from(jobComponentLinks).innerJoin(components, eq30(jobComponentLinks.componentId, components.cuuid)).where(inArray6(jobComponentLinks.jobId, jobIds));
+        }).from(jobComponentLinks).innerJoin(components, eq29(jobComponentLinks.componentId, components.cuuid)).where(inArray6(jobComponentLinks.jobId, jobIds));
         for (const l of links) {
           const arr = result.get(l.jobId) ?? [];
           arr.push({
@@ -49543,7 +49491,7 @@ var init_postgresStorage = __esm({
           jobId: jobComponentLinks.jobId,
           jobNo: jobs.jobNo,
           jobTitle: jobs.jobTitle
-        }).from(jobComponentLinks).innerJoin(jobs, eq30(jobComponentLinks.jobId, jobs.juuid)).where(eq30(jobComponentLinks.componentId, componentId));
+        }).from(jobComponentLinks).innerJoin(jobs, eq29(jobComponentLinks.jobId, jobs.juuid)).where(eq29(jobComponentLinks.componentId, componentId));
         return links.map((l) => ({
           jobId: l.jobId,
           jobNo: l.jobNo || "",
@@ -49553,17 +49501,17 @@ var init_postgresStorage = __esm({
       // ============= INVENTORY MANAGEMENT: SPARE LOCATION STOCK =============
       async getSpareLocationStock(spareId) {
         const db12 = await getDb();
-        return await db12.select().from(spareLocationStock).where(eq30(spareLocationStock.spareId, spareId));
+        return await db12.select().from(spareLocationStock).where(eq29(spareLocationStock.spareId, spareId));
       }
       async getSpareLocationStockByLocation(locationId) {
         const db12 = await getDb();
-        return await db12.select().from(spareLocationStock).where(eq30(spareLocationStock.locationId, locationId));
+        return await db12.select().from(spareLocationStock).where(eq29(spareLocationStock.locationId, locationId));
       }
       async getSpareLocationStockItem(spareId, locationId) {
         const db12 = await getDb();
-        const result = await db12.select().from(spareLocationStock).where(and24(
-          eq30(spareLocationStock.spareId, spareId),
-          eq30(spareLocationStock.locationId, locationId)
+        const result = await db12.select().from(spareLocationStock).where(and23(
+          eq29(spareLocationStock.spareId, spareId),
+          eq29(spareLocationStock.locationId, locationId)
         ));
         return result[0];
       }
@@ -49584,7 +49532,7 @@ var init_postgresStorage = __esm({
           if (data.locationUuid && !existing.locationUuid) {
             updateSet.locationUuid = data.locationUuid;
           }
-          const result = await conn.update(spareLocationStock).set(updateSet).where(eq30(spareLocationStock.id, existing.id)).returning();
+          const result = await conn.update(spareLocationStock).set(updateSet).where(eq29(spareLocationStock.id, existing.id)).returning();
           try {
             await logFieldChanges("spare_location_stock", result[0].slsuuid, result[0].vesselId || data.vesselId || null, existing, result[0], "system");
           } catch (e) {
@@ -49611,7 +49559,7 @@ var init_postgresStorage = __esm({
         if (newQty < 0) {
           throw new Error(`Cannot reduce stock below zero. Current: ${existing.qty}, Requested change: ${qtyChange}`);
         }
-        const result = await db12.update(spareLocationStock).set({ qty: newQty }).where(eq30(spareLocationStock.id, existing.id)).returning();
+        const result = await db12.update(spareLocationStock).set({ qty: newQty }).where(eq29(spareLocationStock.id, existing.id)).returning();
         try {
           await logFieldChanges("spare_location_stock", result[0].slsuuid, result[0].vesselId || null, existing, result[0], "system");
         } catch (e) {
@@ -49629,7 +49577,7 @@ var init_postgresStorage = __esm({
           locationId: spareLocationStock.locationId,
           locationName: locations.locationName,
           qty: spareLocationStock.qty
-        }).from(spareLocationStock).innerJoin(locations, eq30(spareLocationStock.locationId, locations.id)).where(eq30(spareLocationStock.spareId, spareId));
+        }).from(spareLocationStock).innerJoin(locations, eq29(spareLocationStock.locationId, locations.id)).where(eq29(spareLocationStock.spareId, spareId));
         if (activeLocationNames && activeLocationNames.length > 0) {
           const normalizedNames = activeLocationNames.map((n) => n.toLowerCase().trim());
           return result.filter((r) => normalizedNames.includes(r.locationName.toLowerCase().trim()));
@@ -49643,10 +49591,10 @@ var init_postgresStorage = __esm({
           partCode: spares.partCode,
           partName: spares.partName,
           qty: spareLocationStock.qty
-        }).from(spareLocationStock).innerJoin(spares, eq30(spareLocationStock.spareUuid, spares.suuid)).where(and24(
-          eq30(spareLocationStock.locationId, locationId),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+        }).from(spareLocationStock).innerJoin(spares, eq29(spareLocationStock.spareUuid, spares.suuid)).where(and23(
+          eq29(spareLocationStock.locationId, locationId),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         ));
         return result;
       }
@@ -49682,11 +49630,11 @@ var init_postgresStorage = __esm({
           isActive: spares.isActive,
           isRotationItem: spares.isRotationItem,
           locationQty: spareLocationStock.qty
-        }).from(spareLocationStock).innerJoin(spares, eq30(spareLocationStock.spareUuid, spares.suuid)).where(and24(
-          eq30(spareLocationStock.locationId, locationId),
-          eq30(spares.vesselId, vesselId),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted)),
+        }).from(spareLocationStock).innerJoin(spares, eq29(spareLocationStock.spareUuid, spares.suuid)).where(and23(
+          eq29(spareLocationStock.locationId, locationId),
+          eq29(spares.vesselId, vesselId),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted)),
           gt2(spareLocationStock.qty, 0)
         ));
         return result;
@@ -49697,10 +49645,10 @@ var init_postgresStorage = __esm({
           id: locations.id,
           locationName: locations.locationName,
           sparesCount: sql23`count(distinct ${spareLocationStock.spareId})`.as("spares_count")
-        }).from(spareLocationStock).innerJoin(locations, eq30(spareLocationStock.locationId, locations.id)).innerJoin(spares, eq30(spareLocationStock.spareUuid, spares.suuid)).where(and24(
-          eq30(spares.vesselId, vesselId),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted)),
+        }).from(spareLocationStock).innerJoin(locations, eq29(spareLocationStock.locationId, locations.id)).innerJoin(spares, eq29(spareLocationStock.spareUuid, spares.suuid)).where(and23(
+          eq29(spares.vesselId, vesselId),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted)),
           gt2(spareLocationStock.qty, 0)
         )).groupBy(locations.id, locations.locationName).orderBy(asc5(locations.locationName));
         return result;
@@ -49737,17 +49685,17 @@ var init_postgresStorage = __esm({
       }
       async getInventoryTransactions(vesselId, options2) {
         const db12 = await getDb();
-        const conditions = [eq30(inventoryTransactions.vesselId, vesselId)];
+        const conditions = [eq29(inventoryTransactions.vesselId, vesselId)];
         if (options2?.spareId) {
-          conditions.push(eq30(inventoryTransactions.spareId, options2.spareId));
+          conditions.push(eq29(inventoryTransactions.spareId, options2.spareId));
         }
         if (options2?.locationId) {
-          conditions.push(eq30(inventoryTransactions.locationId, options2.locationId));
+          conditions.push(eq29(inventoryTransactions.locationId, options2.locationId));
         }
         if (options2?.eventType) {
-          conditions.push(eq30(inventoryTransactions.eventType, options2.eventType));
+          conditions.push(eq29(inventoryTransactions.eventType, options2.eventType));
         }
-        let query = db12.select().from(inventoryTransactions).where(and24(...conditions)).orderBy(desc5(inventoryTransactions.txnDatetime));
+        let query = db12.select().from(inventoryTransactions).where(and23(...conditions)).orderBy(desc5(inventoryTransactions.txnDatetime));
         if (options2?.limit) {
           query = query.limit(options2.limit);
         }
@@ -49763,7 +49711,7 @@ var init_postgresStorage = __esm({
         let currentLocationStock = await this.getSpareLocationStockItem(input.spareId, input.locationId);
         if (!currentLocationStock) {
           const existingStockRows = await this.getSpareLocationStock(input.spareId);
-          const spareForSync = await db12.select().from(spares).where(eq30(spares.id, input.spareId));
+          const spareForSync = await db12.select().from(spares).where(eq29(spares.id, input.spareId));
           const spareLegacy = spareForSync[0];
           if (spareLegacy) {
             const existingSum = existingStockRows.reduce((s2, r) => s2 + (r.qty ?? 0), 0);
@@ -49813,7 +49761,7 @@ var init_postgresStorage = __esm({
             throw new Error(`INSUFFICIENT_STOCK: Available at location: ${currentLocationQty}, Requested: ${consumeQty}`);
           }
         }
-        const spareResult = await db12.select().from(spares).where(eq30(spares.id, input.spareId));
+        const spareResult = await db12.select().from(spares).where(eq29(spares.id, input.spareId));
         const spare = spareResult[0];
         if (!spare) {
           throw new Error(`Spare ${input.spareId} not found`);
@@ -49897,7 +49845,7 @@ var init_postgresStorage = __esm({
             robLocationB: newRobB,
             updatedAt: /* @__PURE__ */ new Date(),
             updatedBy: input.userId
-          }).where(eq30(spares.id, input.spareId));
+          }).where(eq29(spares.id, input.spareId));
           try {
             await logFieldChanges(
               "spares",
@@ -50253,10 +50201,10 @@ var init_postgresStorage = __esm({
       }
       async getSparesWithInventoryByComponent(componentId) {
         const db12 = await getDb();
-        const directSpares = await db12.select().from(spares).where(and24(
-          eq30(spares.componentId, componentId),
-          eq30(spares.deleted, false),
-          or8(eq30(spares.isDeleted, false), isNull6(spares.isDeleted))
+        const directSpares = await db12.select().from(spares).where(and23(
+          eq29(spares.componentId, componentId),
+          eq29(spares.deleted, false),
+          or8(eq29(spares.isDeleted, false), isNull6(spares.isDeleted))
         ));
         const links = await this.getSpareComponentLinksByComponent(componentId);
         const spareIdSet = /* @__PURE__ */ new Set();
@@ -50273,7 +50221,7 @@ var init_postgresStorage = __esm({
         for (const link of links) {
           if (!spareIdSet.has(link.spareId)) {
             spareIdSet.add(link.spareId);
-            const linkedSpareResult = await db12.select().from(spares).where(eq30(spares.id, link.spareId));
+            const linkedSpareResult = await db12.select().from(spares).where(eq29(spares.id, link.spareId));
             const linkedSpare = linkedSpareResult[0];
             if (linkedSpare) {
               const withInventory = await this.getSpareWithInventory(linkedSpare.suuid);
@@ -50288,17 +50236,17 @@ var init_postgresStorage = __esm({
       async getSparesWithInventoryByComponentCode(vesselId, componentCode) {
         const db12 = await getDb();
         const matchingSpares = await db12.select().from(spares).where(
-          and24(
-            eq30(spares.vesselId, vesselId),
-            eq30(spares.componentCode, componentCode)
+          and23(
+            eq29(spares.vesselId, vesselId),
+            eq29(spares.componentCode, componentCode)
           )
         );
         const linkedSpares = await db12.select({
           spareId: spareComponentLinks.spareId
-        }).from(spareComponentLinks).innerJoin(components, eq30(spareComponentLinks.componentId, components.cuuid)).where(
-          and24(
-            eq30(components.componentCode, componentCode),
-            eq30(spareComponentLinks.vesselId, vesselId)
+        }).from(spareComponentLinks).innerJoin(components, eq29(spareComponentLinks.componentId, components.cuuid)).where(
+          and23(
+            eq29(components.componentCode, componentCode),
+            eq29(spareComponentLinks.vesselId, vesselId)
           )
         );
         const linkedSpareIds = new Set(linkedSpares.map((l) => l.spareId));
@@ -50316,7 +50264,7 @@ var init_postgresStorage = __esm({
         for (const spareId of Array.from(linkedSpareIds)) {
           if (!spareIdSet.has(spareId)) {
             spareIdSet.add(spareId);
-            const linkedSpareResult = await db12.select().from(spares).where(eq30(spares.id, spareId));
+            const linkedSpareResult = await db12.select().from(spares).where(eq29(spares.id, spareId));
             const linkedSpare = linkedSpareResult[0];
             if (linkedSpare) {
               const withInventory = await this.getSpareWithInventory(linkedSpare.suuid);
@@ -50340,8 +50288,8 @@ var init_postgresStorage = __esm({
           robLocationA: spares.robLocationA,
           robLocationB: spares.robLocationB
         }).from(spares).where(
-          and24(
-            eq30(spares.vesselId, vesselId),
+          and23(
+            eq29(spares.vesselId, vesselId),
             inArray6(spares.partNumber, partNumbers)
           )
         );
@@ -50369,8 +50317,8 @@ var init_postgresStorage = __esm({
           robLocationA: spares.robLocationA,
           robLocationB: spares.robLocationB
         }).from(spares).where(
-          and24(
-            eq30(spares.vesselId, vesselId),
+          and23(
+            eq29(spares.vesselId, vesselId),
             inArray6(spares.partCode, partCodes)
           )
         );
@@ -50429,31 +50377,31 @@ var init_postgresStorage = __esm({
       }
       async getRoleByName(roleName) {
         const db12 = await getDb();
-        const result = await db12.select().from(admnRoleMaster).where(and24(eq30(admnRoleMaster.assignedRole, roleName), eq30(admnRoleMaster.isActive, true)));
+        const result = await db12.select().from(admnRoleMaster).where(and23(eq29(admnRoleMaster.assignedRole, roleName), eq29(admnRoleMaster.isActive, true)));
         return result[0];
       }
       async getActiveRoles() {
         const db12 = await getDb();
-        return db12.select().from(admnRoleMaster).where(and24(
-          eq30(admnRoleMaster.isActive, true),
-          or8(eq30(admnRoleMaster.isDeleted, false), isNull6(admnRoleMaster.isDeleted))
+        return db12.select().from(admnRoleMaster).where(and23(
+          eq29(admnRoleMaster.isActive, true),
+          or8(eq29(admnRoleMaster.isDeleted, false), isNull6(admnRoleMaster.isDeleted))
         )).orderBy(asc5(admnRoleMaster.sortOrder));
       }
       async getActiveMenuItems() {
         const db12 = await getDb();
-        return db12.select().from(admMenumasterAc).where(and24(
-          eq30(admMenumasterAc.isActive, true),
-          or8(eq30(admMenumasterAc.isDeleted, false), isNull6(admMenumasterAc.isDeleted))
+        return db12.select().from(admMenumasterAc).where(and23(
+          eq29(admMenumasterAc.isActive, true),
+          or8(eq29(admMenumasterAc.isDeleted, false), isNull6(admMenumasterAc.isDeleted))
         )).orderBy(asc5(admMenumasterAc.sortOrder));
       }
       async getRoleMenuPermissions(roleRuid) {
         const db12 = await getDb();
-        return db12.select().from(admRoleMenuAccess).where(eq30(admRoleMenuAccess.roleRuid, roleRuid));
+        return db12.select().from(admRoleMenuAccess).where(eq29(admRoleMenuAccess.roleRuid, roleRuid));
       }
       async saveRoleMenuPermissions(roleRuid, permissions) {
         const db12 = await getDb();
         await db12.transaction(async (tx) => {
-          await tx.delete(admRoleMenuAccess).where(eq30(admRoleMenuAccess.roleRuid, roleRuid));
+          await tx.delete(admRoleMenuAccess).where(eq29(admRoleMenuAccess.roleRuid, roleRuid));
           if (permissions.length > 0) {
             const rows = permissions.map((p) => ({
               roleRuid,
@@ -50471,11 +50419,11 @@ var init_postgresStorage = __esm({
       }
       async getApprovalWorkflowConfig() {
         const db12 = await getDb();
-        return db12.select().from(approvalWorkflowConfig).where(eq30(approvalWorkflowConfig.isDeleted, false)).orderBy(approvalWorkflowConfig.functionId, approvalWorkflowConfig.variableName);
+        return db12.select().from(approvalWorkflowConfig).where(eq29(approvalWorkflowConfig.isDeleted, false)).orderBy(approvalWorkflowConfig.functionId, approvalWorkflowConfig.variableName);
       }
       async getLocalApprovers() {
         const db12 = await getDb();
-        return db12.select().from(mocApprovers).where(and24(eq30(mocApprovers.isDeleted, false), eq30(mocApprovers.modulename, "Technical")));
+        return db12.select().from(mocApprovers).where(and23(eq29(mocApprovers.isDeleted, false), eq29(mocApprovers.modulename, "Technical")));
       }
       async upsertApprovalWorkflowConfig(rows, updatedByUuid) {
         const db12 = await getDb();
@@ -51201,41 +51149,28 @@ var init_workOrderFilters = __esm({
 });
 
 // server/modules/work-orders/repositories/workOrderPagingScope.ts
-import { and as and29, eq as eq35, sql as sql26 } from "drizzle-orm";
+import { sql as sql26 } from "drizzle-orm";
 function forbidden(message) {
   throw Object.assign(new Error(message), { statusCode: 403 });
 }
-function intersectWorkOrderScope(identity, query, trustedAssignments) {
+function intersectWorkOrderScope(identity, query) {
   const ship = identity?.userType === "Ship";
   const office = identity?.userType === "Office";
   if (!ship && !office) forbidden("A trusted Office or Ship identity is required");
   const requested = query.vesselIds === void 0 ? void 0 : Array.from(new Set(query.vesselIds.split(",").filter(Boolean)));
-  const restricted = ship || query.scope === "my" || requested !== void 0;
-  let vessels2 = restricted ? Array.from(new Set(trustedAssignments.filter(Boolean))) : null;
+  const selectedVessel = query.vesselId === "all" ? void 0 : query.vesselId;
   if (requested !== void 0) {
-    const allowed = new Set(vessels2 ?? []);
-    vessels2 = requested.filter((id) => allowed.has(id));
+    return { vesselIds: selectedVessel ? requested.filter((id) => id === selectedVessel) : requested };
   }
-  if (query.vesselId !== "all") {
-    if (ship && !trustedAssignments.includes(query.vesselId))
-      forbidden("Vessel is not assigned to this user");
-    vessels2 = vessels2 === null ? [query.vesselId] : vessels2.filter((id) => id === query.vesselId);
-  }
-  return { vesselIds: vessels2 };
+  if (selectedVessel) return { vesselIds: [selectedVessel] };
+  if (ship || query.scope === "my") return { vesselIds: [] };
+  return { vesselIds: null };
 }
-async function resolveWorkOrderReadScope(req, query) {
+function resolveWorkOrderReadScope(req, query) {
   const identity = req.rbac;
   if (!identity || !["Ship", "Office"].includes(identity.userType ?? ""))
     forbidden("A trusted Office or Ship identity is required");
-  const needsAssignments = identity.userType === "Ship" || query.scope === "my" || query.vesselIds !== void 0;
-  if (!needsAssignments) return intersectWorkOrderScope(identity, query, []);
-  if (!req.user?.userUuid) return intersectWorkOrderScope(identity, query, []);
-  const db12 = await getDb();
-  const assignments = await db12.select({ vesselId: masterUserVessels.vesselId }).from(masterUserVessels).where(and29(
-    eq35(masterUserVessels.userUuid, req.user.userUuid),
-    eq35(masterUserVessels.isActive, true)
-  ));
-  return intersectWorkOrderScope(identity, query, assignments.map((row) => row.vesselId));
+  return intersectWorkOrderScope(identity, query);
 }
 function workOrderScopePredicate(scope4) {
   if (scope4.vesselIds === null) return sql26`TRUE`;
@@ -51245,8 +51180,6 @@ function workOrderScopePredicate(scope4) {
 var init_workOrderPagingScope = __esm({
   "server/modules/work-orders/repositories/workOrderPagingScope.ts"() {
     "use strict";
-    init_schema();
-    init_db();
   }
 });
 
@@ -51795,7 +51728,7 @@ __export(certificateRepository_exports, {
   insertCertificateData: () => insertCertificateData,
   updateCertificateData: () => updateCertificateData
 });
-import { eq as eq43, and as and36, asc as asc9, inArray as inArray9, or as or11, isNull as isNull9, sql as sql40 } from "drizzle-orm";
+import { eq as eq39, and as and32, asc as asc9, inArray as inArray9, or as or11, isNull as isNull9, sql as sql40 } from "drizzle-orm";
 function getDb3() {
   const postgres = getPostgresClient();
   if (!postgres) return null;
@@ -51812,37 +51745,37 @@ async function getCertificateListPage(filters) {
 async function getApplicableCertificates(db12 = getDb3()) {
   if (!db12) return null;
   return db12.select().from(vesselCertificateApplicability).where(
-    and36(
-      eq43(vesselCertificateApplicability.isApplicable, true),
-      or11(eq43(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
+    and32(
+      eq39(vesselCertificateApplicability.isApplicable, true),
+      or11(eq39(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
     )
   );
 }
 async function getMasterCertificatesByIds(masterIds, db12 = getDb3()) {
   if (!db12) return null;
   return db12.select().from(shipCertificatesMaster).where(
-    and36(
+    and32(
       inArray9(shipCertificatesMaster.masterId, masterIds),
-      eq43(shipCertificatesMaster.isActive, true),
-      or11(eq43(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
+      eq39(shipCertificatesMaster.isActive, true),
+      or11(eq39(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
     )
   ).orderBy(asc9(shipCertificatesMaster.companySequence));
 }
 async function getAllVesselCertificateData(db12 = getDb3()) {
   if (!db12) return null;
   return db12.select().from(vesselCertificateData).where(
-    or11(eq43(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
   );
 }
 async function getCertificateApplicability(vesselId, masterId) {
   const db12 = await getDb3();
   if (!db12) return null;
   return db12.select().from(vesselCertificateApplicability).where(
-    and36(
-      eq43(vesselCertificateApplicability.vesselId, vesselId),
-      eq43(vesselCertificateApplicability.masterId, masterId),
-      eq43(vesselCertificateApplicability.isApplicable, true),
-      or11(eq43(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
+    and32(
+      eq39(vesselCertificateApplicability.vesselId, vesselId),
+      eq39(vesselCertificateApplicability.masterId, masterId),
+      eq39(vesselCertificateApplicability.isApplicable, true),
+      or11(eq39(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
     )
   ).limit(1);
 }
@@ -51850,10 +51783,10 @@ async function getMasterCertificateById(masterId) {
   const db12 = await getDb3();
   if (!db12) return null;
   return db12.select().from(shipCertificatesMaster).where(
-    and36(
-      eq43(shipCertificatesMaster.masterId, masterId),
-      eq43(shipCertificatesMaster.isActive, true),
-      or11(eq43(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
+    and32(
+      eq39(shipCertificatesMaster.masterId, masterId),
+      eq39(shipCertificatesMaster.isActive, true),
+      or11(eq39(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
     )
   ).limit(1);
 }
@@ -51861,10 +51794,10 @@ async function getVesselCertificateDataByKey(vesselId, masterId) {
   const db12 = await getDb3();
   if (!db12) return null;
   return db12.select().from(vesselCertificateData).where(
-    and36(
-      eq43(vesselCertificateData.vesselId, vesselId),
-      eq43(vesselCertificateData.masterId, masterId),
-      or11(eq43(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    and32(
+      eq39(vesselCertificateData.vesselId, vesselId),
+      eq39(vesselCertificateData.masterId, masterId),
+      or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
     )
   ).limit(1);
 }
@@ -51872,10 +51805,10 @@ async function updateCertificateData(vesselId, masterId, updateData) {
   const db12 = await getDb3();
   if (!db12) return null;
   return db12.update(vesselCertificateData).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and36(
-      eq43(vesselCertificateData.vesselId, vesselId),
-      eq43(vesselCertificateData.masterId, masterId),
-      or11(eq43(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    and32(
+      eq39(vesselCertificateData.vesselId, vesselId),
+      eq39(vesselCertificateData.masterId, masterId),
+      or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
     )
   ).returning();
 }
@@ -51889,10 +51822,10 @@ async function insertCertificateData(data) {
   if (inserted.length > 0) return inserted;
   const { vesselId, masterId, vesselName: _ignored, ...updateData } = data;
   return db12.update(vesselCertificateData).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and36(
-      eq43(vesselCertificateData.vesselId, vesselId),
-      eq43(vesselCertificateData.masterId, masterId),
-      or11(eq43(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    and32(
+      eq39(vesselCertificateData.vesselId, vesselId),
+      eq39(vesselCertificateData.masterId, masterId),
+      or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
     )
   ).returning();
 }
@@ -52142,7 +52075,7 @@ __export(surveyRepository_exports, {
   insertSurveyData: () => insertSurveyData,
   updateSurveyData: () => updateSurveyData
 });
-import { eq as eq44, and as and37, asc as asc10, inArray as inArray10, or as or12, sql as sql42 } from "drizzle-orm";
+import { eq as eq40, and as and33, asc as asc10, inArray as inArray10, or as or12, sql as sql42 } from "drizzle-orm";
 function getDb4() {
   const postgres = getPostgresClient();
   if (!postgres) return null;
@@ -52158,17 +52091,17 @@ async function getSurveyListPage(filters) {
 }
 async function getApplicableSurveys(db12 = getDb4()) {
   if (!db12) return null;
-  return db12.select().from(vesselSurveyApplicability).where(and37(
-    eq44(vesselSurveyApplicability.isApplicable, true),
-    or12(eq44(vesselSurveyApplicability.isDeleted, false), sql42`${vesselSurveyApplicability.isDeleted} IS NULL`)
+  return db12.select().from(vesselSurveyApplicability).where(and33(
+    eq40(vesselSurveyApplicability.isApplicable, true),
+    or12(eq40(vesselSurveyApplicability.isDeleted, false), sql42`${vesselSurveyApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getMasterSurveysByIds(masterIds, db12 = getDb4()) {
   if (!db12) return null;
-  return db12.select().from(shipSurveysMaster).where(and37(
+  return db12.select().from(shipSurveysMaster).where(and33(
     inArray10(shipSurveysMaster.masterId, masterIds),
-    eq44(shipSurveysMaster.isDeleted, false),
-    eq44(shipSurveysMaster.isActive, true)
+    eq40(shipSurveysMaster.isDeleted, false),
+    eq40(shipSurveysMaster.isActive, true)
   )).orderBy(asc10(shipSurveysMaster.companySequence));
 }
 async function getAllVesselSurveyData(db12 = getDb4()) {
@@ -52179,9 +52112,9 @@ async function getSurveyApplicabilityByKey(vesselId, masterId) {
   const db12 = await getDb4();
   if (!db12) return null;
   return db12.select().from(vesselSurveyApplicability).where(
-    and37(
-      eq44(vesselSurveyApplicability.vesselId, vesselId),
-      eq44(vesselSurveyApplicability.masterId, masterId)
+    and33(
+      eq40(vesselSurveyApplicability.vesselId, vesselId),
+      eq40(vesselSurveyApplicability.masterId, masterId)
     )
   ).limit(1);
 }
@@ -52189,9 +52122,9 @@ async function getVesselSurveyDataByKey(vesselId, masterId) {
   const db12 = await getDb4();
   if (!db12) return null;
   return db12.select().from(vesselSurveyData).where(
-    and37(
-      eq44(vesselSurveyData.vesselId, vesselId),
-      eq44(vesselSurveyData.masterId, masterId)
+    and33(
+      eq40(vesselSurveyData.vesselId, vesselId),
+      eq40(vesselSurveyData.masterId, masterId)
     )
   ).limit(1);
 }
@@ -52199,9 +52132,9 @@ async function updateSurveyData(vesselId, masterId, updateData) {
   const db12 = await getDb4();
   if (!db12) return null;
   return db12.update(vesselSurveyData).set(updateData).where(
-    and37(
-      eq44(vesselSurveyData.vesselId, vesselId),
-      eq44(vesselSurveyData.masterId, masterId)
+    and33(
+      eq40(vesselSurveyData.vesselId, vesselId),
+      eq40(vesselSurveyData.masterId, masterId)
     )
   ).returning();
 }
@@ -52214,9 +52147,9 @@ async function insertSurveyData(data) {
   if (inserted.length > 0) return inserted;
   const { vesselId, masterId, vesselName: _ignored, ...updateData } = data;
   return db12.update(vesselSurveyData).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and37(
-      eq44(vesselSurveyData.vesselId, vesselId),
-      eq44(vesselSurveyData.masterId, masterId)
+    and33(
+      eq40(vesselSurveyData.vesselId, vesselId),
+      eq40(vesselSurveyData.masterId, masterId)
     )
   ).returning();
 }
@@ -52251,7 +52184,7 @@ __export(attachmentService_exports, {
   validateUpload: () => validateUpload
 });
 import { createHash as createHash11, randomUUID as randomUUID19 } from "node:crypto";
-import { isDeepStrictEqual as isDeepStrictEqual3 } from "node:util";
+import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 function recordIdentity(kind, id) {
   const parts = id.split("::");
   if (parts.length !== 2 || !UUID_PATTERN.test(parts[0]) || !parts[1])
@@ -52334,7 +52267,7 @@ async function saveAttachmentChanges(identity, patch, deps = productionDependenc
         throw attachmentError("Duplicate or invalid attachment identity.", 409);
       ids.add(incoming.id);
       if (!isExternalAttachment(incoming)) {
-        if (!saved2.some((old2) => isDeepStrictEqual3(old2, incoming)))
+        if (!saved2.some((old2) => isDeepStrictEqual2(old2, incoming)))
           throw attachmentError("New or changed inline attachments must be uploaded as files.", 409, "EXTERNAL_UPLOAD_REQUIRED");
         clean.push(incoming);
         continue;
@@ -52350,7 +52283,7 @@ async function saveAttachmentChanges(identity, patch, deps = productionDependenc
         throw attachmentError("This file belongs to another record.", 409);
       const old = saved2.find((item) => item.id === descriptor.id);
       if (old) {
-        if (!isDeepStrictEqual3(old, descriptor) || key.rowUuid !== uuid5)
+        if (!isDeepStrictEqual2(old, descriptor) || key.rowUuid !== uuid5)
           throw attachmentError("A saved file reference cannot be changed.", 409);
       } else {
         if (!token || !UUID_PATTERN.test(token)) throw attachmentError("Upload this file first.", 409);
@@ -52361,7 +52294,7 @@ async function saveAttachmentChanges(identity, patch, deps = productionDependenc
         } catch {
           throw attachmentError("File upload receipt unavailable.", 409);
         }
-        if (!sameRecord(receipt, identity) || receipt.committed || receipt.expiresAt <= deps.now() || !isDeepStrictEqual3(receipt.descriptor, descriptor))
+        if (!sameRecord(receipt, identity) || receipt.committed || receipt.expiresAt <= deps.now() || !isDeepStrictEqual2(receipt.descriptor, descriptor))
           throw attachmentError("Invalid or expired file upload receipt.", 409);
         if (uuid5 && uuid5 !== key.rowUuid)
           throw attachmentError("This record was created by another save. Please attach the file again.", 409, "ATTACHMENT_ROW_CONFLICT");
@@ -52468,7 +52401,7 @@ var init_attachmentService = __esm({
         return { vesselName: apps[0].vesselName, row: rows?.[0] };
       },
       async transaction(identity, work) {
-        const [{ getPostgresClient: getPostgresClient3 }, schema, { and: and67, eq: eq78, or: or19, isNull: isNull16, sql: sql60 }, { logFieldChanges: logFieldChanges2 }, { isShipInstanceId: isShipInstanceId2 }] = await Promise.all([
+        const [{ getPostgresClient: getPostgresClient3 }, schema, { and: and63, eq: eq74, or: or19, isNull: isNull16, sql: sql60 }, { logFieldChanges: logFieldChanges2 }, { isShipInstanceId: isShipInstanceId2 }] = await Promise.all([
           Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
           Promise.resolve().then(() => (init_schema(), schema_exports)),
           import("drizzle-orm"),
@@ -52478,10 +52411,10 @@ var init_attachmentService = __esm({
         const db12 = getPostgresClient3()?.db;
         if (!db12) throw attachmentError("Database not available", 500);
         const table = identity.kind === "certificate" ? schema.vesselCertificateData : schema.vesselSurveyData;
-        const where = and67(
-          eq78(table.vesselId, identity.vesselId),
-          eq78(table.masterId, identity.masterId),
-          identity.kind === "certificate" ? or19(eq78(table.isDeleted, false), isNull16(table.isDeleted)) : void 0
+        const where = and63(
+          eq74(table.vesselId, identity.vesselId),
+          eq74(table.masterId, identity.masterId),
+          identity.kind === "certificate" ? or19(eq74(table.isDeleted, false), isNull16(table.isDeleted)) : void 0
         );
         return db12.transaction(async (tx) => {
           await tx.execute(sql60`SELECT pg_advisory_xact_lock(hashtext(${JSON.stringify(identity)}))`);
@@ -52559,17 +52492,17 @@ var init_attachmentService = __esm({
         });
       },
       async pending(identity, key) {
-        const [{ getPostgresClient: getPostgresClient3 }, { syncFileQueue: syncFileQueue2 }, { and: and67, eq: eq78, inArray: inArray18 }] = await Promise.all([
+        const [{ getPostgresClient: getPostgresClient3 }, { syncFileQueue: syncFileQueue2 }, { and: and63, eq: eq74, inArray: inArray18 }] = await Promise.all([
           Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
           Promise.resolve().then(() => (init_schema(), schema_exports)),
           import("drizzle-orm")
         ]);
         const db12 = getPostgresClient3()?.db;
         if (!db12) return false;
-        const rows = await db12.select({ id: syncFileQueue2.queueUuid }).from(syncFileQueue2).where(and67(
-          eq78(syncFileQueue2.tableName, attachmentTable(identity.kind)),
-          eq78(syncFileQueue2.fileKey, key),
-          eq78(syncFileQueue2.vesselId, identity.vesselId),
+        const rows = await db12.select({ id: syncFileQueue2.queueUuid }).from(syncFileQueue2).where(and63(
+          eq74(syncFileQueue2.tableName, attachmentTable(identity.kind)),
+          eq74(syncFileQueue2.fileKey, key),
+          eq74(syncFileQueue2.vesselId, identity.vesselId),
           inArray18(syncFileQueue2.status, ["pending", "in_progress"])
         )).limit(1);
         return rows.length > 0;
@@ -52579,7 +52512,7 @@ var init_attachmentService = __esm({
 });
 
 // server/modules/reports/repositories/reportRepository.ts
-import { eq as eq49, and as and42, gte as gte4, desc as desc7, sql as sql45 } from "drizzle-orm";
+import { eq as eq45, and as and38, gte as gte4, desc as desc7, sql as sql45 } from "drizzle-orm";
 async function getVessels6() {
   return storage.getVessels();
 }
@@ -52656,7 +52589,7 @@ __export(monthlySnapshotService_exports, {
   getSnapshotDetail: () => getSnapshotDetail,
   regenerateSnapshots: () => regenerateSnapshots
 });
-import { eq as eq51, and as and44, sql as sql47 } from "drizzle-orm";
+import { eq as eq47, and as and40, sql as sql47 } from "drizzle-orm";
 function buildVesselGraceSettings2(vesselSettings) {
   if (!vesselSettings) {
     return {
@@ -52716,7 +52649,7 @@ function parseDateAny(dateStr) {
   if (!dateStr) return null;
   const ddMmmYyyy = dateStr.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
   if (ddMmmYyyy) {
-    const months = {
+    const months2 = {
       "Jan": 0,
       "Feb": 1,
       "Mar": 2,
@@ -52731,7 +52664,7 @@ function parseDateAny(dateStr) {
       "Dec": 11
     };
     const day = parseInt(ddMmmYyyy[1], 10);
-    const m = months[ddMmmYyyy[2]];
+    const m = months2[ddMmmYyyy[2]];
     const y = parseInt(ddMmmYyyy[3], 10);
     if (m !== void 0) return new Date(Date.UTC(y, m, day));
   }
@@ -52802,9 +52735,9 @@ async function computeSnapshotAtTimestamp(vesselId, snapshotDate) {
 async function ensureSnapshotsExist(vesselId, year2, month) {
   const db12 = await getDb();
   const { opening, closing, monthKey } = getMonthBoundaries(year2, month);
-  const existing = await db12.select().from(monthlySnapshots).where(and44(
-    eq51(monthlySnapshots.vesselId, vesselId),
-    eq51(monthlySnapshots.snapshotMonth, monthKey)
+  const existing = await db12.select().from(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey)
   ));
   const hasOpening = existing.some((s2) => s2.snapshotType === "opening");
   const hasClosing = existing.some((s2) => s2.snapshotType === "closing");
@@ -52853,9 +52786,9 @@ async function ensureSnapshotsExist(vesselId, year2, month) {
       });
     }
   }
-  return db12.select().from(monthlySnapshots).where(and44(
-    eq51(monthlySnapshots.vesselId, vesselId),
-    eq51(monthlySnapshots.snapshotMonth, monthKey)
+  return db12.select().from(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey)
   ));
 }
 async function computeMonthlyMovement(vesselId, year2, month) {
@@ -53030,11 +52963,11 @@ function buildDrilldownRows(woIds, allWorkOrders, jobsMap, componentsByCodeMap, 
 async function getSnapshotDetail(vesselId, year2, month, snapshotType, category) {
   const db12 = await getDb();
   const monthKey = `${year2}-${String(month).padStart(2, "0")}`;
-  const [snapshot] = await db12.select().from(monthlySnapshots).where(and44(
-    eq51(monthlySnapshots.vesselId, vesselId),
-    eq51(monthlySnapshots.snapshotMonth, monthKey),
-    eq51(monthlySnapshots.snapshotType, snapshotType),
-    eq51(monthlySnapshots.category, category)
+  const [snapshot] = await db12.select().from(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey),
+    eq47(monthlySnapshots.snapshotType, snapshotType),
+    eq47(monthlySnapshots.category, category)
   )).limit(1);
   if (!snapshot || !snapshot.workOrderIds || snapshot.workOrderIds.length === 0) {
     return [];
@@ -53072,9 +53005,9 @@ async function getMovementDetail(vesselId, year2, month, movementType) {
 async function regenerateSnapshots(vesselId, year2, month) {
   const db12 = await getDb();
   const monthKey = `${year2}-${String(month).padStart(2, "0")}`;
-  await db12.delete(monthlySnapshots).where(and44(
-    eq51(monthlySnapshots.vesselId, vesselId),
-    eq51(monthlySnapshots.snapshotMonth, monthKey)
+  await db12.delete(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey)
   ));
   return ensureSnapshotsExist(vesselId, year2, month);
 }
@@ -53131,8 +53064,8 @@ function evaluateOverdueJobs(workOrders2, policy, existingDedupeKeys) {
   for (const wo of workOrders2) {
     if (wo.status !== "Overdue") continue;
     if (!wo.vesselId) continue;
-    const priority = (wo.jobPriority || "").toLowerCase();
-    const isCriticalPriority = priority === "critical" || priority === "high";
+    const priority2 = (wo.jobPriority || "").toLowerCase();
+    const isCriticalPriority = priority2 === "critical" || priority2 === "high";
     const isCriticalComponent = wo.criticality === "Yes" || wo.criticality === "Critical";
     if (!isCriticalPriority && !isCriticalComponent) continue;
     if (overdueDays > 0 && wo.dueDate) {
@@ -53219,8 +53152,8 @@ function evaluateSkippedCycles(workOrders2, policy, existingDedupeKeys) {
     if (!wo.vesselId) continue;
     const missed = wo.missedCycles ?? 0;
     if (missed < missedCyclesMin) continue;
-    const priority = (wo.jobPriority || "").toLowerCase();
-    const isCriticalPriority = priority === "critical" || priority === "high";
+    const priority2 = (wo.jobPriority || "").toLowerCase();
+    const isCriticalPriority = priority2 === "critical" || priority2 === "high";
     const isCriticalComponent = wo.criticality === "Yes" || wo.criticality === "Critical";
     if (!isCriticalPriority && !isCriticalComponent) continue;
     const dedupeKey = `critical_job_cycle_skipped:${wo.wouuid}:${missed}`;
@@ -53278,14 +53211,14 @@ function evaluateCertificateExpiring(rows, policy, existingDedupeKeys, nameByMas
       if (d > T) continue;
       const dedupeKey = `cert_expiring:${row.id}:${T}`;
       if (existingDedupeKeys.has(dedupeKey)) continue;
-      const priority = T <= highAtDays ? "high" : "medium";
+      const priority2 = T <= highAtDays ? "high" : "medium";
       alerts.push({
         dedupeKey,
         objectType: "certificate",
         objectId: String(row.id),
         vesselId: row.vesselId,
         state: "expiring",
-        priority,
+        priority: priority2,
         payload: {
           certName,
           masterId: row.masterId,
@@ -53873,14 +53806,14 @@ var init_identityGuard = __esm({
 });
 
 // server/modules/shipskart/repositories/shipskartRoleMappingRepository.ts
-import { eq as eq61 } from "drizzle-orm";
+import { eq as eq57 } from "drizzle-orm";
 async function getAllMappings() {
   const db12 = await getDb();
   return db12.select().from(shipskartRoleMappings).orderBy(shipskartRoleMappings.sailRole);
 }
 async function getMappingForSailRole(sailRole) {
   const db12 = await getDb();
-  const rows = await db12.select().from(shipskartRoleMappings).where(eq61(shipskartRoleMappings.sailRole, sailRole)).limit(1);
+  const rows = await db12.select().from(shipskartRoleMappings).where(eq57(shipskartRoleMappings.sailRole, sailRole)).limit(1);
   return rows[0];
 }
 async function upsertMapping2(sailRole, shipskartRole, updatedByUuid, shipskartRoleId) {
@@ -53892,7 +53825,7 @@ async function upsertMapping2(sailRole, shipskartRole, updatedByUuid, shipskartR
 }
 async function deleteMapping(sailRole) {
   const db12 = await getDb();
-  await db12.delete(shipskartRoleMappings).where(eq61(shipskartRoleMappings.sailRole, sailRole));
+  await db12.delete(shipskartRoleMappings).where(eq57(shipskartRoleMappings.sailRole, sailRole));
 }
 var init_shipskartRoleMappingRepository = __esm({
   "server/modules/shipskart/repositories/shipskartRoleMappingRepository.ts"() {
@@ -53921,10 +53854,10 @@ __export(shipskartB2bRepository_exports, {
   upsertUserLink: () => upsertUserLink,
   upsertVesselLink: () => upsertVesselLink
 });
-import { and as and54, eq as eq62, ne as ne2, notInArray as notInArray3 } from "drizzle-orm";
+import { and as and50, eq as eq58, ne as ne2, notInArray as notInArray3 } from "drizzle-orm";
 async function getTenantConfig(tenantId) {
   const db12 = await getDb();
-  const rows = await db12.select().from(shipskartTenantConfig).where(eq62(shipskartTenantConfig.tenantId, tenantId)).limit(1);
+  const rows = await db12.select().from(shipskartTenantConfig).where(eq58(shipskartTenantConfig.tenantId, tenantId)).limit(1);
   return rows[0];
 }
 async function upsertTokenState(tenantId, state) {
@@ -53959,7 +53892,7 @@ async function setReconcilerEnabled(tenantId, enabled) {
 }
 async function getUserLink(userUuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(shipskartUserLinks).where(eq62(shipskartUserLinks.userUuid, userUuid)).limit(1);
+  const rows = await db12.select().from(shipskartUserLinks).where(eq58(shipskartUserLinks.userUuid, userUuid)).limit(1);
   return rows[0];
 }
 async function upsertUserLink(userUuid, patch) {
@@ -53989,7 +53922,7 @@ async function upsertUserLink(userUuid, patch) {
 }
 async function getVesselLink(vesselVuuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(shipskartVesselLinks).where(eq62(shipskartVesselLinks.vesselVuuid, vesselVuuid)).limit(1);
+  const rows = await db12.select().from(shipskartVesselLinks).where(eq58(shipskartVesselLinks.vesselVuuid, vesselVuuid)).limit(1);
   return rows[0];
 }
 async function upsertVesselLink(vesselVuuid, patch) {
@@ -54017,7 +53950,7 @@ async function upsertVesselLink(vesselVuuid, patch) {
 }
 async function getAssignment(userUuid, vesselId) {
   const db12 = await getDb();
-  const rows = await db12.select().from(masterUserVessels).where(and54(eq62(masterUserVessels.userUuid, userUuid), eq62(masterUserVessels.vesselId, vesselId))).limit(1);
+  const rows = await db12.select().from(masterUserVessels).where(and50(eq58(masterUserVessels.userUuid, userUuid), eq58(masterUserVessels.vesselId, vesselId))).limit(1);
   return rows[0];
 }
 async function upsertAssignment(userUuid, vesselId, patch) {
@@ -54062,21 +53995,21 @@ async function replaceAssignmentsForUser(userUuid, vesselVuuids) {
     activated++;
   }
   const keep = vesselVuuids.length > 0 ? vesselVuuids : ["__none__"];
-  const deactivatedRows = await db12.update(masterUserVessels).set({ isActive: false, mapStatus: "revoked", mapAttempts: 0, lastAttemptAt: null, updatedAt: now }).where(and54(
-    eq62(masterUserVessels.userUuid, userUuid),
-    eq62(masterUserVessels.isActive, true),
+  const deactivatedRows = await db12.update(masterUserVessels).set({ isActive: false, mapStatus: "revoked", mapAttempts: 0, lastAttemptAt: null, updatedAt: now }).where(and50(
+    eq58(masterUserVessels.userUuid, userUuid),
+    eq58(masterUserVessels.isActive, true),
     notInArray3(masterUserVessels.vesselId, keep)
   )).returning({ id: masterUserVessels.id });
   return { activated, deactivated: deactivatedRows.length };
 }
 async function getActiveVesselIdsForUser(userUuid) {
   const db12 = await getDb();
-  const rows = await db12.select({ v: masterUserVessels.vesselId }).from(masterUserVessels).where(and54(eq62(masterUserVessels.userUuid, userUuid), eq62(masterUserVessels.isActive, true)));
+  const rows = await db12.select({ v: masterUserVessels.vesselId }).from(masterUserVessels).where(and50(eq58(masterUserVessels.userUuid, userUuid), eq58(masterUserVessels.isActive, true)));
   return rows.map((r) => r.v);
 }
 async function getPendingAssignmentWork(userUuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(masterUserVessels).where(eq62(masterUserVessels.userUuid, userUuid));
+  const rows = await db12.select().from(masterUserVessels).where(eq58(masterUserVessels.userUuid, userUuid));
   return {
     // 'error' is IN this list on purpose (migration 164): a transient failure — rate
     // limit, 5xx, network — used to strand the row forever, because NO retry path
@@ -54106,7 +54039,7 @@ async function failingRows(limit = 100) {
     vesselId: masterUserVessels.vesselId,
     mapStatus: masterUserVessels.mapStatus,
     lastError: masterUserVessels.lastError
-  }).from(masterUserVessels).where(and54(eq62(masterUserVessels.isActive, true), ne2(masterUserVessels.mapStatus, "mapped"))).limit(limit);
+  }).from(masterUserVessels).where(and50(eq58(masterUserVessels.isActive, true), ne2(masterUserVessels.mapStatus, "mapped"))).limit(limit);
   return { users: users2, vessels: vessels2, assignments };
 }
 async function resetForRetry(kind, id) {
@@ -54115,13 +54048,13 @@ async function resetForRetry(kind, id) {
     const existing2 = await getUserLink(id);
     if (!existing2) return { reset: false, reason: "no link row" };
     if (existing2.shipskartUserId) return { reset: false, reason: "already has a Shipskart id \u2014 re-pushing would duplicate" };
-    await db12.update(shipskartUserLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq62(shipskartUserLinks.userUuid, id));
+    await db12.update(shipskartUserLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq58(shipskartUserLinks.userUuid, id));
     return { reset: true };
   }
   const existing = await getVesselLink(id);
   if (!existing) return { reset: false, reason: "no link row" };
   if (existing.shipskartVesselId) return { reset: false, reason: "already has a Shipskart id \u2014 re-pushing would duplicate" };
-  await db12.update(shipskartVesselLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq62(shipskartVesselLinks.vesselVuuid, id));
+  await db12.update(shipskartVesselLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq58(shipskartVesselLinks.vesselVuuid, id));
   return { reset: true };
 }
 async function linkStatusCounts() {
@@ -54213,13 +54146,13 @@ ${raw3}`, "utf8").digest("hex");
     const code = err2?.cause?.code ? ` (${err2.cause.code})` : "";
     throw new Error(`[Shipskart b2b] Network error calling ${pathAndQuery}${code}: ${err2?.message || err2}`);
   }
-  const text10 = await response.text();
+  const text11 = await response.text();
   let json3 = null;
   try {
-    json3 = JSON.parse(text10);
+    json3 = JSON.parse(text11);
   } catch {
   }
-  return { status: response.status, ok: response.ok, json: json3, text: json3 ? void 0 : text10.slice(0, 300) };
+  return { status: response.status, ok: response.ok, json: json3, text: json3 ? void 0 : text11.slice(0, 300) };
 }
 var REQUEST_TIMEOUT_MS;
 var init_shipskartB2bClient = __esm({
@@ -54494,7 +54427,7 @@ __export(shipskartReconcilerService_exports, {
   settleAssignmentChanges: () => settleAssignmentChanges
 });
 import crypto6 from "crypto";
-import { inArray as inArray13, eq as eq63, and as and55 } from "drizzle-orm";
+import { inArray as inArray13, eq as eq59, and as and51 } from "drizzle-orm";
 function resolveCallSign(v) {
   return v.imoNumber;
 }
@@ -54620,7 +54553,7 @@ async function diagnoseUserBlock(userUuid, sailRole) {
       email: masterUsers.email,
       role: masterUsers.role,
       fullName: masterUsers.fullName
-    }).from(masterUsers).where(eq63(masterUsers.id, userUuid)).limit(1);
+    }).from(masterUsers).where(eq59(masterUsers.id, userUuid)).limit(1);
     const mu = rows[0];
     if (!mu) {
       return {
@@ -54854,7 +54787,7 @@ async function ensureUserPushed(userUuid, sailRole) {
     email: masterUsers.email,
     role: masterUsers.role,
     designation: masterUsers.designation
-  }).from(masterUsers).where(eq63(masterUsers.id, userUuid)).limit(1);
+  }).from(masterUsers).where(eq59(masterUsers.id, userUuid)).limit(1);
   const mu = rows[0];
   if (!mu) {
     await upsertUserLink(userUuid, {
@@ -54917,14 +54850,14 @@ async function runReconciliationInner(opts = {}) {
   }
   summary.ran = true;
   const db12 = await getDb();
-  const pushedVessels = await db12.select({ v: shipskartVesselLinks.vesselVuuid }).from(shipskartVesselLinks).where(eq63(shipskartVesselLinks.pushStatus, "pushed"));
+  const pushedVessels = await db12.select({ v: shipskartVesselLinks.vesselVuuid }).from(shipskartVesselLinks).where(eq59(shipskartVesselLinks.pushStatus, "pushed"));
   const pushedVesselSet = new Set(pushedVessels.map((r) => r.v));
   const vesselRows = await db12.select({
     vuuid: vessels.vuuid,
     name: vessels.name,
     imoNumber: vessels.imoNumber,
     vesselType: vessels.vesselType
-  }).from(vessels).where(eq63(vessels.isActive, true));
+  }).from(vessels).where(eq59(vessels.isActive, true));
   for (const v of vesselRows.filter((r) => !pushedVesselSet.has(r.vuuid)).slice(0, limit)) {
     const st = (await pushVessel(v)).status;
     tally(summary.vessels, st);
@@ -54939,7 +54872,7 @@ async function runReconciliationInner(opts = {}) {
     email: masterUsers.email,
     role: masterUsers.role,
     designation: masterUsers.designation
-  }).from(masterUsers).where(eq63(masterUsers.isDeleted, false));
+  }).from(masterUsers).where(eq59(masterUsers.isDeleted, false));
   for (const mu of userRows.filter((r) => retryUuids.has(r.id)).slice(0, limit)) {
     const st = (await pushUser(mu)).status;
     if (st === "pushed" || st === "already_pushed") clearJitAttempts(mu.id);
@@ -54954,7 +54887,7 @@ async function runReconciliationInner(opts = {}) {
   const linkedUserUuids = new Set(allUserLinks.map((r) => r.u));
   const now = /* @__PURE__ */ new Date();
   const pendingAssignments = orderAssignmentsForRetry(
-    (await db12.select().from(masterUserVessels).where(and55(eq63(masterUserVessels.isActive, true), inArray13(masterUserVessels.mapStatus, RETRYABLE_MAP_STATUSES)))).filter((a) => linkedUserUuids.has(a.userUuid) && isAssignmentRetryDue(a, now))
+    (await db12.select().from(masterUserVessels).where(and51(eq59(masterUserVessels.isActive, true), inArray13(masterUserVessels.mapStatus, RETRYABLE_MAP_STATUSES)))).filter((a) => linkedUserUuids.has(a.userUuid) && isAssignmentRetryDue(a, now))
   );
   for (const a of pendingAssignments.slice(0, limit)) {
     const st = (await mapUserToVessel(a.userUuid, a.vesselId)).status;
@@ -54962,7 +54895,7 @@ async function runReconciliationInner(opts = {}) {
     if (API_HIT_STATUSES.has(st)) await paceB2b();
   }
   const revokedAssignments = orderAssignmentsForRetry(
-    (await db12.select().from(masterUserVessels).where(and55(eq63(masterUserVessels.isActive, false), eq63(masterUserVessels.mapStatus, "revoked")))).filter((a) => isAssignmentRetryDue(a, now))
+    (await db12.select().from(masterUserVessels).where(and51(eq59(masterUserVessels.isActive, false), eq59(masterUserVessels.mapStatus, "revoked")))).filter((a) => isAssignmentRetryDue(a, now))
   );
   for (const a of revokedAssignments.slice(0, limit)) {
     if (!a.shipskartMappingId) {
@@ -56079,7 +56012,7 @@ var alertEngine_exports = {};
 __export(alertEngine_exports, {
   generateAlerts: () => generateAlerts
 });
-import { eq as eq66, and as and57, isNull as isNull12, ne as ne3, desc as desc11, inArray as inArray15 } from "drizzle-orm";
+import { eq as eq62, and as and53, isNull as isNull12, ne as ne3, desc as desc11, inArray as inArray15 } from "drizzle-orm";
 async function generateAlerts(report) {
   const [consumed, cleared] = await Promise.all([
     evaluateRules(report),
@@ -56101,7 +56034,7 @@ async function ruleConsumptionSpike(report) {
   const db12 = await getDb();
   const todayTotal = (toNum2(report.hfoConsumption) ?? 0) + (toNum2(report.lsmgoConsumption) ?? 0) + (toNum2(report.mgoConsumption) ?? 0) + (toNum2(report.vlsfoConsumption) ?? 0) + (toNum2(report.lpgConsumption) ?? 0);
   if (todayTotal <= 0) return;
-  const robRows = await db12.select().from(nrFuelRob).where(eq66(nrFuelRob.vesselId, report.vesselId));
+  const robRows = await db12.select().from(nrFuelRob).where(eq62(nrFuelRob.vesselId, report.vesselId));
   const avg7Day = robRows.map((r) => toNum2(r.avg7Day) ?? 0).reduce((a, b) => a + b, 0);
   if (avg7Day <= 0) return;
   const pctAbove = (todayTotal - avg7Day) / avg7Day;
@@ -56131,7 +56064,7 @@ async function ruleConsumptionSpike(report) {
 }
 async function ruleRobEndurance(report) {
   const db12 = await getDb();
-  const robRows = await db12.select().from(nrFuelRob).where(eq66(nrFuelRob.vesselId, report.vesselId));
+  const robRows = await db12.select().from(nrFuelRob).where(eq62(nrFuelRob.vesselId, report.vesselId));
   const totalRob = robRows.map((r) => toNum2(r.currentRob) ?? 0).reduce((a, b) => a + b, 0);
   const totalAvg7Day = robRows.map((r) => toNum2(r.avg7Day) ?? 0).reduce((a, b) => a + b, 0);
   if (totalAvg7Day <= 0) return;
@@ -56164,9 +56097,9 @@ async function ruleAeHoursSpike(report) {
   const db12 = await getDb();
   const currentAeHours = toNum2(report.aeRunningHours);
   if (currentAeHours === null || currentAeHours <= 0) return;
-  const prior = await db12.select({ aeRunningHours: nrNoonReports.aeRunningHours }).from(nrNoonReports).where(and57(
-    eq66(nrNoonReports.vesselId, report.vesselId),
-    eq66(nrNoonReports.status, "submitted"),
+  const prior = await db12.select({ aeRunningHours: nrNoonReports.aeRunningHours }).from(nrNoonReports).where(and53(
+    eq62(nrNoonReports.vesselId, report.vesselId),
+    eq62(nrNoonReports.status, "submitted"),
     ne3(nrNoonReports.id, report.id)
   )).orderBy(desc11(nrNoonReports.reportDate)).limit(7);
   const priorHours = prior.map((r) => toNum2(r.aeRunningHours)).filter((v) => v !== null && v > 0);
@@ -56189,7 +56122,7 @@ async function ruleAeHoursSpike(report) {
 async function ruleCiiBandDrop(report) {
   const db12 = await getDb();
   const year2 = new Date(report.reportDate).getFullYear();
-  const ciiRows = await db12.select().from(nrCiiTracking).where(and57(eq66(nrCiiTracking.vesselId, report.vesselId), eq66(nrCiiTracking.year, year2))).limit(1);
+  const ciiRows = await db12.select().from(nrCiiTracking).where(and53(eq62(nrCiiTracking.vesselId, report.vesselId), eq62(nrCiiTracking.year, year2))).limit(1);
   const row = ciiRows[0] ?? null;
   if (!row || !row.ciiRating || !row.previousCiiRating) return;
   const prevOrder = CII_ORDER[row.previousCiiRating] ?? 0;
@@ -56233,7 +56166,7 @@ async function ruleNegativeRobRisk(report) {
 }
 async function autoResolveCleared(report) {
   const db12 = await getDb();
-  const robRows = await db12.select().from(nrFuelRob).where(eq66(nrFuelRob.vesselId, report.vesselId));
+  const robRows = await db12.select().from(nrFuelRob).where(eq62(nrFuelRob.vesselId, report.vesselId));
   const totalRob = robRows.map((r) => toNum2(r.currentRob) ?? 0).reduce((a, b) => a + b, 0);
   const totalAvg7Day = robRows.map((r) => toNum2(r.avg7Day) ?? 0).reduce((a, b) => a + b, 0);
   const enduranceDays = totalAvg7Day > 0 ? totalRob / totalAvg7Day : null;
@@ -56256,25 +56189,25 @@ async function autoResolveCleared(report) {
   await db12.update(nrAlerts).set({
     acknowledgedAt: /* @__PURE__ */ new Date(),
     acknowledgedBy: "system"
-  }).where(and57(
-    eq66(nrAlerts.vesselId, report.vesselId),
+  }).where(and53(
+    eq62(nrAlerts.vesselId, report.vesselId),
     isNull12(nrAlerts.acknowledgedAt),
     inArray15(nrAlerts.alertType, toResolve)
   ));
 }
 async function resolveOpenAlert(vesselId, alertType) {
   const db12 = await getDb();
-  await db12.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy: "system" }).where(and57(
-    eq66(nrAlerts.vesselId, vesselId),
-    eq66(nrAlerts.alertType, alertType),
+  await db12.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy: "system" }).where(and53(
+    eq62(nrAlerts.vesselId, vesselId),
+    eq62(nrAlerts.alertType, alertType),
     isNull12(nrAlerts.acknowledgedAt)
   ));
 }
 async function upsertAlert(vesselId, reportId, alertType, severity, message, metricValue, thresholdValue) {
   const db12 = await getDb();
-  const existing = await db12.select({ id: nrAlerts.id }).from(nrAlerts).where(and57(
-    eq66(nrAlerts.vesselId, vesselId),
-    eq66(nrAlerts.alertType, alertType),
+  const existing = await db12.select({ id: nrAlerts.id }).from(nrAlerts).where(and53(
+    eq62(nrAlerts.vesselId, vesselId),
+    eq62(nrAlerts.alertType, alertType),
     isNull12(nrAlerts.acknowledgedAt)
   )).limit(1);
   if (existing.length > 0) {
@@ -56284,7 +56217,7 @@ async function upsertAlert(vesselId, reportId, alertType, severity, message, met
       message,
       metricValue: metricValue !== null ? String(metricValue) : null,
       thresholdValue: thresholdValue !== null ? String(thresholdValue) : null
-    }).where(eq66(nrAlerts.id, existing[0].id));
+    }).where(eq62(nrAlerts.id, existing[0].id));
   } else {
     await db12.insert(nrAlerts).values({
       vesselId,
@@ -56314,7 +56247,7 @@ var init_alertEngine = __esm({
 });
 
 // server/modules/approvals/notificationSchema.ts
-import { pgTable as pgTable7, text as text9, integer as integer7, timestamp as timestamp8 } from "drizzle-orm/pg-core";
+import { pgTable as pgTable7, text as text10, integer as integer7, timestamp as timestamp8 } from "drizzle-orm/pg-core";
 import { sql as sql55 } from "drizzle-orm";
 var approvalNotifications;
 var init_notificationSchema = __esm({
@@ -56322,26 +56255,26 @@ var init_notificationSchema = __esm({
     "use strict";
     approvalNotifications = pgTable7("approval_notifications", {
       id: integer7("id").primaryKey().generatedByDefaultAsIdentity(),
-      anuuid: text9("anuuid").notNull().unique().default(sql55`gen_random_uuid()::text`),
-      userUuid: text9("user_uuid").notNull(),
-      requuid: text9("requuid").notNull(),
-      moduleId: text9("module_id").notNull(),
-      screenId: text9("screen_id").notNull(),
-      actionId: text9("action_id").notNull().default(""),
-      subjectRef: text9("subject_ref").notNull(),
-      vesselId: text9("vessel_id"),
-      kind: text9("kind").notNull(),
+      anuuid: text10("anuuid").notNull().unique().default(sql55`gen_random_uuid()::text`),
+      userUuid: text10("user_uuid").notNull(),
+      requuid: text10("requuid").notNull(),
+      moduleId: text10("module_id").notNull(),
+      screenId: text10("screen_id").notNull(),
+      actionId: text10("action_id").notNull().default(""),
+      subjectRef: text10("subject_ref").notNull(),
+      vesselId: text10("vessel_id"),
+      kind: text10("kind").notNull(),
       // 'pending-approval' | 'approved' | 'returned'
-      title: text9("title").notNull(),
-      message: text9("message").notNull().default(""),
+      title: text10("title").notNull(),
+      message: text10("message").notNull().default(""),
       readAt: timestamp8("read_at", { withTimezone: true }),
       // 'queued' (attempt in flight; stale queued = crash, retried by the hourly sweep) |
       // 'sent' | 'skipped' (unconfigured / no address) | 'disabled' (admin toggle off, mig 172) |
       // 'invalid-address' (failed syntax validation — never sent, never retried) |
       // 'error' (transient failure — retried by the sweep for 24h) | 'failed' (retry window
       // expired — final) | null
-      emailStatus: text9("email_status"),
-      emailError: text9("email_error"),
+      emailStatus: text10("email_status"),
+      emailError: text10("email_error"),
       createdAt: timestamp8("created_at", { withTimezone: true }).notNull().defaultNow()
     });
   }
@@ -56372,9 +56305,9 @@ function isValidEmailAddress(raw3) {
   if (!v || v.length > 320) return false;
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 }
-async function sendApprovalEmail(cfg, to, subject, text10) {
+async function sendApprovalEmail(cfg, to, subject, text11) {
   if (cfg.mode === "json-test") {
-    console.log(`[approvals] EMAIL (json-test) ${JSON.stringify({ from: cfg.from, to, subject, text: text10.slice(0, 200) })}`);
+    console.log(`[approvals] EMAIL (json-test) ${JSON.stringify({ from: cfg.from, to, subject, text: text11.slice(0, 200) })}`);
     return "json-test";
   }
   const gap = lastSendAt + SEND_INTERVAL_MS - Date.now();
@@ -56388,7 +56321,7 @@ async function sendApprovalEmail(cfg, to, subject, text10) {
         Destination: { ToAddresses: [to] },
         Content: { Simple: {
           Subject: { Data: subject, Charset: "UTF-8" },
-          Body: { Text: { Data: text10, Charset: "UTF-8" } }
+          Body: { Text: { Data: text11, Charset: "UTF-8" } }
         } }
       }));
       return out.MessageId ?? "sent";
@@ -56437,7 +56370,7 @@ var init_sesEmailTransport = __esm({
 });
 
 // server/modules/approvals/approvalNotifier.ts
-import { eq as eq70, inArray as inArray16 } from "drizzle-orm";
+import { eq as eq66, inArray as inArray16 } from "drizzle-orm";
 async function approvalEmailToggleEnabled() {
   try {
     const row = (await db6().select({ enabled: companyApprovalSettings.approvalEmailEnabled }).from(companyApprovalSettings).limit(1))[0];
@@ -56455,18 +56388,18 @@ async function subjectLine(scope4, subjectRef, vesselId) {
   let name2 = "";
   try {
     if (scope4.screenId.endsWith("-cr")) {
-      const r = (await db6().select({ t: changeRequest.title }).from(changeRequest).where(eq70(changeRequest.cruuid, subjectRef)).limit(1))[0];
+      const r = (await db6().select({ t: changeRequest.title }).from(changeRequest).where(eq66(changeRequest.cruuid, subjectRef)).limit(1))[0];
       name2 = r?.t ?? subjectRef;
     } else if (scope4.moduleId === "defects") {
       const { defects: defects2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-      const r = (await db6().select({ id: defects2.id, d: defects2.description }).from(defects2).where(eq70(defects2.duuid, subjectRef)).limit(1))[0];
+      const r = (await db6().select({ id: defects2.id, d: defects2.description }).from(defects2).where(eq66(defects2.duuid, subjectRef)).limit(1))[0];
       name2 = r ? `${r.id} \u2014 ${String(r.d ?? "").slice(0, 80)}` : subjectRef;
     } else {
-      const r = (await db6().select({ no: workOrders.workOrderNo, jt: workOrders.jobTitle }).from(workOrders).where(eq70(workOrders.wouuid, subjectRef)).limit(1))[0];
+      const r = (await db6().select({ no: workOrders.workOrderNo, jt: workOrders.jobTitle }).from(workOrders).where(eq66(workOrders.wouuid, subjectRef)).limit(1))[0];
       name2 = r ? `${r.no} \u2014 ${r.jt}` : subjectRef;
     }
     if (vesselId) {
-      const v = (await db6().select({ n: vessels.name }).from(vessels).where(eq70(vessels.vuuid, vesselId)).limit(1))[0];
+      const v = (await db6().select({ n: vessels.name }).from(vessels).where(eq66(vessels.vuuid, vesselId)).limit(1))[0];
       if (v?.n) name2 += ` (${v.n})`;
     }
   } catch {
@@ -56522,11 +56455,11 @@ async function notifyUsers(userIds, base) {
     if (emailStatus !== "queued" || !sesCfg || !to) continue;
     try {
       const messageId = await sendApprovalEmail(sesCfg, to, base.title, base.message);
-      await db6().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq70(approvalNotifications.anuuid, anuuid));
+      await db6().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq66(approvalNotifications.anuuid, anuuid));
       console.log(`[approvals] email sent anuuid=${anuuid} sesMessageId=${messageId}`);
     } catch (e) {
       const msg = String(e?.message ?? e).slice(0, 300);
-      await db6().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq70(approvalNotifications.anuuid, anuuid)).catch((u) => console.error("[approvals] email status update failed:", u));
+      await db6().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq66(approvalNotifications.anuuid, anuuid)).catch((u) => console.error("[approvals] email status update failed:", u));
       console.error(`[approvals] email failed anuuid=${anuuid} to=${to}: ${msg}`);
     }
   }
@@ -56666,7 +56599,7 @@ var init_approvalNotifier = __esm({
 });
 
 // server/modules/approvals/stalledApprovalWarning.ts
-import { and as and61, eq as eq71 } from "drizzle-orm";
+import { and as and57, eq as eq67 } from "drizzle-orm";
 function findStalledSteps(requests, now, warnMs) {
   const out = [];
   for (const r of requests) {
@@ -56691,7 +56624,7 @@ async function runStalledApprovalWarningPass(now = /* @__PURE__ */ new Date()) {
   const pending = await listPendingEngineRequests();
   const stalled = findStalledSteps(pending, now, warnMs);
   if (stalled.length === 0) return { warned: 0 };
-  const admins = (await db7().select({ id: masterUsers.id }).from(masterUsers).where(and61(eq71(masterUsers.role, "Sail Admin"), eq71(masterUsers.isDeleted, false)))).map((u) => u.id);
+  const admins = (await db7().select({ id: masterUsers.id }).from(masterUsers).where(and57(eq67(masterUsers.role, "Sail Admin"), eq67(masterUsers.isDeleted, false)))).map((u) => u.id);
   if (admins.length === 0) {
     console.warn(`[approvals] ${stalled.length} approval step(s) stalled with nobody to approve \u2014 no Sail Admin user to warn`);
     return { warned: 0 };
@@ -56701,10 +56634,10 @@ async function runStalledApprovalWarningPass(now = /* @__PURE__ */ new Date()) {
     const req = pending.find((p) => p.requuid === s2.requuid);
     if (!req) continue;
     const title = `Approval waiting with nobody to approve (step ${s2.nodeKey})`;
-    const already = await db7().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and61(
-      eq71(approvalNotifications.requuid, s2.requuid),
-      eq71(approvalNotifications.kind, "stalled-no-approver"),
-      eq71(approvalNotifications.title, title)
+    const already = await db7().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and57(
+      eq67(approvalNotifications.requuid, s2.requuid),
+      eq67(approvalNotifications.kind, "stalled-no-approver"),
+      eq67(approvalNotifications.title, title)
     )).limit(1);
     if (already.length > 0) continue;
     const subject = await subjectLine(req.scope, req.subjectRef, req.vesselId);
@@ -56905,28 +56838,30 @@ async function cleanupExpiredDefectStages(now = Date.now()) {
   const tenant = getCurrentTenantContext()?.tuid ?? "single-tenant";
   const namespace = stagingNamespace({ tenant });
   const db12 = await getDb();
-  const backend = defectFileStore.backend();
   let removed = 0;
-  for (const key of await defectFileStore.manifests(backend)) {
-    if (!key.startsWith(`${namespace}/`)) continue;
-    const manifest = JSON.parse((await defectFileStore.read(key, backend, true)).toString());
-    if (manifest.tenant !== tenant || manifest.expiresAt > now) continue;
-    await db12.transaction(async (tx) => {
-      await tx.execute(sql57`SELECT pg_advisory_xact_lock(hashtext(${manifest.token}))`);
-      const search = `%${manifest.attachment.fileKey}%`;
-      const idSearch = `%${manifest.attachment.id}%`;
-      const refs = await tx.execute(sql57`
+  const backends = defectFileStore.backend() === "object" ? ["local", "object"] : ["local"];
+  for (const backend of backends) {
+    for (const key of await defectFileStore.manifests(backend)) {
+      if (!key.startsWith(`${namespace}/`)) continue;
+      const manifest = JSON.parse((await defectFileStore.read(key, backend, true)).toString());
+      if (manifest.tenant !== tenant || manifest.expiresAt > now) continue;
+      await db12.transaction(async (tx) => {
+        await tx.execute(sql57`SELECT pg_advisory_xact_lock(hashtext(${manifest.token}))`);
+        const search = `%${manifest.attachment.fileKey}%`;
+        const idSearch = `%${manifest.attachment.id}%`;
+        const refs = await tx.execute(sql57`
         SELECT 1 FROM defects d WHERE to_jsonb(d)::text LIKE ${search}
         UNION ALL SELECT 1 FROM defect_closure_history h WHERE to_jsonb(h)::text LIKE ${search} OR to_jsonb(h)::text LIKE ${idSearch}
         UNION ALL SELECT 1 FROM defect_attachments a WHERE to_jsonb(a)::text LIKE ${search} OR to_jsonb(a)::text LIKE ${idSearch}
         UNION ALL SELECT 1 FROM defect_actions a WHERE to_jsonb(a)::text LIKE ${search} OR to_jsonb(a)::text LIKE ${idSearch}
         UNION ALL SELECT 1 FROM sync_file_queue q WHERE q.file_key = ${manifest.attachment.fileKey}
         LIMIT 1`);
-      if (!refs.rows.length) await defectFileStore.remove(manifest.attachment.fileKey, manifest.attachment.backend);
-      await defectFileStore.remove(key.replace(/\.json$/, ".bin"), backend, true);
-      await defectFileStore.remove(key, backend, true);
-      removed++;
-    });
+        if (!refs.rows.length) await defectFileStore.remove(manifest.attachment.fileKey, manifest.attachment.backend);
+        await defectFileStore.remove(key.replace(/\.json$/, ".bin"), backend, true);
+        await defectFileStore.remove(key, backend, true);
+        removed++;
+      });
+    }
   }
   return removed;
 }
@@ -57194,13 +57129,13 @@ __export(approvalEmailRetryScheduler_exports, {
   approvalEmailRetryScheduler: () => approvalEmailRetryScheduler,
   runApprovalEmailRetryPass: () => runApprovalEmailRetryPass
 });
-import { and as and65, eq as eq76, inArray as inArray17, lt as lt3, gt as gt4, sql as sql58 } from "drizzle-orm";
+import { and as and61, eq as eq72, inArray as inArray17, lt as lt3, gt as gt4, sql as sql58 } from "drizzle-orm";
 async function runApprovalEmailRetryPass(batch = DEFAULT_BATCH) {
   const summary = { finalised: 0, resent: 0, invalid: 0, stillFailing: 0, skipped: null };
   const now = Date.now();
   const windowStart = new Date(now - RETRY_WINDOW_MS);
   const queuedCutoff = new Date(now - QUEUED_STALE_MS);
-  const expired = await db11().update(approvalNotifications).set({ emailStatus: "failed", emailError: sql58`COALESCE(${approvalNotifications.emailError}, '') || ' [retry window expired]'` }).where(and65(inArray17(approvalNotifications.emailStatus, ["error", "queued"]), lt3(approvalNotifications.createdAt, windowStart))).returning({ anuuid: approvalNotifications.anuuid });
+  const expired = await db11().update(approvalNotifications).set({ emailStatus: "failed", emailError: sql58`COALESCE(${approvalNotifications.emailError}, '') || ' [retry window expired]'` }).where(and61(inArray17(approvalNotifications.emailStatus, ["error", "queued"]), lt3(approvalNotifications.createdAt, windowStart))).returning({ anuuid: approvalNotifications.anuuid });
   summary.finalised = expired.length;
   for (const r of expired) console.log(`[ApprovalEmailRetry] anuuid=${r.anuuid} finalised 'failed' (24h retry window expired)`);
   const cfg = sesEmailConfig();
@@ -57219,7 +57154,7 @@ async function runApprovalEmailRetryPass(batch = DEFAULT_BATCH) {
     message: approvalNotifications.message,
     emailStatus: approvalNotifications.emailStatus,
     createdAt: approvalNotifications.createdAt
-  }).from(approvalNotifications).where(and65(
+  }).from(approvalNotifications).where(and61(
     gt4(approvalNotifications.createdAt, windowStart),
     sql58`(${approvalNotifications.emailStatus} = 'error' OR (${approvalNotifications.emailStatus} = 'queued' AND ${approvalNotifications.createdAt} < ${queuedCutoff}))`
   )).limit(batch);
@@ -57230,18 +57165,18 @@ async function runApprovalEmailRetryPass(batch = DEFAULT_BATCH) {
   for (const row of rows) {
     const to = emailByUser.get(row.userUuid);
     if (!to || !isValidEmailAddress(to)) {
-      await db11().update(approvalNotifications).set({ emailStatus: "invalid-address", emailError: to ? "address failed syntax validation \u2014 never sent" : "no email on master_users" }).where(eq76(approvalNotifications.anuuid, row.anuuid));
+      await db11().update(approvalNotifications).set({ emailStatus: "invalid-address", emailError: to ? "address failed syntax validation \u2014 never sent" : "no email on master_users" }).where(eq72(approvalNotifications.anuuid, row.anuuid));
       summary.invalid++;
       continue;
     }
     try {
       const messageId = await sendApprovalEmail(cfg, to, row.title, row.message);
-      await db11().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq76(approvalNotifications.anuuid, row.anuuid));
+      await db11().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq72(approvalNotifications.anuuid, row.anuuid));
       summary.resent++;
       console.log(`[ApprovalEmailRetry] anuuid=${row.anuuid} RESENT sesMessageId=${messageId}`);
     } catch (e) {
       const msg = String(e?.message ?? e).slice(0, 300);
-      await db11().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq76(approvalNotifications.anuuid, row.anuuid)).catch((u) => console.error("[ApprovalEmailRetry] status update failed:", u));
+      await db11().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq72(approvalNotifications.anuuid, row.anuuid)).catch((u) => console.error("[ApprovalEmailRetry] status update failed:", u));
       summary.stillFailing++;
       console.warn(`[ApprovalEmailRetry] anuuid=${row.anuuid} still failing: ${msg}`);
     }
@@ -59010,7 +58945,7 @@ async function deleteEquipmentCategory3(req, res) {
 init_errors();
 init_schema();
 init_db();
-import { and as and25, eq as eq31 } from "drizzle-orm";
+import { and as and24, eq as eq30 } from "drizzle-orm";
 import jwt2 from "jsonwebtoken";
 
 // server/middleware/tenantMiddleware.ts
@@ -59364,10 +59299,10 @@ async function assertSectionHScope(actor3, vesselId) {
   if (!vesselId) throw new ForbiddenError("This component has no valid vessel scope.");
   if (actor3.userType === "Office") return;
   const db12 = await getDb();
-  const assignments = await db12.select({ id: masterUserVessels.id }).from(masterUserVessels).where(and25(
-    eq31(masterUserVessels.userUuid, actor3.userId),
-    eq31(masterUserVessels.vesselId, vesselId),
-    eq31(masterUserVessels.isActive, true)
+  const assignments = await db12.select({ id: masterUserVessels.id }).from(masterUserVessels).where(and24(
+    eq30(masterUserVessels.userUuid, actor3.userId),
+    eq30(masterUserVessels.vesselId, vesselId),
+    eq30(masterUserVessels.isActive, true)
   )).limit(1);
   if (!assignments.length) throw new ForbiddenError("You do not have an active assignment to this vessel.");
 }
@@ -59375,7 +59310,7 @@ async function assertSectionHScope(actor3, vesselId) {
 // server/modules/components/services/classRegulatoryService.ts
 init_schema();
 import { randomUUID as randomUUID14 } from "node:crypto";
-import { and as and26, asc as asc6, eq as eq32, inArray as inArray7, isNull as isNull7, or as or9, sql as sql24 } from "drizzle-orm";
+import { and as and25, asc as asc6, eq as eq31, inArray as inArray7, isNull as isNull7, or as or9, sql as sql24 } from "drizzle-orm";
 
 // shared/classRegulatory.ts
 import { z as z5 } from "zod";
@@ -59429,7 +59364,7 @@ var classRegulatoryInput = z5.object({
 // server/modules/components/services/classRegulatoryService.ts
 init_db();
 init_errors();
-var active = or9(isNull7(componentClassRegulatory.isDeleted), eq32(componentClassRegulatory.isDeleted, false));
+var active = or9(isNull7(componentClassRegulatory.isDeleted), eq31(componentClassRegulatory.isDeleted, false));
 var ClassRegulatoryValidationError = class extends AppError {
   constructor(fieldErrors) {
     super(400, "Please correct the highlighted Classification & Regulatory fields.");
@@ -59437,11 +59372,11 @@ var ClassRegulatoryValidationError = class extends AppError {
   }
 };
 async function parent(db12, componentId, actor3) {
-  const [component] = await db12.select().from(components).where(eq32(components.cuuid, componentId)).limit(1);
+  const [component] = await db12.select().from(components).where(eq31(components.cuuid, componentId)).limit(1);
   if (!component || component.isDeleted) throw new NotFoundError("Component not found");
   await assertSectionHScope(actor3, component.vesselId);
   if (actor3.userType === "Ship" && component.isActive === false) throw new NotFoundError("Component not found");
-  const [vessel] = await db12.select().from(vessels).where(eq32(vessels.vuuid, component.vesselId)).limit(1);
+  const [vessel] = await db12.select().from(vessels).where(eq31(vessels.vuuid, component.vesselId)).limit(1);
   if (!vessel || vessel.isDeleted) throw new NotFoundError("Vessel not found");
   return { component, vessel };
 }
@@ -59449,9 +59384,9 @@ async function listClassEntries(componentId, actor3, includeDeleted = false) {
   const db12 = await getDb();
   await parent(db12, componentId, actor3);
   if (includeDeleted && !sectionHOfficeCanManage(actor3)) throw new ForbiddenError("A verified Office session is required to view removed entries.");
-  const rows = await db12.select().from(componentClassRegulatory).where(and26(eq32(componentClassRegulatory.componentId, componentId), includeDeleted ? void 0 : active)).orderBy(asc6(componentClassRegulatory.sortOrder), asc6(componentClassRegulatory.ccruuid), asc6(componentClassRegulatory.id));
+  const rows = await db12.select().from(componentClassRegulatory).where(and25(eq31(componentClassRegulatory.componentId, componentId), includeDeleted ? void 0 : active)).orderBy(asc6(componentClassRegulatory.sortOrder), asc6(componentClassRegulatory.ccruuid), asc6(componentClassRegulatory.id));
   const keys = Array.from(new Set(rows.map((row) => row.surveyTypeKey).filter((key) => !!key)));
-  const masters = keys.length ? await db12.select({ key: masterLists.listKey, category: masterLists.category }).from(masterLists).where(and26(eq32(masterLists.listType, "surveyType"), inArray7(masterLists.listKey, keys))) : [];
+  const masters = keys.length ? await db12.select({ key: masterLists.listKey, category: masterLists.category }).from(masterLists).where(and25(eq31(masterLists.listType, "surveyType"), inArray7(masterLists.listKey, keys))) : [];
   return rows.map((row) => {
     const matches = masters.filter((master2) => master2.key === row.surveyTypeKey);
     return { ...row, surveyTypeCategory: matches.length === 1 ? matches[0].category : null };
@@ -59482,11 +59417,11 @@ async function classRegulatoryBusinessFields(db12, raw3, existing, refreshMaster
       errors[keyField] = `Select a ${label3}`;
       continue;
     }
-    const [master2] = await db12.select().from(masterLists).where(and26(
-      eq32(masterLists.listType, type),
-      eq32(masterLists.listKey, key),
-      eq32(masterLists.isActive, true),
-      or9(isNull7(masterLists.isDeleted), eq32(masterLists.isDeleted, false))
+    const [master2] = await db12.select().from(masterLists).where(and25(
+      eq31(masterLists.listType, type),
+      eq31(masterLists.listKey, key),
+      eq31(masterLists.isActive, true),
+      or9(isNull7(masterLists.isDeleted), eq31(masterLists.isDeleted, false))
     )).limit(1);
     if (!master2) {
       errors[keyField] = `Select an active ${label3}`;
@@ -59537,7 +59472,7 @@ async function writeClassEntryInTransaction(tx, componentId, raw3, actor3, exist
       updatedByUuid: actor3.userId,
       updatedAt: /* @__PURE__ */ new Date(),
       isSync: false
-    }).where(eq32(componentClassRegulatory.id, existing.id)).returning();
+    }).where(eq31(componentClassRegulatory.id, existing.id)).returning();
   } else {
     [saved2] = await tx.insert(componentClassRegulatory).values({
       ...values3,
@@ -59570,7 +59505,7 @@ async function mutateClassEntry(id, raw3, action, actor3) {
   assertWrite(actor3);
   const db12 = await getDb();
   return db12.transaction(async (tx) => {
-    const [existing] = await tx.select().from(componentClassRegulatory).where(eq32(componentClassRegulatory.id, id)).for("update");
+    const [existing] = await tx.select().from(componentClassRegulatory).where(eq31(componentClassRegulatory.id, id)).for("update");
     if (!existing) throw new NotFoundError("Classification & Regulatory entry not found");
     await parent(tx, existing.componentId, actor3);
     await assertReconciled(tx);
@@ -59589,7 +59524,7 @@ async function mutateClassEntry(id, raw3, action, actor3) {
       updatedByUuid: actor3.userId,
       updatedAt: now,
       isSync: false
-    }).where(eq32(componentClassRegulatory.id, id)).returning();
+    }).where(eq31(componentClassRegulatory.id, id)).returning();
     await audit(tx, actor3, action, saved2, existing);
     return saved2;
   });
@@ -59669,7 +59604,7 @@ init_sectionHAttachments();
 init_db();
 init_errors();
 import { createHash as createHash9, randomUUID as randomUUID15 } from "node:crypto";
-import { and as and27, asc as asc7, eq as eq33 } from "drizzle-orm";
+import { and as and26, asc as asc7, eq as eq32 } from "drizzle-orm";
 init_syncRole();
 init_developmentUser();
 
@@ -59786,10 +59721,10 @@ init_sectionHAttachmentStorage();
 init_fileScanService();
 async function owner(db12, entryUuid, actor3, lock2 = false, allowRemoved = false) {
   if (!SECTION_H_UUID.test(entryUuid)) throw new ValidationError("Save the entry with a canonical identity before attaching files.");
-  const q = db12.select().from(componentClassRegulatory).where(eq33(componentClassRegulatory.ccruuid, entryUuid)).limit(1);
+  const q = db12.select().from(componentClassRegulatory).where(eq32(componentClassRegulatory.ccruuid, entryUuid)).limit(1);
   const [entry] = lock2 ? await q.for("update") : await q;
   if (!entry || entry.isDeleted && !allowRemoved) throw new NotFoundError("Active classification entry not found.");
-  if (lock2) await db12.select({ id: components.cuuid }).from(components).where(eq33(components.cuuid, entry.componentId)).for("update");
+  if (lock2) await db12.select({ id: components.cuuid }).from(components).where(eq32(components.cuuid, entry.componentId)).for("update");
   const result = await parent(db12, entry.componentId, actor3);
   return { ...result, entry };
 }
@@ -59813,7 +59748,7 @@ function safeFile(row, available) {
   };
 }
 async function quota(tx, entryUuid, size) {
-  const active3 = await tx.select({ size: componentClassRegulatoryAttachments.fileSize }).from(componentClassRegulatoryAttachments).where(and27(eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq33(componentClassRegulatoryAttachments.isDeleted, false)));
+  const active3 = await tx.select({ size: componentClassRegulatoryAttachments.fileSize }).from(componentClassRegulatoryAttachments).where(and26(eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq32(componentClassRegulatoryAttachments.isDeleted, false)));
   try {
     assertAttachmentQuota(active3.length, active3.reduce((sum2, f) => sum2 + f.size, 0), size);
   } catch (error) {
@@ -59826,7 +59761,7 @@ async function label(actor3) {
     return user2.fullName || user2.username;
   }
   const db12 = await getDb();
-  const [user] = await db12.select({ fullName: masterUsers.fullName }).from(masterUsers).where(eq33(masterUsers.id, actor3.userId)).limit(1);
+  const [user] = await db12.select({ fullName: masterUsers.fullName }).from(masterUsers).where(eq32(masterUsers.id, actor3.userId)).limit(1);
   return user?.fullName || actor3.userId;
 }
 async function audit2(tx, actor3, action, row, before) {
@@ -59864,9 +59799,9 @@ async function list2(entryUuid, actor3, includeDeleted) {
   if (includeDeleted && !sectionHOfficeCanManage(actor3)) throw new ForbiddenError("Office access is required to view removed files.");
   const db12 = await getDb();
   const { entry } = await owner(db12, entryUuid, actor3, false, includeDeleted);
-  const rows = await db12.select().from(componentClassRegulatoryAttachments).where(and27(
-    eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid),
-    includeDeleted ? void 0 : eq33(componentClassRegulatoryAttachments.isDeleted, false)
+  const rows = await db12.select().from(componentClassRegulatoryAttachments).where(and26(
+    eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid),
+    includeDeleted ? void 0 : eq32(componentClassRegulatoryAttachments.isDeleted, false)
   )).orderBy(asc7(componentClassRegulatoryAttachments.uploadedAt), asc7(componentClassRegulatoryAttachments.ccrauuid));
   const active3 = rows.filter((row) => !row.isDeleted);
   return {
@@ -59884,7 +59819,7 @@ async function upload(entryUuid, attachmentUuid, file, actor3, feedback) {
   const actorLabel = await label(actor3), instanceId2 = await getEffectiveInstanceId();
   const hash2 = createHash9("sha256").update(file.buffer).digest("hex");
   async function committed(database, vesselId) {
-    const [existing] = await database.select().from(componentClassRegulatoryAttachments).where(eq33(componentClassRegulatoryAttachments.ccrauuid, attachmentUuid));
+    const [existing] = await database.select().from(componentClassRegulatoryAttachments).where(eq32(componentClassRegulatoryAttachments.ccrauuid, attachmentUuid));
     if (!existing) return;
     if (existing.classRegulatoryUuid !== entryUuid || existing.vesselId !== vesselId || existing.originalFilename !== name2 || existing.fileSize !== file.size || existing.isDeleted)
       throw new ConflictError("This upload identity was already used for a different attachment.");
@@ -59955,7 +59890,7 @@ async function mutate(entryUuid, uuid5, restore5, actor3) {
   const db12 = await getDb(), actorLabel = await label(actor3), instanceId2 = await getEffectiveInstanceId();
   return db12.transaction(async (tx) => {
     await owner(tx, entryUuid, actor3, true);
-    const [row] = await tx.select().from(componentClassRegulatoryAttachments).where(and27(eq33(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid))).for("update");
+    const [row] = await tx.select().from(componentClassRegulatoryAttachments).where(and26(eq32(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid))).for("update");
     if (!row) throw new NotFoundError("Attachment not found on this entry.");
     if (row.isDeleted === !restore5) return safeFile(row, !row.isDeleted);
     let hash2;
@@ -59979,7 +59914,7 @@ async function mutate(entryUuid, uuid5, restore5, actor3) {
       updatedBy: actorLabel,
       updatedByUuid: actor3.userId,
       isSync: false
-    }).where(eq33(componentClassRegulatoryAttachments.ccrauuid, uuid5)).returning();
+    }).where(eq32(componentClassRegulatoryAttachments.ccrauuid, uuid5)).returning();
     await audit2(tx, actor3, restore5 ? "restore" : "delete", saved2, row);
     if (restore5) await queue(tx, saved2, instanceId2, hash2);
     return safeFile(saved2, restore5);
@@ -59988,7 +59923,7 @@ async function mutate(entryUuid, uuid5, restore5, actor3) {
 async function download(entryUuid, uuid5, actor3) {
   const db12 = await getDb();
   await owner(db12, entryUuid, actor3);
-  const [row] = await db12.select().from(componentClassRegulatoryAttachments).where(and27(eq33(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq33(componentClassRegulatoryAttachments.isDeleted, false)));
+  const [row] = await db12.select().from(componentClassRegulatoryAttachments).where(and26(eq32(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq32(componentClassRegulatoryAttachments.isDeleted, false)));
   if (!row) throw new NotFoundError("Attachment not found.");
   try {
     const bytes = await readSectionHFile(row.fileKey, row.storageBackend);
@@ -61123,10 +61058,10 @@ async function getMaintenancePlannerData(filters) {
   };
 }
 async function exportMaintenancePlanner(filters, format5) {
-  const XLSX6 = await import("xlsx");
+  const XLSX7 = await import("xlsx");
   const plannerData = await getMaintenancePlannerData(filters);
   if (format5 === "excel") {
-    const wb = XLSX6.utils.book_new();
+    const wb = XLSX7.utils.book_new();
     const jobsData = plannerData.jobs.map((job) => ({
       "Job Code": job.jobCode,
       "Job Title": job.jobTitle,
@@ -61145,8 +61080,8 @@ async function exportMaintenancePlanner(filters, format5) {
       "Critical": job.criticalFlag ? "Yes" : "No",
       "Class Related": job.classRelatedFlag ? "Yes" : "No"
     }));
-    const ws = XLSX6.utils.json_to_sheet(jobsData);
-    XLSX6.utils.book_append_sheet(wb, ws, "Maintenance Planner");
+    const ws = XLSX7.utils.json_to_sheet(jobsData);
+    XLSX7.utils.book_append_sheet(wb, ws, "Maintenance Planner");
     const summaryData = [
       { "Metric": "Total Jobs", "Value": plannerData.summary.totalJobs },
       { "Metric": "Total Man-Hours", "Value": plannerData.summary.totalManHours },
@@ -61154,16 +61089,16 @@ async function exportMaintenancePlanner(filters, format5) {
       { "Metric": "Due Soon Jobs", "Value": plannerData.summary.byStatus.DUE_SOON },
       { "Metric": "Future Jobs", "Value": plannerData.summary.byStatus.FUTURE }
     ];
-    const summaryWs = XLSX6.utils.json_to_sheet(summaryData);
-    XLSX6.utils.book_append_sheet(wb, summaryWs, "Summary");
+    const summaryWs = XLSX7.utils.json_to_sheet(summaryData);
+    XLSX7.utils.book_append_sheet(wb, summaryWs, "Summary");
     const rankData = plannerData.summary.byRank.map((r) => ({
       "Rank": r.rank,
       "Jobs": r.jobs,
       "Man-Hours": r.manHours
     }));
-    const rankWs = XLSX6.utils.json_to_sheet(rankData);
-    XLSX6.utils.book_append_sheet(wb, rankWs, "Workload by Rank");
-    const buffer = XLSX6.write(wb, { type: "buffer", bookType: "xlsx" });
+    const rankWs = XLSX7.utils.json_to_sheet(rankData);
+    XLSX7.utils.book_append_sheet(wb, rankWs, "Workload by Rank");
+    const buffer = XLSX7.write(wb, { type: "buffer", bookType: "xlsx" });
     return {
       type: "excel",
       buffer,
@@ -64048,7 +63983,7 @@ init_db();
 init_schema();
 init_storage();
 init_sync();
-import { eq as eq34, and as and28 } from "drizzle-orm";
+import { eq as eq33, and as and27 } from "drizzle-orm";
 import { randomUUID as randomUUID16 } from "crypto";
 var RH_PER_DAY = 24;
 function buildVesselGraceSettings(vesselSettings) {
@@ -64103,7 +64038,7 @@ async function getWorkOrderPlannerData(filters) {
     }
   }
   const database = await getDb();
-  const savedPlannerDates = await database.select().from(plannerDates).where(eq34(plannerDates.vesselId, vesselId));
+  const savedPlannerDates = await database.select().from(plannerDates).where(eq33(plannerDates.vesselId, vesselId));
   const plannerDateMap = /* @__PURE__ */ new Map();
   for (const pd of savedPlannerDates) {
     plannerDateMap.set(`${pd.jobId}::${pd.componentId}`, pd.plannedDate || "");
@@ -64279,19 +64214,19 @@ async function savePlannedDate(vesselId, jobId, componentId, plannedDate) {
   }
   const database = await getDb();
   const existing = await database.select().from(plannerDates).where(
-    and28(
-      eq34(plannerDates.vesselId, vesselId),
-      eq34(plannerDates.jobId, jobId),
-      eq34(plannerDates.componentId, componentId)
+    and27(
+      eq33(plannerDates.vesselId, vesselId),
+      eq33(plannerDates.jobId, jobId),
+      eq33(plannerDates.componentId, componentId)
     )
   );
   if (existing.length > 0) {
     const oldRow = existing[0];
     await database.update(plannerDates).set({ plannedDate: plannedDate || null }).where(
-      and28(
-        eq34(plannerDates.vesselId, vesselId),
-        eq34(plannerDates.jobId, jobId),
-        eq34(plannerDates.componentId, componentId)
+      and27(
+        eq33(plannerDates.vesselId, vesselId),
+        eq33(plannerDates.jobId, jobId),
+        eq33(plannerDates.componentId, componentId)
       )
     );
     await logFieldChanges("planner_dates", oldRow.pduuid, vesselId, oldRow, { ...oldRow, plannedDate: plannedDate || null }, null);
@@ -64335,19 +64270,19 @@ async function bulkSavePlannedDate(vesselId, items, plannedDate) {
     for (const item of items) {
       if (!item.jobId || !item.componentId) continue;
       const existing = await tx.select().from(plannerDates).where(
-        and28(
-          eq34(plannerDates.vesselId, vesselId),
-          eq34(plannerDates.jobId, item.jobId),
-          eq34(plannerDates.componentId, item.componentId)
+        and27(
+          eq33(plannerDates.vesselId, vesselId),
+          eq33(plannerDates.jobId, item.jobId),
+          eq33(plannerDates.componentId, item.componentId)
         )
       );
       if (existing.length > 0) {
         const oldRow = existing[0];
         await tx.update(plannerDates).set({ plannedDate }).where(
-          and28(
-            eq34(plannerDates.vesselId, vesselId),
-            eq34(plannerDates.jobId, item.jobId),
-            eq34(plannerDates.componentId, item.componentId)
+          and27(
+            eq33(plannerDates.vesselId, vesselId),
+            eq33(plannerDates.jobId, item.jobId),
+            eq33(plannerDates.componentId, item.componentId)
           )
         );
         await logFieldChanges("planner_dates", oldRow.pduuid, vesselId, oldRow, { ...oldRow, plannedDate }, null, tx);
@@ -64371,7 +64306,7 @@ async function bulkSavePlannedDate(vesselId, items, plannedDate) {
   return result;
 }
 async function exportPlannerExcel(filters) {
-  const XLSX6 = await import("xlsx");
+  const XLSX7 = await import("xlsx");
   const data = await getWorkOrderPlannerData(filters);
   const rows = data.items.map((item, idx) => ({
     "S.No": idx + 1,
@@ -64387,7 +64322,7 @@ async function exportPlannerExcel(filters) {
     "WO Status": item.woStatus || "-",
     "Planned Date": item.plannedDate || ""
   }));
-  const ws = XLSX6.utils.json_to_sheet(rows);
+  const ws = XLSX7.utils.json_to_sheet(rows);
   ws["!cols"] = [
     { wch: 6 },
     { wch: 30 },
@@ -64402,13 +64337,13 @@ async function exportPlannerExcel(filters) {
     { wch: 14 },
     { wch: 14 }
   ];
-  const wb = XLSX6.utils.book_new();
-  XLSX6.utils.book_append_sheet(wb, ws, "Work Order Planner");
-  const buffer = XLSX6.write(wb, { type: "buffer", bookType: "xlsx" });
+  const wb = XLSX7.utils.book_new();
+  XLSX7.utils.book_append_sheet(wb, ws, "Work Order Planner");
+  const buffer = XLSX7.write(wb, { type: "buffer", bookType: "xlsx" });
   return buffer;
 }
 async function exportPlannerExcelFromItems(items) {
-  const XLSX6 = await import("xlsx");
+  const XLSX7 = await import("xlsx");
   const rows = items.map((item, idx) => ({
     "S.No": idx + 1,
     "Component": item.componentName,
@@ -64423,7 +64358,7 @@ async function exportPlannerExcelFromItems(items) {
     "WO Status": item.woStatus || "-",
     "Planned Date": item.plannedDate || ""
   }));
-  const ws = XLSX6.utils.json_to_sheet(rows);
+  const ws = XLSX7.utils.json_to_sheet(rows);
   ws["!cols"] = [
     { wch: 6 },
     { wch: 30 },
@@ -64438,9 +64373,9 @@ async function exportPlannerExcelFromItems(items) {
     { wch: 14 },
     { wch: 14 }
   ];
-  const wb = XLSX6.utils.book_new();
-  XLSX6.utils.book_append_sheet(wb, ws, "Work Order Planner");
-  const buffer = XLSX6.write(wb, { type: "buffer", bookType: "xlsx" });
+  const wb = XLSX7.utils.book_new();
+  XLSX7.utils.book_append_sheet(wb, ws, "Work Order Planner");
+  const buffer = XLSX7.write(wb, { type: "buffer", bookType: "xlsx" });
   return buffer;
 }
 
@@ -64677,18 +64612,18 @@ init_dateUtils();
 init_workOrderPartADates();
 init_db();
 init_workOrderPagingProjection();
-import { sql as sql28, getTableColumns as getTableColumns2, eq as eq36 } from "drizzle-orm";
+import { sql as sql28, getTableColumns as getTableColumns2, eq as eq34 } from "drizzle-orm";
 var raw2 = sql28.raw;
-var and30 = (parts) => sql28`(${sql28.join(parts, sql28` AND `)})`;
+var and28 = (parts) => sql28`(${sql28.join(parts, sql28` AND `)})`;
 function workOrderTabPredicate(tab) {
   const executionAllowed = sql28`(is_execution IS DISTINCT FROM TRUE OR status='Rejected')`;
   switch (tab) {
     case "Planned":
       return sql28`(is_execution IS DISTINCT FROM TRUE AND work_order_type IS DISTINCT FROM 'Unplanned' AND _effective='Active')`;
     case "Due":
-      return and30([executionAllowed, sql28`_effective IN ('Due','Due (Grace P)')`]);
+      return and28([executionAllowed, sql28`_effective IN ('Due','Due (Grace P)')`]);
     case "Overdue":
-      return and30([executionAllowed, sql28`_effective='Overdue'`]);
+      return and28([executionAllowed, sql28`_effective='Overdue'`]);
     case "Completed":
       return sql28`(work_order_type IS DISTINCT FROM 'Unplanned' AND _effective='Completed')`;
     case "Postponed":
@@ -64755,7 +64690,7 @@ function workOrderFilterPredicate(q) {
     parts.push(sql28`(${sql28.join(options2, sql28` OR `)})`);
   }
   if (q.period) parts.push(periodPredicate(q.period, q.timeZone));
-  return and30(parts);
+  return and28(parts);
 }
 var defaultPriority = raw2(`CASE _computed WHEN 'Overdue' THEN 1 WHEN 'Due (Grace P)' THEN 2
   WHEN 'Due' THEN 3 WHEN 'Due Soon' THEN 4 WHEN 'Planned' THEN 5 WHEN 'Postponed' THEN 6
@@ -64765,26 +64700,26 @@ var defaultOrder = sql28`${defaultPriority},CASE WHEN COALESCE(due_date,'')='' T
 function workOrderOrdering(q) {
   if (!q.sortBy) return defaultOrder;
   const dir = raw2(q.sortDir);
-  const text10 = (expr) => sql28`(${expr}) COLLATE "en-x-icu" ${dir}`;
+  const text11 = (expr) => sql28`(${expr}) COLLATE "en-x-icu" ${dir}`;
   let primary;
   switch (q.sortBy) {
     case "component":
-      primary = text10(raw2(`COALESCE(component,'')`));
+      primary = text11(raw2(`COALESCE(component,'')`));
       break;
     case "jobTitle":
-      primary = text10(raw2(`COALESCE(job_title,'')`));
+      primary = text11(raw2(`COALESCE(job_title,'')`));
       break;
     case "assignedTo":
-      primary = text10(raw2(`COALESCE(_assigned,'')`));
+      primary = text11(raw2(`COALESCE(_assigned,'')`));
       break;
     case "workOrderNo":
-      primary = text10(["Pending Approval", "Completed"].includes(q.status) ? raw2(`COALESCE(NULLIF(execution_id,''),NULLIF(work_order_no,''),template_code,'')`) : raw2(`COALESCE(NULLIF(work_order_no,''),template_code,'')`));
+      primary = text11(["Pending Approval", "Completed"].includes(q.status) ? raw2(`COALESCE(NULLIF(execution_id,''),NULLIF(work_order_no,''),template_code,'')`) : raw2(`COALESCE(NULLIF(work_order_no,''),template_code,'')`));
       break;
     case "dueDate": {
       const value = ["Pending Approval", "Completed"].includes(q.status) ? raw2(`COALESCE(submitted_date,'')`) : raw2(`COALESCE(_display_due,'')`);
       const date2 = workOrderSqlDate(value);
       primary = sql28`CASE WHEN ${value}='' THEN 0 WHEN ${date2} IS NOT NULL THEN 1 ELSE 2 END ${dir},
-        ${date2} ${dir},${text10(sql28`CASE WHEN ${date2} IS NULL THEN ${value} ELSE '' END`)}`;
+        ${date2} ${dir},${text11(sql28`CASE WHEN ${date2} IS NULL THEN ${value} ELSE '' END`)}`;
       break;
     }
     case "status":
@@ -64793,22 +64728,22 @@ function workOrderOrdering(q) {
       WHEN 'Pending Approval' THEN 4 WHEN 'Postponed' THEN 5 WHEN 'Draft' THEN 6 WHEN 'Completed' THEN 7 ELSE 99 END ${dir}`;
       break;
     case "dateCompleted":
-      primary = text10(raw2(`COALESCE(NULLIF(date_completed,''),'9999')`));
+      primary = text11(raw2(`COALESCE(NULLIF(date_completed,''),'9999')`));
       break;
     case "plannedDate":
-      primary = text10(raw2(`COALESCE(NULLIF(_planned_date,''),'9999')`));
+      primary = text11(raw2(`COALESCE(NULLIF(_planned_date,''),'9999')`));
       break;
     case "postponeUntil":
-      primary = text10(raw2(`COALESCE(NULLIF(postponement_end_date,''),'9999')`));
+      primary = text11(raw2(`COALESCE(NULLIF(postponement_end_date,''),'9999')`));
       break;
     case "postponementReason":
-      primary = text10(raw2(`COALESCE(postponement_reason,'')`));
+      primary = text11(raw2(`COALESCE(postponement_reason,'')`));
       break;
     case "daysLate":
       primary = sql28`COALESCE(days_late,0) ${dir}`;
       break;
     case "approvalTier":
-      primary = text10(raw2(`COALESCE(approval_tier,'')`));
+      primary = text11(raw2(`COALESCE(approval_tier,'')`));
       break;
   }
   return sql28`${primary},${defaultOrder}`;
@@ -64852,7 +64787,7 @@ async function withWorkOrderReadSnapshot(scope4, q, action, reference = /* @__PU
   return db12.transaction(async (tx) => {
     await tx.execute(sql28`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
     const company = await tx.select().from(companyStandardGraceSettings).limit(1);
-    const rankRows = await tx.select().from(admAvailableRanks).where(eq36(admAvailableRanks.isDeleted, false)).orderBy(admAvailableRanks.sortOrder);
+    const rankRows = await tx.select().from(admAvailableRanks).where(eq34(admAvailableRanks.isDeleted, false)).orderBy(admAvailableRanks.sortOrder);
     const ranks = /* @__PURE__ */ new Map();
     for (const rank of rankRows) {
       for (const label3 of [rank.name, rank.label]) {
@@ -65103,11 +65038,11 @@ function buildComponentJobsWorkbook(jobs2, components2, vessels2, ranks, append)
         return JSON.stringify(value);
       }
       const entries = value.map((entry) => {
-        const text10 = typeof entry === "string" ? entry : JSON.stringify(entry);
-        if (typeof entry !== "string" || text10.includes(";") || text10.trim() !== text10 || !text10) {
+        const text11 = typeof entry === "string" ? entry : JSON.stringify(entry);
+        if (typeof entry !== "string" || text11.includes(";") || text11.trim() !== text11 || !text11) {
           warn(`${field} contains an entry the importer may split or normalize; review before import.`);
         }
-        return text10;
+        return text11;
       });
       return entries.length ? `${entries.join("; ")};` : "";
     };
@@ -65442,11 +65377,11 @@ var PDFReportGenerator = class {
           }
         }
         if (hookData.column.index === priorityColIndex && priorityColIndex !== -1) {
-          const priority = rowData.priority;
-          if (priority === "Critical") {
+          const priority2 = rowData.priority;
+          if (priority2 === "Critical") {
             hookData.cell.styles.textColor = PDF_COLORS.textDark;
             hookData.cell.styles.fontStyle = "bold";
-          } else if (priority === "High") {
+          } else if (priority2 === "High") {
             hookData.cell.styles.textColor = PDF_COLORS.textDark;
             hookData.cell.styles.fontStyle = "bold";
           }
@@ -67809,6 +67744,237 @@ async function getScopedOperationData2(req, res) {
   res.json(result);
 }
 
+// shared/workOrders/tableList.ts
+init_workOrderFilters();
+init_dateParse();
+var priority = {
+  Overdue: 1,
+  "Due (Grace P)": 2,
+  Due: 3,
+  "Due Soon": 4,
+  Planned: 5,
+  Postponed: 6,
+  "Pending Approval": 7,
+  Active: 8,
+  Completed: 9,
+  Rejected: 10
+};
+var statusOrder = {
+  Overdue: 0,
+  Due: 1,
+  "Due (Grace P)": 2,
+  Active: 3,
+  "Pending Approval": 4,
+  Postponed: 5,
+  Draft: 6,
+  Completed: 7
+};
+var collator = new Intl.Collator("en");
+var text7 = (a, b) => collator.compare(a ?? "", b ?? "");
+function compareWorkOrderListDefault(a, b, parse6 = parseWorkOrderDate) {
+  const dateTime = (value) => parse6(value)?.getTime() ?? 0;
+  return (priority[a.computedStatus ?? ""] ?? 99) - (priority[b.computedStatus ?? ""] ?? 99) || Number(Boolean(a.dueDate)) - Number(Boolean(b.dueDate)) || dateTime(a.dueDate) - dateTime(b.dueDate) || Number(b.createdAt == null) - Number(a.createdAt == null) || dateTime(b.createdAt) - dateTime(a.createdAt) || (a.wouuid < b.wouuid ? -1 : a.wouuid > b.wouuid ? 1 : 0);
+}
+function compareDisplayedDates(a, b, parse6) {
+  const ad = parse6(a), bd = parse6(b);
+  const group = (value, valid) => value === "" ? 0 : valid ? 1 : 2;
+  return group(a, ad) - group(b, bd) || (ad && bd ? ad.getTime() - bd.getTime() : !ad && !bd ? text7(a, b) : 0);
+}
+function compareWorkOrderListRows(a, b, field, dir, tab, parse6 = parseWorkOrderDate) {
+  if (!field) return compareWorkOrderListDefault(a, b, parse6);
+  let primary = 0;
+  switch (field) {
+    case "component":
+      primary = text7(a.component, b.component);
+      break;
+    case "jobTitle":
+      primary = text7(a.jobTitle, b.jobTitle);
+      break;
+    case "assignedTo":
+      primary = text7(a.assignedTo, b.assignedTo);
+      break;
+    case "workOrderNo": {
+      const number = (row) => (["Pending Approval", "Completed"].includes(tab) ? row.executionId : "") || row.workOrderNo || row.templateCode || "";
+      primary = text7(number(a), number(b));
+      break;
+    }
+    case "dueDate": {
+      const date2 = (row) => {
+        if (["Pending Approval", "Completed"].includes(tab)) return row.submittedDate || "";
+        const normalized = (value) => value ? parse6(value)?.toISOString() ?? value : value;
+        const displayRow = parse6 === parseWorkOrderDate ? row : {
+          ...row,
+          dueDate: normalized(row.dueDate),
+          rhEstimatedDueDate: normalized(row.rhEstimatedDueDate)
+        };
+        return getDisplayedWorkOrderDueDate(displayRow) || "";
+      };
+      primary = compareDisplayedDates(date2(a), date2(b), parse6);
+      break;
+    }
+    case "status":
+      primary = (statusOrder[a.computedStatus || a.status || ""] ?? 99) - (statusOrder[b.computedStatus || b.status || ""] ?? 99);
+      break;
+    case "dateCompleted":
+      primary = text7(a.dateCompleted || "9999", b.dateCompleted || "9999");
+      break;
+    case "plannedDate":
+      primary = text7(a.plannedDate || "9999", b.plannedDate || "9999");
+      break;
+    case "postponeUntil":
+      primary = text7(a.postponementEndDate || "9999", b.postponementEndDate || "9999");
+      break;
+    case "postponementReason":
+      primary = text7(a.postponementReason, b.postponementReason);
+      break;
+    case "daysLate":
+      primary = (a.daysLate ?? 0) - (b.daysLate ?? 0);
+      break;
+    case "approvalTier":
+      primary = text7(a.approvalTier, b.approvalTier);
+      break;
+  }
+  return (dir === "desc" ? -primary : primary) || compareWorkOrderListDefault(a, b, parse6);
+}
+function filterWorkOrderList(rows, params, parse6 = parseWorkOrderDate) {
+  return filterAndSortWorkOrders(rows, { ...params, sortField: null }).sort((a, b) => compareWorkOrderListRows(a, b, params.sortField, params.sortDir ?? "asc", params.activeTab ?? "Planned", parse6));
+}
+function summarizeWorkOrderList(rows) {
+  return {
+    statusCounts: computeWorkOrderTabCounts(rows),
+    rankOptions: Array.from(new Set(rows.map((row) => (row.assignedTo ?? "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b))
+  };
+}
+function countWorkOrderListTiers(rows, tierForRow) {
+  const counts = {
+    superintendent_locked: 0,
+    superintendent_notification: 0,
+    ce_with_justification: 0,
+    standard: 0
+  };
+  for (const row of rows) {
+    const tier = tierForRow(row);
+    if (Object.prototype.hasOwnProperty.call(counts, tier)) counts[tier]++;
+  }
+  return counts;
+}
+
+// server/modules/work-orders/services/workOrderTableListService.ts
+init_workOrderService2();
+init_workOrderRepository();
+
+// server/modules/work-orders/utils/workOrderTablePeriod.ts
+init_dateParse();
+import { TZDate } from "@date-fns/tz";
+function parseTableBrowserDate(value, zone) {
+  if (typeof value === "string") {
+    const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/);
+    if (match) {
+      if (!parseWorkOrderDate(value)) return null;
+      return new TZDate(
+        Number(match[1]),
+        Number(match[2]) - 1,
+        Number(match[3]),
+        Number(match[4]),
+        Number(match[5]),
+        Number(match[6] ?? 0),
+        Number((match[7] ?? "").slice(0, 3).padEnd(3, "0")),
+        zone
+      );
+    }
+  }
+  return parseWorkOrderDate(value);
+}
+function tablePeriodMatcher(period, zone) {
+  if (!period) return (_row) => true;
+  const inZone = (date2) => new TZDate(date2.getTime(), zone);
+  const midnight = (value) => {
+    const date2 = inZone(parseTableBrowserDate(value, zone) ?? /* @__PURE__ */ new Date(NaN));
+    date2.setHours(0, 0, 0, 0);
+    return date2;
+  };
+  let hours = 0;
+  let from2, to;
+  if (period.mode === "year-only") {
+    const leap = period.year % 4 === 0 && (period.year % 100 !== 0 || period.year % 400 === 0);
+    hours = (leap ? 366 : 365) * 24;
+  } else if (period.mode === "year-quarter") {
+    const start = new TZDate(period.year, (period.quarter - 1) * 3, 1, zone);
+    const end = new TZDate(period.year, period.quarter * 3, 0, zone);
+    hours = (Math.round((end.getTime() - start.getTime()) / 864e5) + 1) * 24;
+  } else if (period.mode === "year-months") {
+    hours = period.months.reduce((sum2, month) => sum2 + new TZDate(period.year, month, 0, zone).getDate(), 0) * 24;
+  } else {
+    from2 = midnight(period.dateFrom);
+    to = midnight(period.dateTo);
+    hours = (Math.round((to.getTime() - from2.getTime()) / 864e5) + 1) * 24;
+    to.setHours(23, 59, 59, 999);
+  }
+  return (row) => {
+    if (row.maintenanceBasis === "Running Hours") {
+      const target = row.dueRH ?? (row.nextDueReading != null ? Number(row.nextDueReading) : null);
+      const current = row.currentRH ?? (row.currentReading != null ? Number(row.currentReading) : null);
+      return target != null && !Number.isNaN(target) && current != null && !Number.isNaN(current) && target - current <= hours;
+    }
+    const parsed = parseTableBrowserDate(row.dueDate, zone);
+    if (!parsed) return false;
+    const due = inZone(parsed);
+    if (period.mode === "year-only") return due.getFullYear() === period.year;
+    if (period.mode === "year-quarter") return due.getFullYear() === period.year && due.getMonth() + 1 >= (period.quarter - 1) * 3 + 1 && due.getMonth() + 1 <= period.quarter * 3;
+    if (period.mode === "year-months")
+      return due.getFullYear() === period.year && period.months.includes(due.getMonth() + 1);
+    return due.getTime() >= from2.getTime() && due.getTime() <= to.getTime();
+  };
+}
+
+// server/modules/work-orders/services/workOrderTableListService.ts
+function tableSelectedVessels(q) {
+  const selected = q.vesselId === "all" ? void 0 : q.vesselId;
+  const ids = q.vesselIds === void 0 ? void 0 : q.vesselIds.split(",").filter(Boolean);
+  return ids === void 0 ? q.scope === "my" && !selected ? [] : void 0 : selected ? ids.filter((id) => id === selected) : ids;
+}
+function buildWorkOrderTablePage(rows, q, locks) {
+  const metadata = summarizeWorkOrderList(rows);
+  const filtered = filterWorkOrderList(rows, {
+    activeTab: q.status,
+    search: q.search,
+    rank: q.rank,
+    criticality: q.criticality,
+    postponementReason: q.postponementReason,
+    sortField: q.sortBy,
+    sortDir: q.sortDir,
+    // Browser-local period matching is applied separately, not in server-local TZ.
+    period: null
+  }, (value) => parseTableBrowserDate(value, q.timeZone)).filter(tablePeriodMatcher(q.period, q.timeZone));
+  const approvalTierCounts = countWorkOrderListTiers(filtered, (row) => {
+    const tier = row.approvalTier || "standard";
+    return tier === "superintendent_locked" && !locks.get(row.vesselId ?? "") ? "superintendent_notification" : tier;
+  });
+  return {
+    ...metadata,
+    approvalTierCounts,
+    total: filtered.length,
+    page: q.page,
+    pageSize: q.pageSize,
+    totalPages: Math.ceil(filtered.length / q.pageSize),
+    items: filtered.slice((q.page - 1) * q.pageSize, q.page * q.pageSize)
+  };
+}
+async function readWorkOrderTablePage(q) {
+  const ids = tableSelectedVessels(q);
+  if (ids?.length === 0) return buildWorkOrderTablePage([], q, /* @__PURE__ */ new Map());
+  const rows = await listWorkOrders(q.vesselId, ids);
+  const settings = await findAllPmsVesselSettings();
+  const locks = new Map(settings.map((setting) => [setting.vesselId, setting.superintendentLockEnabled === true]));
+  return buildWorkOrderTablePage(rows, q, locks);
+}
+
+// server/modules/work-orders/controllers/workOrderTableListController.ts
+var tableListPage = validateWorkOrderRead(async (req, res) => {
+  const query = workOrderPageQuery.parse(req.query);
+  return res.json({ success: true, data: await readWorkOrderTablePage(query) });
+});
+
 // server/modules/work-orders/services/woDocumentService.ts
 import { randomUUID as randomUUID18 } from "crypto";
 import * as fs11 from "fs";
@@ -67818,14 +67984,14 @@ import sharp from "sharp";
 // server/modules/work-orders/repositories/documentRepository.ts
 init_db();
 init_schema();
-import { eq as eq37, and as and31, sql as sql32 } from "drizzle-orm";
+import { eq as eq35, and as and29, sql as sql32 } from "drizzle-orm";
 async function findByWorkOrderId(workOrderId) {
   const db12 = await getDb();
-  return db12.select().from(workOrderDocuments).where(eq37(workOrderDocuments.workOrderId, workOrderId));
+  return db12.select().from(workOrderDocuments).where(eq35(workOrderDocuments.workOrderId, workOrderId));
 }
 async function findById4(id) {
   const db12 = await getDb();
-  const [doc] = await db12.select().from(workOrderDocuments).where(eq37(workOrderDocuments.id, id));
+  const [doc] = await db12.select().from(workOrderDocuments).where(eq35(workOrderDocuments.id, id));
   return doc;
 }
 async function create8(data) {
@@ -67835,13 +68001,13 @@ async function create8(data) {
 }
 async function deleteById(id) {
   const db12 = await getDb();
-  await db12.delete(workOrderDocuments).where(eq37(workOrderDocuments.id, id));
+  await db12.delete(workOrderDocuments).where(eq35(workOrderDocuments.id, id));
 }
 async function countByWorkOrderAndType(workOrderId, documentType) {
   const db12 = await getDb();
-  const [result] = await db12.select({ count: sql32`count(*)::int` }).from(workOrderDocuments).where(and31(
-    eq37(workOrderDocuments.workOrderId, workOrderId),
-    eq37(workOrderDocuments.documentType, documentType)
+  const [result] = await db12.select({ count: sql32`count(*)::int` }).from(workOrderDocuments).where(and29(
+    eq35(workOrderDocuments.workOrderId, workOrderId),
+    eq35(workOrderDocuments.documentType, documentType)
   ));
   return result?.count ?? 0;
 }
@@ -68178,6 +68344,7 @@ router5.get("/work-orders/planner/export", asyncHandler(exportPlanner));
 router5.post("/work-orders/planner/export", asyncHandler(exportPlannerFromItems));
 router5.get("/approval-policy", asyncHandler(getApprovalPolicy));
 router5.put("/approval-policy", asyncHandler(updateApprovalPolicy));
+router5.get("/work-orders/list-page", asyncHandler(tableListPage));
 router5.get("/work-orders/paged", asyncHandler(page));
 router5.get("/work-orders/review-queue", asyncHandler(queue2));
 router5.get("/work-orders/component-jobs-availability", asyncHandler(componentJobsAvailability));
@@ -69203,19 +69370,15 @@ var sparePageQuery = z10.object({
 });
 
 // server/modules/spares/repositories/sparesPagingScope.ts
-init_schema();
-init_db();
-import { and as and32, eq as eq38 } from "drizzle-orm";
 async function resolveSparesScope(req, q) {
   const ship = req.rbac?.userType === "Ship";
   if (q.scope !== "my" && !ship) return q;
-  const db12 = await getDb();
-  const assignments = await db12.select({ vesselId: masterUserVessels.vesselId }).from(masterUserVessels).where(and32(eq38(masterUserVessels.userUuid, req.user?.userUuid ?? ""), eq38(masterUserVessels.isActive, true)));
-  const allowed = new Set(assignments.map((a) => a.vesselId));
-  if (ship && req.params.vesselId !== "all" && !allowed.has(req.params.vesselId))
-    throw Object.assign(new Error("Vessel is not assigned to this user"), { statusCode: 403 });
-  const requested = q.vesselIds === void 0 ? Array.from(allowed) : q.vesselIds.split(",").filter(Boolean);
-  return { ...q, scope: "my", vesselIds: requested.filter((id) => allowed.has(id)).join(",") };
+  const requested = q.vesselIds === void 0 ? void 0 : Array.from(new Set(q.vesselIds.split(",").filter(Boolean)));
+  const routeVessel = req.params.vesselId;
+  const selectedVessel = routeVessel && routeVessel !== "all" && routeVessel !== "my" ? routeVessel : void 0;
+  const selected = requested ?? (selectedVessel ? [selectedVessel] : []);
+  const vesselIds = selectedVessel ? selected.filter((id) => id === selectedVessel) : selected;
+  return { ...q, scope: "my", vesselIds: vesselIds.join(",") };
 }
 
 // server/modules/spares/repositories/sparesPagingRepository.ts
@@ -69223,13 +69386,13 @@ init_db();
 import { sql as sql33 } from "drizzle-orm";
 import { z as z11 } from "zod";
 var col = (key) => sql33.raw(`s.${key}`);
-var text7 = (key) => sql33`COALESCE(${col(key)},'')`;
+var text8 = (key) => sql33`COALESCE(${col(key)},'')`;
 var join8 = (parts, op = " AND ") => parts.length ? sql33.join(parts, sql33.raw(op)) : sql33`TRUE`;
 var literal = (value) => value.replace(/[\\%_]/g, "\\$&");
 var stock = sql33`CASE WHEN COALESCE(s.rob,0)<COALESCE(s.min,0) THEN 'Low' WHEN COALESCE(s.rob,0)=COALESCE(s.min,0) THEN 'At Min' ELSE 'OK' END`;
 function historyDay(q) {
   const value = sql33`btrim(s.date_local)`;
-  const months = sql33`ARRAY['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']`;
+  const months2 = sql33`ARRAY['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']`;
   return sql33`CASE
     WHEN ${value} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
       AND substring(${value},1,4)::int BETWEEN 1 AND 9999 AND substring(${value},6,2)::int BETWEEN 1 AND 12
@@ -69237,8 +69400,8 @@ function historyDay(q) {
       THEN make_date(substring(${value},1,4)::int,substring(${value},6,2)::int,1)+substring(${value},9,2)::int-1
     WHEN ${value} ~ '^[0-9]{1,2}-[A-Z][a-z]{2}-[0-9]{4}$'
       AND split_part(${value},'-',1)::int BETWEEN 0 AND 31 AND split_part(${value},'-',3)::int BETWEEN 1 AND 9999
-      AND split_part(${value},'-',2)=ANY(${months})
-      THEN make_date(split_part(${value},'-',3)::int,array_position(${months},split_part(${value},'-',2)),1)+split_part(${value},'-',1)::int-1
+      AND split_part(${value},'-',2)=ANY(${months2})
+      THEN make_date(split_part(${value},'-',3)::int,array_position(${months2},split_part(${value},'-',2)),1)+split_part(${value},'-',1)::int-1
     ELSE (s.timestamp_utc AT TIME ZONE 'UTC' AT TIME ZONE ${q.timeZone})::date END`;
 }
 function displayHistoryDay(q) {
@@ -69260,33 +69423,33 @@ function fields(q) {
     id: col("id"),
     date: sql33`COALESCE(to_char(${displayHistoryDay(q)},'DD-Mon-YYYY'),'-')`,
     dateLocal: displayHistoryDay(q),
-    partCode: text7("part_code"),
-    partName: text7("part_name"),
-    componentName: text7("component_name"),
+    partCode: text8("part_code"),
+    partName: text8("part_name"),
+    componentName: text8("component_name"),
     partNumber: sql33`COALESCE(p.part_number,'-')`,
     eventType: col("event_type"),
     qtyChange: col("qty_change"),
     robAfter: col("rob_after"),
-    reference: text7("reference")
+    reference: text8("reference")
   };
   return {
     id: col("id"),
-    partCode: text7("part_code"),
-    partName: text7("part_name"),
-    componentName: text7("component_name"),
-    componentCode: text7("component_code"),
-    partNumber: text7("part_number"),
-    critical: text7("critical"),
-    criticality: text7("criticality"),
+    partCode: text8("part_code"),
+    partName: text8("part_name"),
+    componentName: text8("component_name"),
+    componentCode: text8("component_code"),
+    partNumber: text8("part_number"),
+    critical: text8("critical"),
+    criticality: text8("criticality"),
     isRotationItem: col("is_rotation_item"),
     rob: col("rob"),
     min: col("min"),
     max: col("max"),
     stockStatus: stock,
-    location: text7("location"),
-    location2: text7("location_2"),
+    location: text8("location"),
+    location2: text8("location_2"),
     locationDisplay: sql33`COALESCE(s.location,'')||' / '||COALESCE(s.location_2,'')`,
-    ihm: text7("ihm"),
+    ihm: text8("ihm"),
     robLocationA: col("rob_location_a"),
     robLocationB: col("rob_location_b"),
     locRob: sql33`ls.qty`,
@@ -70396,14 +70559,13 @@ import { sql as sql35 } from "drizzle-orm";
 // shared/sparesTemplateFields.ts
 var SPARES_TEMPLATE_FIELDS = [
   { header: "Part Code", key: "partCode", width: 18, required: false, description: "Auto-generated PT-XXXXXX if not provided" },
-  { header: "Reserved", key: "reserved", width: 5, required: false, description: "Reserved column" },
   { header: "Fleet Equipment Code", key: "fleetEquipmentCode", width: 20, required: false, description: "Links to fleet master equipment" },
   { header: "Fleet Equipment Name", key: "fleetEquipmentName", width: 28, required: false, description: "Fleet equipment reference name" },
   { header: "Component Code", key: "componentCode", width: 18, required: true, description: "Must exist in system" },
   { header: "Component Name", key: "componentName", width: 28, required: false, description: "Auto-filled from component" },
   { header: "Part Name", key: "partName", width: 32, required: true, description: "Spare part description" },
   { header: "Part Number", key: "partNumber", width: 18, required: false, description: "Manufacturer part number" },
-  { header: "UOM", key: "uom", width: 12, required: false, description: "Unit of Measurement (PCS, KG, LTR, etc.)" },
+  { header: "UOM", key: "uom", width: 12, required: false, description: "Active Unit of Measurement Master List value from Spares" },
   { header: "Drawing Number", key: "drawingNumber", width: 18, required: false, description: "Drawing reference" },
   { header: "Position Number", key: "positionNumber", width: 16, required: false, description: "Assembly position number" },
   { header: "Note", key: "note", width: 35, required: false, description: "Additional notes" },
@@ -70447,7 +70609,6 @@ function yesNo2(value) {
 function componentSpareValues(spare, component, spareCategoryLabels = {}) {
   const values3 = {
     ...spare,
-    reserved: "",
     fleetEquipmentCode: component.fleetEquipmentCode ?? "",
     fleetEquipmentName: component.fleetEquipmentName ?? "",
     componentCode: component.componentCode,
@@ -71183,7 +71344,7 @@ init_db();
 import { sql as sql36 } from "drizzle-orm";
 import { z as z15 } from "zod";
 var s = (name2) => sql36.raw(`s.${name2}`);
-var text8 = (name2) => sql36`COALESCE(${s(name2)}, '')`;
+var text9 = (name2) => sql36`COALESCE(${s(name2)}, '')`;
 var rob = sql36`COALESCE(NULLIF(s.rob,0), s.rob_location_a+s.rob_location_b,0)`;
 var stock2 = sql36`CASE WHEN COALESCE(s.min,0)=0 THEN 'N/A' WHEN ${rob}>=s.min THEN 'OK' ELSE 'Low' END`;
 var historyDate = (tz) => {
@@ -71217,46 +71378,46 @@ function fields2(q, history3 = false) {
     dateLocal: sql36`COALESCE(to_char(${historyDate(q.timeZone)},'DD-Mon-YYYY'),'-')`,
     eventType: sql36`upper(COALESCE(s.event_type,'UNKNOWN'))`,
     itemName: sql36`COALESCE(NULLIF(s.item_name,''),'Item #'||s.item_id)`,
-    partCode: text8("part_code"),
-    uom: text8("uom"),
+    partCode: text9("part_code"),
+    uom: text9("uom"),
     qtyChange: s("qty_change_base"),
     robAfter: s("rob_after_base"),
-    place: text8("place"),
+    place: text9("place"),
     userId: sql36`COALESCE(NULLIF(s.user_id,''),'System')`,
-    remarks: text8("remarks"),
-    ref: text8("ref")
+    remarks: text9("remarks"),
+    ref: text9("ref")
   };
   return {
     id: s("id"),
-    itemCode: text8("item_code"),
-    itemName: text8("item_name"),
-    storesCategory: text8("category"),
-    category: text8("category"),
-    uom: text8("uom"),
+    itemCode: text9("item_code"),
+    itemName: text9("item_name"),
+    storesCategory: text9("category"),
+    category: text9("category"),
+    uom: text9("uom"),
     rob: q.bulk === "true" ? sql36`s.rob_location_a+s.rob_location_b` : rob,
     min: s("min"),
     max: s("max"),
     stock: stock2,
-    location: q.bulk === "true" ? text8("location_a") : sql36`'@ '||COALESCE(trim_scale(s.rob_location_a)::text,'0')||' / '||COALESCE(trim_scale(s.rob_location_b)::text,'0')`,
-    location2: text8("location_b"),
-    locationAName: text8("location_a"),
-    locationBName: text8("location_b"),
+    location: q.bulk === "true" ? text9("location_a") : sql36`'@ '||COALESCE(trim_scale(s.rob_location_a)::text,'0')||' / '||COALESCE(trim_scale(s.rob_location_b)::text,'0')`,
+    location2: text9("location_b"),
+    locationAName: text9("location_a"),
+    locationBName: text9("location_b"),
     robLocationA: s("rob_location_a"),
     robLocationB: s("rob_location_b"),
-    impaCode: text8("impa_code"),
-    specification: text8("specification"),
+    impaCode: text9("impa_code"),
+    specification: text9("specification"),
     unitCost: s("unit_cost"),
-    supplier: text8("supplier"),
-    lastOrderDate: text8("last_order_date"),
-    leadTime: text8("lead_time"),
-    ihmPresence: text8("ihm_presence"),
-    ihmEvidenceType: text8("ihm_evidence_type"),
-    ihmDetails: text8("ihm_details"),
-    expiryDate: text8("expiry_date"),
-    batchNumber: text8("batch_number"),
-    sdsReference: text8("sds_reference"),
-    hazardClassification: text8("hazard_classification"),
-    remarks: text8("remarks"),
+    supplier: text9("supplier"),
+    lastOrderDate: text9("last_order_date"),
+    leadTime: text9("lead_time"),
+    ihmPresence: text9("ihm_presence"),
+    ihmEvidenceType: text9("ihm_evidence_type"),
+    ihmDetails: text9("ihm_details"),
+    expiryDate: text9("expiry_date"),
+    batchNumber: text9("batch_number"),
+    sdsReference: text9("sds_reference"),
+    hazardClassification: text9("hazard_classification"),
+    remarks: text9("remarks"),
     notes: sql36`''`,
     locRob: sql36`CASE WHEN s.location_a=${q.location ?? ""} AND s.rob_location_a>0 THEN s.rob_location_a ELSE s.rob_location_b END`,
     _locRob: sql36`CASE WHEN s.location_a=${q.location ?? ""} AND s.rob_location_a>0 THEN s.rob_location_a ELSE s.rob_location_b END`,
@@ -71449,19 +71610,15 @@ init_db();
 import { sql as sql37 } from "drizzle-orm";
 
 // server/modules/stores/repositories/storesPagingScope.ts
-init_schema();
-init_db();
-import { and as and33, eq as eq39 } from "drizzle-orm";
 async function resolveStoresScope(req, query) {
   const ship = req.rbac?.userType === "Ship";
   if (query.scope !== "my" && !ship) return query;
-  const db12 = await getDb();
-  const rows = await db12.select({ vesselId: masterUserVessels.vesselId }).from(masterUserVessels).where(and33(eq39(masterUserVessels.userUuid, req.user?.userUuid ?? ""), eq39(masterUserVessels.isActive, true)));
-  const allowed = new Set(rows.map((row) => row.vesselId));
-  if (ship && req.params.vesselId !== "all" && !allowed.has(req.params.vesselId))
-    throw Object.assign(new Error("Vessel is not assigned to this user"), { statusCode: 403 });
-  const requested = query.vesselIds === void 0 ? Array.from(allowed) : query.vesselIds.split(",").filter(Boolean);
-  return { ...query, vesselIds: requested.filter((id) => allowed.has(id)).join(","), scope: "my" };
+  const requested = query.vesselIds === void 0 ? void 0 : Array.from(new Set(query.vesselIds.split(",").filter(Boolean)));
+  const routeVessel = req.params.vesselId;
+  const selectedVessel = routeVessel && routeVessel !== "all" && routeVessel !== "my" ? routeVessel : void 0;
+  const selected = requested ?? (selectedVessel ? [selectedVessel] : []);
+  const vesselIds = selectedVessel ? selected.filter((id) => id === selectedVessel) : selected;
+  return { ...query, vesselIds: vesselIds.join(","), scope: "my" };
 }
 
 // server/modules/stores/controllers/storesPagingController.ts
@@ -72187,30 +72344,30 @@ import { z as z18 } from "zod";
 init_schema();
 init_defectStatus();
 init_db();
-import { and as and34, or as or10, asc as asc8, desc as desc6, eq as eq40, getTableColumns as getTableColumns4, inArray as inArray8, lt as lt2, gt as gt3, gte as gte3, isNull as isNull8, isNotNull as isNotNull2, sql as sql38 } from "drizzle-orm";
+import { and as and30, or as or10, asc as asc8, desc as desc6, eq as eq36, getTableColumns as getTableColumns4, inArray as inArray8, lt as lt2, gt as gt3, gte as gte3, isNull as isNull8, isNotNull as isNotNull2, sql as sql38 } from "drizzle-orm";
 
 // server/modules/defects/paging/compatibility.ts
 import { parseFragment, defaultTreeAdapter } from "parse5";
-import { TZDate } from "@date-fns/tz";
+import { TZDate as TZDate2 } from "@date-fns/tz";
 function browserText(html) {
   const div = defaultTreeAdapter.createElement("div", "http://www.w3.org/1999/xhtml", []);
   const tree = parseFragment(div, html, {});
-  const text10 = (node) => node.nodeName === "#text" ? node.value : (node.childNodes || []).map(text10).join("");
-  return text10(tree);
+  const text11 = (node) => node.nodeName === "#text" ? node.value : (node.childNodes || []).map(text11).join("");
+  return text11(tree);
 }
 function dates(timeZone2) {
   const parse6 = (value) => {
     const timestamp9 = Date.parse(value);
-    if (!Number.isFinite(timestamp9)) return new TZDate(NaN, timeZone2);
+    if (!Number.isFinite(timestamp9)) return new TZDate2(NaN, timeZone2);
     const s2 = value.trim().replace(/\([^)]*\)/g, "").trim();
     const isoDay = /^[+-]?\d{4,6}(?:-\d{2}(?:-\d{2})?)?$/.test(s2);
     const namedZone = /Z\s*$|\b(?:Z|UT|UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT)(?![a-z])/i.test(s2);
     const clockZone = /\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?\s*[+-]\d{1,4}(?::\d{2})?(?:\s|$)/.test(s2);
     const zoneBeforeClock = /(?:^|\s)[+-]\d{1,4}(?::\d{2})?(?:\s|$)/.test(s2) && /\d{1,2}:\d{1,2}/.test(s2);
-    if (isoDay || namedZone || clockZone || zoneBeforeClock) return new TZDate(timestamp9, timeZone2);
+    if (isoDay || namedZone || clockZone || zoneBeforeClock) return new TZDate2(timestamp9, timeZone2);
     const neutral = Date.parse(/^\d{4}-\d{2}-\d{2}T/.test(s2) ? `${s2}Z` : `${s2} GMT`);
     const utc = new Date(Number.isFinite(neutral) ? neutral : timestamp9);
-    return new TZDate(
+    return new TZDate2(
       utc.getUTCFullYear(),
       utc.getUTCMonth(),
       utc.getUTCDate(),
@@ -72224,7 +72381,7 @@ function dates(timeZone2) {
   const structured = (value, dayFirstPrefix = false) => {
     const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
     const dmy = (dayFirstPrefix ? /^(\d{2})-(\d{2})-(\d{4})/ : /^(\d{2})-(\d{2})-(\d{4})$/).exec(value);
-    return iso ? new TZDate(+iso[1], +iso[2] - 1, +iso[3], timeZone2) : dmy ? new TZDate(+dmy[3], +dmy[2] - 1, +dmy[1], timeZone2) : parse6(value);
+    return iso ? new TZDate2(+iso[1], +iso[2] - 1, +iso[3], timeZone2) : dmy ? new TZDate2(+dmy[3], +dmy[2] - 1, +dmy[1], timeZone2) : parse6(value);
   };
   const midnight = (date2) => {
     date2.setHours(0, 0, 0, 0);
@@ -72236,7 +72393,7 @@ function createDefectLogMatcher(options2) {
   const { selectedVessel = "all", selectedVesselName = "", selectedVesselNames = [] } = options2;
   const names = selectedVesselNames.map((n) => n.toLowerCase().trim());
   const d = dates(options2.timeZone);
-  const today = d.midnight(new TZDate(options2.now, options2.timeZone));
+  const today = d.midnight(new TZDate2(options2.now, options2.timeZone));
   const valid = (date2) => !Number.isNaN(date2.getTime());
   const search = options2.search?.trim().toLocaleLowerCase(options2.locale);
   const monthFormatter = search ? new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" }) : null;
@@ -72317,7 +72474,7 @@ var DEFECT_LOG_BATCH_SIZE = 500;
 function logEligibility(input) {
   const conditions = [inArray8(defects.status, ACTIVE_STATUSES)];
   if (input.vesselId && input.vesselId !== "all") {
-    conditions.push(eq40(defects.vesselId, input.vesselId));
+    conditions.push(eq36(defects.vesselId, input.vesselId));
   } else if (input.vesselIds?.length) {
     conditions.push(inArray8(defects.vesselId, input.vesselIds));
   }
@@ -72331,7 +72488,7 @@ function logEligibility(input) {
   } else if (input.match.dueOverdue === "due") {
     conditions.push(gte3(defects.targetCloseDate, backendDay));
   }
-  return and34(...conditions);
+  return and30(...conditions);
 }
 function needsLogMatching(input) {
   return Boolean(input.match.selectedVessel && input.match.selectedVessel !== "all" || input.match.selectedVesselNames?.length || input.match.search?.trim() || input.match.periodValue || input.match.dueOverdue && input.match.dueOverdue !== "all");
@@ -72360,9 +72517,9 @@ function logScanFields(input) {
 }
 function afterLogCursor(cursor) {
   if (!cursor) return void 0;
-  return cursor.issueDate === null ? or10(and34(isNull8(defects.issueDate), gt3(defects.duuid, cursor.duuid)), isNotNull2(defects.issueDate)) : or10(
+  return cursor.issueDate === null ? or10(and30(isNull8(defects.issueDate), gt3(defects.duuid, cursor.duuid)), isNotNull2(defects.issueDate)) : or10(
     lt2(defects.issueDate, cursor.issueDate),
-    and34(eq40(defects.issueDate, cursor.issueDate), gt3(defects.duuid, cursor.duuid))
+    and30(eq36(defects.issueDate, cursor.issueDate), gt3(defects.duuid, cursor.duuid))
   );
 }
 function firstActionDescription(row) {
@@ -72380,7 +72537,7 @@ async function readDefectLog(input, exporting = false) {
   return db12.transaction(async (tx) => {
     const where = logEligibility(input);
     const order = [desc6(defects.issueDate), asc8(defects.duuid)];
-    const detail = (ids) => tx.select(getTableColumns4(defects)).from(defects).where(and34(where, inArray8(defects.duuid, ids))).orderBy(...order).limit(ids.length);
+    const detail = (ids) => tx.select(getTableColumns4(defects)).from(defects).where(and30(where, inArray8(defects.duuid, ids))).orderBy(...order).limit(ids.length);
     const matching = needsLogMatching(input);
     if (!matching && !exporting) {
       const [{ total: total2 }] = await tx.select({ total: sql38`count(*)::int` }).from(defects).where(where);
@@ -72388,7 +72545,7 @@ async function readDefectLog(input, exporting = false) {
       const totalPages2 = Math.max(1, Math.ceil(total2 / input.pageSize));
       const page5 = Math.min(input.page, totalPages2);
       const selected = tx.select({ duuid: defects.duuid }).from(defects).where(where).orderBy(...order).limit(input.pageSize).offset((page5 - 1) * input.pageSize).as("defect_log_page");
-      const rows2 = await tx.select(getTableColumns4(defects)).from(defects).innerJoin(selected, eq40(defects.duuid, selected.duuid)).orderBy(...order);
+      const rows2 = await tx.select(getTableColumns4(defects)).from(defects).innerJoin(selected, eq36(defects.duuid, selected.duuid)).orderBy(...order);
       input.signal?.throwIfAborted();
       return { items: rows2.map(firstActionDescription), total: total2, page: page5, pageSize: input.pageSize, totalPages: totalPages2 };
     }
@@ -72406,7 +72563,7 @@ async function readDefectLog(input, exporting = false) {
     };
     for (; ; ) {
       input.signal?.throwIfAborted();
-      const batch = await tx.select(logScanFields(input)).from(defects).where(and34(where, afterLogCursor(cursor))).orderBy(...order).limit(DEFECT_LOG_BATCH_SIZE);
+      const batch = await tx.select(logScanFields(input)).from(defects).where(and30(where, afterLogCursor(cursor))).orderBy(...order).limit(DEFECT_LOG_BATCH_SIZE);
       input.signal?.throwIfAborted();
       for (const row of batch) {
         if (matching && !matches(row)) continue;
@@ -72489,7 +72646,7 @@ async function getDefectLogPage(req, res) {
 // server/modules/defects/repositories/defectAdminRepository.ts
 init_postgresClient();
 init_schema();
-import { eq as eq41 } from "drizzle-orm";
+import { eq as eq37 } from "drizzle-orm";
 async function getCategories() {
   const { db: db12 } = getPostgresClient();
   return db12.select().from(defectCategories).orderBy(defectCategories.sortOrder);
@@ -72505,21 +72662,21 @@ async function createCategory(data) {
 }
 async function updateCategory(id, updates) {
   const { db: db12 } = getPostgresClient();
-  const existing = await db12.select().from(defectCategories).where(eq41(defectCategories.id, id)).limit(1);
+  const existing = await db12.select().from(defectCategories).where(eq37(defectCategories.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
   const existingCategory = existing[0];
-  const [category] = await db12.update(defectCategories).set(updates).where(eq41(defectCategories.id, id)).returning();
+  const [category] = await db12.update(defectCategories).set(updates).where(eq37(defectCategories.id, id)).returning();
   return category;
 }
 async function deleteCategory(id) {
   const { db: db12 } = getPostgresClient();
-  const existing = await db12.select().from(defectCategories).where(eq41(defectCategories.id, id)).limit(1);
+  const existing = await db12.select().from(defectCategories).where(eq37(defectCategories.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
-  const [deleted] = await db12.delete(defectCategories).where(eq41(defectCategories.id, id)).returning();
+  const [deleted] = await db12.delete(defectCategories).where(eq37(defectCategories.id, id)).returning();
   return deleted;
 }
 async function getTypes() {
@@ -72537,21 +72694,21 @@ async function createType(data) {
 }
 async function updateType(id, updates) {
   const { db: db12 } = getPostgresClient();
-  const existing = await db12.select().from(defectTypes).where(eq41(defectTypes.id, id)).limit(1);
+  const existing = await db12.select().from(defectTypes).where(eq37(defectTypes.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
   const existingType = existing[0];
-  const [defectType] = await db12.update(defectTypes).set(updates).where(eq41(defectTypes.id, id)).returning();
+  const [defectType] = await db12.update(defectTypes).set(updates).where(eq37(defectTypes.id, id)).returning();
   return defectType;
 }
 async function deleteType(id) {
   const { db: db12 } = getPostgresClient();
-  const existing = await db12.select().from(defectTypes).where(eq41(defectTypes.id, id)).limit(1);
+  const existing = await db12.select().from(defectTypes).where(eq37(defectTypes.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
-  const [deleted] = await db12.delete(defectTypes).where(eq41(defectTypes.id, id)).returning();
+  const [deleted] = await db12.delete(defectTypes).where(eq37(defectTypes.id, id)).returning();
   return deleted;
 }
 
@@ -72757,7 +72914,6 @@ async function deleteType3(req, res) {
 init_defectAttachments();
 init_asyncLocalStorage();
 init_defectFileAccess();
-init_defectFileReadiness();
 init_defectFileStaging();
 init_defectFileStorage();
 import multer6 from "multer";
@@ -72769,7 +72925,7 @@ init_db();
 init_defectFileAccess();
 init_defectFileStorage();
 init_defectsRepository();
-import { and as and35, eq as eq42 } from "drizzle-orm";
+import { and as and31, eq as eq38 } from "drizzle-orm";
 async function defectFileContent(actor3, defectId, section, attachmentId, statusOnly = false) {
   const current = await getDefect(defectId);
   if (!current) throw fileError("Defect not found.", 404);
@@ -72790,10 +72946,10 @@ async function defectFileContent(actor3, defectId, section, attachmentId, status
     throw fileError("The file identity does not belong to this defect and section.", 403);
   }
   if (statusOnly) {
-    const rows = await (await getDb()).select({ status: syncFileQueue.status }).from(syncFileQueue).where(and35(
-      eq42(syncFileQueue.tableName, "defects"),
-      eq42(syncFileQueue.rowUuid, current.duuid),
-      eq42(syncFileQueue.fileKey, file.fileKey)
+    const rows = await (await getDb()).select({ status: syncFileQueue.status }).from(syncFileQueue).where(and31(
+      eq38(syncFileQueue.tableName, "defects"),
+      eq38(syncFileQueue.rowUuid, current.duuid),
+      eq38(syncFileQueue.fileKey, file.fileKey)
     ));
     if (rows.some((q) => ["failed", "dead_letter", "unsendable"].includes(q.status))) throw fileError("Transfer failed \u2013 contact support", 409, "DEFECT_FILE_TRANSFER_FAILED");
   }
@@ -72802,10 +72958,10 @@ async function defectFileContent(actor3, defectId, section, attachmentId, status
   } catch (error) {
     if (error.code !== "ENOENT" && error.code !== 404) throw error;
     const db12 = await getDb();
-    const queues = await db12.select({ status: syncFileQueue.status }).from(syncFileQueue).where(and35(
-      eq42(syncFileQueue.tableName, "defects"),
-      eq42(syncFileQueue.rowUuid, current.duuid),
-      eq42(syncFileQueue.fileKey, file.fileKey)
+    const queues = await db12.select({ status: syncFileQueue.status }).from(syncFileQueue).where(and31(
+      eq38(syncFileQueue.tableName, "defects"),
+      eq38(syncFileQueue.rowUuid, current.duuid),
+      eq38(syncFileQueue.fileKey, file.fileKey)
     ));
     const failed = queues.some((row) => ["failed", "dead_letter", "unsendable"].includes(row.status));
     throw fileError(
@@ -72820,8 +72976,6 @@ async function defectFileContent(actor3, defectId, section, attachmentId, status
 
 // server/modules/defects/controllers/defectFileController.ts
 init_defectsRepository();
-init_defectFileCommit();
-init_permissions();
 init_fileScanService();
 var fileHandler = (fn) => async (req, res) => {
   try {
@@ -72837,20 +72991,6 @@ var multipart2 = multer6({ storage: multer6.memoryStorage(), limits: {
   fieldSize: 100,
   parts: 4
 } }).single("file");
-var authorizeMutation = async (req, res, next) => {
-  try {
-    const actor3 = await defectFileActor(req);
-    req.rbac = { role: actor3.role, userType: actor3.userType, source: "forwarded" };
-    requirePermission("defects-active", req.params.defectId ? "edit" : "create", { enforce: true })(req, res, next);
-  } catch (error) {
-    res.status(error.statusCode ?? 403).json({ error: error.message });
-  }
-};
-var authorizeCommit = (req, res, next) => {
-  if (!hasExternalDefectFiles(req.body) && !req.body?.attachmentCommit) return next();
-  if (req.params.id) req.params.defectId = req.params.id;
-  return authorizeMutation(req, res, next);
-};
 var uploadBody2 = (req, res, next) => {
   const tenant = getCurrentTenantContext();
   multipart2(req, res, (error) => {
@@ -72865,7 +73005,6 @@ var uploadBody2 = (req, res, next) => {
 var stage = fileHandler(async (req, res) => {
   const actor3 = await defectFileActor(req);
   if (!DEFECT_SECTIONS.includes(req.params.section)) throw fileError("Invalid attachment section.");
-  if (req.params.section === "part-c1") await assertLocalC1UploadAvailable();
   const current = req.params.defectId ? await getDefect(req.params.defectId) : void 0;
   if (req.params.defectId && !current) throw fileError("Defect not found.", 404);
   const controller = new AbortController();
@@ -72891,16 +73030,10 @@ var stage = fileHandler(async (req, res) => {
     res.removeListener("close", cancel);
   }
 });
-var readiness = fileHandler(async (req, res) => {
-  const actor3 = await defectFileActor(req);
-  const vessel = String(req.query.vesselUuid ?? "");
-  await assertDefectFileAccess(actor3, vessel);
-  res.json({ ...await getDefectFileReadiness(vessel), backend: defectFileStore.backend() });
-});
 var peerReports = fileHandler(async (req, res) => {
-  const actor3 = await defectFileActor(req);
+  const actor3 = await defectFileAdminActor(req);
   if (actor3.userType !== "Office" || !["sail admin", "pms admin"].includes(actor3.role.replaceAll("_", " ").toLowerCase())) throw fileError("Office administrator access is required.", 403);
-  res.json(await (await Promise.resolve().then(() => (init_defectFileReadiness2(), defectFileReadiness_exports))).defectStatusDashboard());
+  res.json(await (await Promise.resolve().then(() => (init_defectFileReadiness(), defectFileReadiness_exports))).defectStatusDashboard());
 });
 var download5 = fileHandler(async (req, res) => {
   const actor3 = await defectFileActor(req);
@@ -72930,11 +73063,10 @@ var stagedDownload = fileHandler(async (req, res) => {
 
 // server/modules/defects/routes.ts
 var router9 = Router10();
-router9.get("/defects/file-readiness", readiness);
 router9.get("/defects/file-peer-reports", peerReports);
 router9.get("/defects/file-staging/:token", stagedDownload);
-router9.post("/defects/file-staging/:section", authorizeMutation, uploadBody2, stage);
-router9.post("/defects/:defectId/file-staging/:section", authorizeMutation, uploadBody2, stage);
+router9.post("/defects/file-staging/:section", uploadBody2, stage);
+router9.post("/defects/:defectId/file-staging/:section", uploadBody2, stage);
 router9.get("/defects/:defectId/files/:section/:attachmentId", download5);
 router9.get("/defects/:defectId/files/:section/:attachmentId/status", status);
 router9.get("/defects", asyncHandler(getDefects3));
@@ -72948,7 +73080,7 @@ router9.get("/defects/approval-settings", defectsApprovalView, asyncHandler(getD
 router9.put("/defects/approval-settings", defectsApprovalEdit, asyncHandler(updateDefectApprovalSettings2));
 router9.get("/defects/approval-diagnostics", defectsApprovalView, asyncHandler(getDefectApprovalDiagnostics2));
 router9.get("/defects/report-settings", asyncHandler(getDefectReportSettings2));
-router9.post("/defects", authorizeCommit, asyncHandler(createDefect3));
+router9.post("/defects", asyncHandler(createDefect3));
 router9.post("/defects/reports/:reportKey", asyncHandler(generateReport2));
 router9.patch("/defects/actions/:actionId", asyncHandler(updateDefectAction3));
 router9.delete("/defects/actions/:actionId", asyncHandler(deleteDefectAction3));
@@ -72983,7 +73115,7 @@ router9.get(
 );
 router9.get("/defects/log-page", asyncHandler(getDefectLogPage));
 router9.get("/defects/:id", asyncHandler(getDefect3));
-router9.patch("/defects/:id", authorizeCommit, asyncHandler(updateDefect3));
+router9.patch("/defects/:id", asyncHandler(updateDefect3));
 router9.delete("/defects/:id", asyncHandler(deleteDefect3));
 router9.get("/defects/:defectId/actions", asyncHandler(getDefectActions3));
 router9.post("/defects/:defectId/actions", asyncHandler(createDefectAction3));
@@ -73092,7 +73224,7 @@ async function updateCertificate(certId, body) {
     const trimmed = raw3.trim();
     if (!trimmed) return "";
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-    const months = {
+    const months2 = {
       Jan: "01",
       Feb: "02",
       Mar: "03",
@@ -73109,7 +73241,7 @@ async function updateCertificate(certId, body) {
     const m = trimmed.match(/^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})$/);
     if (m) {
       const [, day, mon, year2] = m;
-      const month = months[mon.charAt(0).toUpperCase() + mon.slice(1).toLowerCase()];
+      const month = months2[mon.charAt(0).toUpperCase() + mon.slice(1).toLowerCase()];
       if (month) return `${year2}-${month}-${day.padStart(2, "0")}`;
     }
     return "";
@@ -73464,7 +73596,7 @@ async function createSurvey3(req, res) {
 // server/modules/cert-surveys/repositories/certAdminRepository.ts
 init_postgresClient();
 init_schema();
-import { eq as eq45, and as and38, inArray as inArray11, or as or13, like as like2, sql as sql43 } from "drizzle-orm";
+import { eq as eq41, and as and34, inArray as inArray11, or as or13, like as like2, sql as sql43 } from "drizzle-orm";
 function getDb5(tx) {
   if (tx) return tx;
   const postgres = getPostgresClient();
@@ -73474,22 +73606,22 @@ function getDb5(tx) {
 async function getMasterCertificates() {
   const db12 = await getDb5();
   if (!db12) return null;
-  return db12.select().from(shipCertificatesMaster).where(eq45(shipCertificatesMaster.isDeleted, false)).orderBy(shipCertificatesMaster.sequence);
+  return db12.select().from(shipCertificatesMaster).where(eq41(shipCertificatesMaster.isDeleted, false)).orderBy(shipCertificatesMaster.sequence);
 }
 async function getMasterCertificateByMasterId(masterId, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.select().from(shipCertificatesMaster).where(eq45(shipCertificatesMaster.masterId, masterId)).limit(1);
+  return db12.select().from(shipCertificatesMaster).where(eq41(shipCertificatesMaster.masterId, masterId)).limit(1);
 }
 async function getMasterCertificateSystemFlag(masterId, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.select({ id: shipCertificatesMaster.id, isSystemDefined: shipCertificatesMaster.isSystemDefined }).from(shipCertificatesMaster).where(and38(eq45(shipCertificatesMaster.masterId, masterId), eq45(shipCertificatesMaster.isDeleted, false))).limit(1);
+  return db12.select({ id: shipCertificatesMaster.id, isSystemDefined: shipCertificatesMaster.isSystemDefined }).from(shipCertificatesMaster).where(and34(eq41(shipCertificatesMaster.masterId, masterId), eq41(shipCertificatesMaster.isDeleted, false))).limit(1);
 }
 async function updateMasterCertificate(masterId, data, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.update(shipCertificatesMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq45(shipCertificatesMaster.masterId, masterId));
+  return db12.update(shipCertificatesMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq41(shipCertificatesMaster.masterId, masterId));
 }
 async function insertMasterCertificate(data, tx) {
   const db12 = getDb5(tx);
@@ -73499,7 +73631,7 @@ async function insertMasterCertificate(data, tx) {
 async function deleteMasterCertificate(masterId, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.update(shipCertificatesMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq45(shipCertificatesMaster.masterId, masterId));
+  return db12.update(shipCertificatesMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq41(shipCertificatesMaster.masterId, masterId));
 }
 async function getCertificateLabels() {
   const db12 = await getDb5();
@@ -73509,7 +73641,7 @@ async function getCertificateLabels() {
 async function deleteCertificateLabelsByType(configType) {
   const db12 = await getDb5();
   if (!db12) return null;
-  return db12.delete(shipCertificatesLabelsConfig).where(eq45(shipCertificatesLabelsConfig.configType, configType));
+  return db12.delete(shipCertificatesLabelsConfig).where(eq41(shipCertificatesLabelsConfig.configType, configType));
 }
 async function insertCertificateLabels(data) {
   const db12 = await getDb5();
@@ -73519,26 +73651,26 @@ async function insertCertificateLabels(data) {
 async function getApplicabilityByVesselIds(vesselIdList) {
   const db12 = await getDb5();
   if (!db12) return null;
-  return db12.select().from(vesselCertificateApplicability).where(and38(
+  return db12.select().from(vesselCertificateApplicability).where(and34(
     inArray11(vesselCertificateApplicability.vesselId, vesselIdList),
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getApplicabilityByVesselId(vesselId) {
   const db12 = await getDb5();
   if (!db12) return null;
-  return db12.select().from(vesselCertificateApplicability).where(and38(
-    eq45(vesselCertificateApplicability.vesselId, vesselId),
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+  return db12.select().from(vesselCertificateApplicability).where(and34(
+    eq41(vesselCertificateApplicability.vesselId, vesselId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getApplicabilityByVesselAndMaster(vesselId, masterId, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.select().from(vesselCertificateApplicability).where(and38(
-    eq45(vesselCertificateApplicability.vesselId, vesselId),
-    eq45(vesselCertificateApplicability.masterId, masterId),
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+  return db12.select().from(vesselCertificateApplicability).where(and34(
+    eq41(vesselCertificateApplicability.vesselId, vesselId),
+    eq41(vesselCertificateApplicability.masterId, masterId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function insertApplicability(data, tx) {
@@ -73560,19 +73692,19 @@ async function insertApplicabilityBulk(data, tx) {
 async function updateApplicability(vesselId, masterId, isApplicable, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and38(
-    eq45(vesselCertificateApplicability.vesselId, vesselId),
-    eq45(vesselCertificateApplicability.masterId, masterId),
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+  return db12.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and34(
+    eq41(vesselCertificateApplicability.vesselId, vesselId),
+    eq41(vesselCertificateApplicability.masterId, masterId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   )).returning();
 }
 async function bulkUpdateApplicability(vesselIds, masterId, isApplicable, tx) {
   const db12 = getDb5(tx);
   if (!db12) return null;
-  return db12.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and38(
+  return db12.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and34(
     inArray11(vesselCertificateApplicability.vesselId, vesselIds),
-    eq45(vesselCertificateApplicability.masterId, masterId),
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    eq41(vesselCertificateApplicability.masterId, masterId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   )).returning();
 }
 async function getApplicabilityByMasterIds(masterIds, tx) {
@@ -73581,9 +73713,9 @@ async function getApplicabilityByMasterIds(masterIds, tx) {
   return db12.select({
     vesselId: vesselCertificateApplicability.vesselId,
     masterId: vesselCertificateApplicability.masterId
-  }).from(vesselCertificateApplicability).where(and38(
+  }).from(vesselCertificateApplicability).where(and34(
     inArray11(vesselCertificateApplicability.masterId, masterIds),
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getAllVessels(tx) {
@@ -73592,16 +73724,16 @@ async function getAllVessels(tx) {
   return db12.select({
     vesselId: vessels.vuuid,
     vesselName: vessels.name
-  }).from(vessels).where(eq45(vessels.isActive, true));
+  }).from(vessels).where(eq41(vessels.isActive, true));
 }
 async function getCompanyCertificates() {
   const db12 = await getDb5();
   if (!db12) return null;
   return db12.select().from(shipCertificatesMaster).where(
-    and38(
-      eq45(shipCertificatesMaster.isDeleted, false),
+    and34(
+      eq41(shipCertificatesMaster.isDeleted, false),
       or13(
-        eq45(shipCertificatesMaster.applicableToCompany, true),
+        eq41(shipCertificatesMaster.applicableToCompany, true),
         like2(shipCertificatesMaster.masterId, "CMP-%")
       )
     )
@@ -73613,11 +73745,11 @@ async function getCompanyApplicableMasterIds(tx) {
   return db12.select({
     masterId: shipCertificatesMaster.masterId
   }).from(shipCertificatesMaster).where(
-    and38(
-      eq45(shipCertificatesMaster.isActive, true),
-      eq45(shipCertificatesMaster.isDeleted, false),
+    and34(
+      eq41(shipCertificatesMaster.isActive, true),
+      eq41(shipCertificatesMaster.isDeleted, false),
       or13(
-        eq45(shipCertificatesMaster.applicableToCompany, true),
+        eq41(shipCertificatesMaster.applicableToCompany, true),
         like2(shipCertificatesMaster.masterId, "CMP-%"),
         like2(shipCertificatesMaster.masterId, "VES-%")
       )
@@ -73631,7 +73763,7 @@ async function getAllApplicabilityRecords(tx) {
     vesselId: vesselCertificateApplicability.vesselId,
     masterId: vesselCertificateApplicability.masterId
   }).from(vesselCertificateApplicability).where(
-    or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   );
 }
 async function softDeleteApplicabilityByMasterIds(masterIds, tx) {
@@ -73639,9 +73771,9 @@ async function softDeleteApplicabilityByMasterIds(masterIds, tx) {
   if (!db12) return null;
   if (masterIds.length === 0) return [];
   return db12.update(vesselCertificateApplicability).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and38(
+    and34(
       inArray11(vesselCertificateApplicability.masterId, masterIds),
-      or13(eq45(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+      or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
     )
   ).returning({ masterId: vesselCertificateApplicability.masterId });
 }
@@ -74218,7 +74350,7 @@ async function bulkUpdateApplicability3(req, res) {
 // server/modules/cert-surveys/repositories/surveyAdminRepository.ts
 init_postgresClient();
 init_schema();
-import { eq as eq46, and as and39, inArray as inArray12, or as or14, like as like3, sql as sql44 } from "drizzle-orm";
+import { eq as eq42, and as and35, inArray as inArray12, or as or14, like as like3, sql as sql44 } from "drizzle-orm";
 function getDb6() {
   const postgres = getPostgresClient();
   if (!postgres) return null;
@@ -74227,20 +74359,20 @@ function getDb6() {
 async function getMasterSurveys() {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.select().from(shipSurveysMaster).where(eq46(shipSurveysMaster.isDeleted, false)).orderBy(shipSurveysMaster.sequence);
+  return db12.select().from(shipSurveysMaster).where(eq42(shipSurveysMaster.isDeleted, false)).orderBy(shipSurveysMaster.sequence);
 }
 async function getMasterSurveyByMasterId(masterId) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.select().from(shipSurveysMaster).where(and39(
-    eq46(shipSurveysMaster.masterId, masterId),
-    eq46(shipSurveysMaster.isDeleted, false)
+  return db12.select().from(shipSurveysMaster).where(and35(
+    eq42(shipSurveysMaster.masterId, masterId),
+    eq42(shipSurveysMaster.isDeleted, false)
   )).limit(1);
 }
 async function updateMasterSurvey(masterId, data) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.update(shipSurveysMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq46(shipSurveysMaster.masterId, masterId));
+  return db12.update(shipSurveysMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq42(shipSurveysMaster.masterId, masterId));
 }
 async function insertMasterSurvey(data) {
   const db12 = await getDb6();
@@ -74267,7 +74399,7 @@ async function insertMasterSurvey(data) {
 async function deleteMasterSurvey(masterId) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.update(shipSurveysMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq46(shipSurveysMaster.masterId, masterId));
+  return db12.update(shipSurveysMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq42(shipSurveysMaster.masterId, masterId));
 }
 async function getSurveyLabels() {
   const db12 = await getDb6();
@@ -74277,7 +74409,7 @@ async function getSurveyLabels() {
 async function deleteSurveyLabelsByType(configType) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.delete(shipSurveysLabelsConfig).where(eq46(shipSurveysLabelsConfig.configType, configType));
+  return db12.delete(shipSurveysLabelsConfig).where(eq42(shipSurveysLabelsConfig.configType, configType));
 }
 async function insertSurveyLabels(data) {
   const db12 = await getDb6();
@@ -74287,17 +74419,17 @@ async function insertSurveyLabels(data) {
 async function getApplicabilityByVesselIds2(vesselIdList) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.select().from(vesselSurveyApplicability).where(and39(
+  return db12.select().from(vesselSurveyApplicability).where(and35(
     inArray12(vesselSurveyApplicability.vesselId, vesselIdList),
-    or14(eq46(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getApplicabilityByVesselId2(vesselId) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.select().from(vesselSurveyApplicability).where(and39(
-    eq46(vesselSurveyApplicability.vesselId, vesselId),
-    or14(eq46(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+  return db12.select().from(vesselSurveyApplicability).where(and35(
+    eq42(vesselSurveyApplicability.vesselId, vesselId),
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   ));
 }
 async function insertApplicabilityBulk2(data) {
@@ -74311,10 +74443,10 @@ async function insertApplicabilityBulk2(data) {
 async function bulkUpdateApplicability4(vesselIds, masterId, isApplicable) {
   const db12 = await getDb6();
   if (!db12) return null;
-  return db12.update(vesselSurveyApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and39(
+  return db12.update(vesselSurveyApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and35(
     inArray12(vesselSurveyApplicability.vesselId, vesselIds),
-    eq46(vesselSurveyApplicability.masterId, masterId),
-    or14(eq46(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    eq42(vesselSurveyApplicability.masterId, masterId),
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   )).returning();
 }
 async function getAllApplicability() {
@@ -74324,7 +74456,7 @@ async function getAllApplicability() {
     vesselId: vesselSurveyApplicability.vesselId,
     masterId: vesselSurveyApplicability.masterId
   }).from(vesselSurveyApplicability).where(
-    or14(eq46(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   );
 }
 async function getAllVessels2() {
@@ -74333,16 +74465,16 @@ async function getAllVessels2() {
   return db12.select({
     vesselId: vessels.vuuid,
     vesselName: vessels.name
-  }).from(vessels).where(eq46(vessels.isActive, true));
+  }).from(vessels).where(eq42(vessels.isActive, true));
 }
 async function getCompanySurveys() {
   const db12 = await getDb6();
   if (!db12) return null;
   return db12.select().from(shipSurveysMaster).where(
-    and39(
-      eq46(shipSurveysMaster.isDeleted, false),
+    and35(
+      eq42(shipSurveysMaster.isDeleted, false),
       or14(
-        eq46(shipSurveysMaster.applicableToCompany, true),
+        eq42(shipSurveysMaster.applicableToCompany, true),
         like3(shipSurveysMaster.masterId, "CMP-%")
       )
     )
@@ -74354,11 +74486,11 @@ async function getCompanyApplicableMasterIds2() {
   return db12.select({
     masterId: shipSurveysMaster.masterId
   }).from(shipSurveysMaster).where(
-    and39(
-      eq46(shipSurveysMaster.isActive, true),
-      eq46(shipSurveysMaster.isDeleted, false),
+    and35(
+      eq42(shipSurveysMaster.isActive, true),
+      eq42(shipSurveysMaster.isDeleted, false),
       or14(
-        eq46(shipSurveysMaster.applicableToCompany, true),
+        eq42(shipSurveysMaster.applicableToCompany, true),
         like3(shipSurveysMaster.masterId, "CMP-%"),
         like3(shipSurveysMaster.masterId, "VES-%")
       )
@@ -74372,7 +74504,7 @@ async function getAllApplicabilityRecords2() {
     vesselId: vesselSurveyApplicability.vesselId,
     masterId: vesselSurveyApplicability.masterId
   }).from(vesselSurveyApplicability).where(
-    or14(eq46(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   );
 }
 async function softDeleteApplicabilityByMasterIds2(masterIds) {
@@ -74380,9 +74512,9 @@ async function softDeleteApplicabilityByMasterIds2(masterIds) {
   if (!db12) return null;
   if (masterIds.length === 0) return [];
   return db12.update(vesselSurveyApplicability).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and39(
+    and35(
       inArray12(vesselSurveyApplicability.masterId, masterIds),
-      or14(eq46(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+      or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
     )
   ).returning({ masterId: vesselSurveyApplicability.masterId });
 }
@@ -76024,7 +76156,7 @@ import { z as z21 } from "zod";
 init_schema();
 import { z as z20 } from "zod";
 import { randomUUID as randomUUID20 } from "crypto";
-import { eq as eq48, and as and41 } from "drizzle-orm";
+import { eq as eq44, and as and37 } from "drizzle-orm";
 
 // server/modules/fleet/repositories/fleetAdminRepository.ts
 var fleetAdminRepository_exports = {};
@@ -76092,7 +76224,7 @@ __export(fleetAdminRepository_exports, {
 init_storage();
 init_db();
 init_schema();
-import { eq as eq47, and as and40, like as like4, or as or15 } from "drizzle-orm";
+import { eq as eq43, and as and36, like as like4, or as or15 } from "drizzle-orm";
 async function getMasterDataList() {
   return storage.getMasterDataList();
 }
@@ -76216,10 +76348,10 @@ async function getFleetAdminMetrics() {
 }
 async function getDashboardStatsData() {
   const db12 = await getDb();
-  const allComponents = await db12.select().from(fleetComponents).where(eq47(fleetComponents.isDeleted, false));
-  const allJobs = await db12.select().from(fleetJobs).where(eq47(fleetJobs.isDeleted, false));
-  const allSpares = await db12.select().from(fleetSpares).where(eq47(fleetSpares.isDeleted, false));
-  const allMakers = await db12.select().from(makerList).where(eq47(makerList.isDeleted, false));
+  const allComponents = await db12.select().from(fleetComponents).where(eq43(fleetComponents.isDeleted, false));
+  const allJobs = await db12.select().from(fleetJobs).where(eq43(fleetJobs.isDeleted, false));
+  const allSpares = await db12.select().from(fleetSpares).where(eq43(fleetSpares.isDeleted, false));
+  const allMakers = await db12.select().from(makerList).where(eq43(makerList.isDeleted, false));
   return { allComponents, allJobs, allSpares, allMakers };
 }
 async function getCopyVesselDb() {
@@ -76233,11 +76365,11 @@ async function getVesselComponentsByFleetEquipmentPrefix(vesselCode, fleetEquipm
     name: components.name,
     fleetEquipmentCode: components.fleetEquipmentCode,
     fleetEquipmentName: components.fleetEquipmentName
-  }).from(components).where(and40(
-    eq47(components.vesselCode, vesselCode),
-    eq47(components.dataScope, "vessel"),
+  }).from(components).where(and36(
+    eq43(components.vesselCode, vesselCode),
+    eq43(components.dataScope, "vessel"),
     or15(
-      eq47(components.fleetEquipmentCode, fleetEquipmentCode),
+      eq43(components.fleetEquipmentCode, fleetEquipmentCode),
       like4(components.fleetEquipmentCode, fleetEquipmentCode + ".%")
     )
   ));
@@ -76245,85 +76377,85 @@ async function getVesselComponentsByFleetEquipmentPrefix(vesselCode, fleetEquipm
 async function getActiveComponentMappingsForVessel(vesselCode, fleetEquipmentCode) {
   const db12 = await getDb();
   const conditions = [
-    eq47(fleetComponentMapping.vesselCode, vesselCode),
-    eq47(fleetComponentMapping.isActive, true)
+    eq43(fleetComponentMapping.vesselCode, vesselCode),
+    eq43(fleetComponentMapping.isActive, true)
   ];
   if (fleetEquipmentCode) {
-    conditions.push(eq47(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode));
+    conditions.push(eq43(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode));
   }
-  return db12.select().from(fleetComponentMapping).where(and40(...conditions));
+  return db12.select().from(fleetComponentMapping).where(and36(...conditions));
 }
 async function getActiveFleetComponentByCode(code) {
   const db12 = await getDb();
-  const rows = await db12.select().from(fleetComponents).where(and40(
-    eq47(fleetComponents.fleetEquipmentCode, code),
-    eq47(fleetComponents.isActive, true),
-    eq47(fleetComponents.isDeleted, false)
+  const rows = await db12.select().from(fleetComponents).where(and36(
+    eq43(fleetComponents.fleetEquipmentCode, code),
+    eq43(fleetComponents.isActive, true),
+    eq43(fleetComponents.isDeleted, false)
   ));
   return rows[0] || null;
 }
 async function getComponentByCuuid(cuuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(components).where(eq47(components.cuuid, cuuid));
+  const rows = await db12.select().from(components).where(eq43(components.cuuid, cuuid));
   return rows[0] || null;
 }
 async function updateComponentResyncFields(cuuid, fields3) {
   const db12 = await getDb();
-  await db12.update(components).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq47(components.cuuid, cuuid));
+  await db12.update(components).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq43(components.cuuid, cuuid));
 }
 async function getActiveJobMappingsForVessel(vesselCode, fleetEquipmentCode) {
   const db12 = await getDb();
   const conditions = [
-    eq47(fleetJobVesselMapping.vesselCode, vesselCode),
-    eq47(fleetJobVesselMapping.isActive, true)
+    eq43(fleetJobVesselMapping.vesselCode, vesselCode),
+    eq43(fleetJobVesselMapping.isActive, true)
   ];
   if (fleetEquipmentCode) {
-    conditions.push(eq47(fleetJobVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
+    conditions.push(eq43(fleetJobVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
   }
-  return db12.select().from(fleetJobVesselMapping).where(and40(...conditions));
+  return db12.select().from(fleetJobVesselMapping).where(and36(...conditions));
 }
 async function getFleetJobByCode(jobCode) {
   const db12 = await getDb();
-  const rows = await db12.select().from(fleetJobs).where(and40(
-    eq47(fleetJobs.jobCode, jobCode),
-    eq47(fleetJobs.isActive, true),
-    eq47(fleetJobs.isDeleted, false)
+  const rows = await db12.select().from(fleetJobs).where(and36(
+    eq43(fleetJobs.jobCode, jobCode),
+    eq43(fleetJobs.isActive, true),
+    eq43(fleetJobs.isDeleted, false)
   ));
   return rows[0] || null;
 }
 async function getJobByJuuid(juuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(jobs).where(eq47(jobs.juuid, juuid));
+  const rows = await db12.select().from(jobs).where(eq43(jobs.juuid, juuid));
   return rows[0] || null;
 }
 async function updateJobResyncFields(juuid, fields3) {
   const db12 = await getDb();
-  await db12.update(jobs).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq47(jobs.juuid, juuid));
+  await db12.update(jobs).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq43(jobs.juuid, juuid));
 }
 async function getActiveSpareMappingsForVessel(vesselCode, fleetEquipmentCode) {
   const db12 = await getDb();
   const conditions = [
-    eq47(fleetSpareVesselMapping.vesselCode, vesselCode),
-    eq47(fleetSpareVesselMapping.isActive, true)
+    eq43(fleetSpareVesselMapping.vesselCode, vesselCode),
+    eq43(fleetSpareVesselMapping.isActive, true)
   ];
   if (fleetEquipmentCode) {
-    conditions.push(eq47(fleetSpareVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
+    conditions.push(eq43(fleetSpareVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
   }
-  return db12.select().from(fleetSpareVesselMapping).where(and40(...conditions));
+  return db12.select().from(fleetSpareVesselMapping).where(and36(...conditions));
 }
 async function getFleetSpareByIdentity(partCode, fleetEquipmentCode) {
   const db12 = await getDb();
-  const rows = await db12.select().from(fleetSpares).where(and40(
-    eq47(fleetSpares.partCode, partCode),
-    eq47(fleetSpares.fleetEquipmentCode, fleetEquipmentCode),
-    eq47(fleetSpares.isActive, true),
-    eq47(fleetSpares.isDeleted, false)
+  const rows = await db12.select().from(fleetSpares).where(and36(
+    eq43(fleetSpares.partCode, partCode),
+    eq43(fleetSpares.fleetEquipmentCode, fleetEquipmentCode),
+    eq43(fleetSpares.isActive, true),
+    eq43(fleetSpares.isDeleted, false)
   ));
   return rows[0] || null;
 }
 async function getSpareBySuuid(suuid) {
   const db12 = await getDb();
-  const rows = await db12.select().from(spares).where(eq47(spares.suuid, suuid));
+  const rows = await db12.select().from(spares).where(eq43(spares.suuid, suuid));
   return rows[0] || null;
 }
 async function updateSpareResyncFields(suuid, fields3) {
@@ -76938,8 +77070,8 @@ async function copyVessel(body) {
     return `${prefix2}-${Date.now()}-${Math.random().toString(36).substring(2, 13)}`;
   };
   if (data.copyComponents) {
-    const sourceComps = await db12.select().from(components2).where(eq48(components2.vesselId, data.sourceVesselCode));
-    const targetComps = await db12.select().from(components2).where(eq48(components2.vesselId, data.targetVesselCode));
+    const sourceComps = await db12.select().from(components2).where(eq44(components2.vesselId, data.sourceVesselCode));
+    const targetComps = await db12.select().from(components2).where(eq44(components2.vesselId, data.targetVesselCode));
     const existingCodeToId = /* @__PURE__ */ new Map();
     for (const c of targetComps) {
       if (c.componentCode) existingCodeToId.set(c.componentCode, c.cuuid);
@@ -77003,15 +77135,15 @@ async function copyVessel(body) {
     }
   }
   if (data.copyJobs) {
-    const sourceJobList = await db12.select().from(jobs2).where(eq48(jobs2.vesselId, data.sourceVesselCode));
-    const targetJobList = await db12.select().from(jobs2).where(eq48(jobs2.vesselId, data.targetVesselCode));
+    const sourceJobList = await db12.select().from(jobs2).where(eq44(jobs2.vesselId, data.sourceVesselCode));
+    const targetJobList = await db12.select().from(jobs2).where(eq44(jobs2.vesselId, data.targetVesselCode));
     const existingJobNos = new Set(targetJobList.map((j) => j.jobNo));
     for (const job of sourceJobList) {
       if (existingJobNos.has(job.jobNo)) continue;
       const newId = generateId("JOB");
       const newComponentId = componentIdMap.get(job.componentId || "") || job.componentId;
       if (job.maintenanceBasis === "Dual Frequency" && newComponentId) {
-        const [targetComp] = await db12.select().from(components2).where(eq48(components2.cuuid, newComponentId));
+        const [targetComp] = await db12.select().from(components2).where(eq44(components2.cuuid, newComponentId));
         const targetRhType = (targetComp?.rhCounterType || "").toUpperCase();
         if (!targetComp || targetRhType !== "MASTER" && targetRhType !== "INHERITED") {
           const compName = targetComp?.name || job.componentName || newComponentId;
@@ -77070,11 +77202,11 @@ async function copyVessel(body) {
     }
   }
   if (data.copySpares) {
-    const sourceSpareList = await db12.select().from(spares2).where(and41(
-      eq48(spares2.vesselId, data.sourceVesselCode),
-      eq48(spares2.deleted, false)
+    const sourceSpareList = await db12.select().from(spares2).where(and37(
+      eq44(spares2.vesselId, data.sourceVesselCode),
+      eq44(spares2.deleted, false)
     ));
-    const targetSpareList = await db12.select().from(spares2).where(eq48(spares2.vesselId, data.targetVesselCode));
+    const targetSpareList = await db12.select().from(spares2).where(eq44(spares2.vesselId, data.targetVesselCode));
     const existingSpareKeyMap = /* @__PURE__ */ new Map();
     const existingSpareUuidMap = /* @__PURE__ */ new Map();
     for (const s2 of targetSpareList) {
@@ -77131,8 +77263,8 @@ async function copyVessel(body) {
         copyResults.errors.push(`Spare ${spare.partCode}: ${e.message}`);
       }
     }
-    const sourceLinks = await db12.select().from(spareComponentLinks2).where(eq48(spareComponentLinks2.vesselId, data.sourceVesselCode));
-    const targetLinks = await db12.select().from(spareComponentLinks2).where(eq48(spareComponentLinks2.vesselId, data.targetVesselCode));
+    const sourceLinks = await db12.select().from(spareComponentLinks2).where(eq44(spareComponentLinks2.vesselId, data.sourceVesselCode));
+    const targetLinks = await db12.select().from(spareComponentLinks2).where(eq44(spareComponentLinks2.vesselId, data.targetVesselCode));
     const existingLinkKeys = new Set(
       targetLinks.map((l) => `${l.spareId}|${l.componentId}`)
     );
@@ -77159,11 +77291,11 @@ async function copyVessel(body) {
     }
   }
   if (data.copyStores) {
-    const sourceStoreList = await db12.select().from(storesItems2).where(and41(
-      eq48(storesItems2.vesselId, data.sourceVesselCode),
-      eq48(storesItems2.deleted, false)
+    const sourceStoreList = await db12.select().from(storesItems2).where(and37(
+      eq44(storesItems2.vesselId, data.sourceVesselCode),
+      eq44(storesItems2.deleted, false)
     ));
-    const targetStoreList = await db12.select().from(storesItems2).where(eq48(storesItems2.vesselId, data.targetVesselCode));
+    const targetStoreList = await db12.select().from(storesItems2).where(eq44(storesItems2.vesselId, data.targetVesselCode));
     const existingStoreCodes = new Set(
       targetStoreList.map((s2) => `${s2.itemCode}|${s2.itemType}`)
     );
@@ -78194,8 +78326,8 @@ var STANDARD_WORK_ORDER_COLUMNS = [
 function applyStandardHeader(worksheet, reportTitle, reportSubtitle, vesselName, totalRecords, lastColumn, reportPeriod) {
   const reportDate = /* @__PURE__ */ new Date();
   const formatDate = (d) => {
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${d.getDate().toString().padStart(2, "0")}-${months[d.getMonth()]}-${d.getFullYear()} ${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
+    const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${d.getDate().toString().padStart(2, "0")}-${months2[d.getMonth()]}-${d.getFullYear()} ${d.getHours().toString().padStart(2, "0")}:${d.getMinutes().toString().padStart(2, "0")}`;
   };
   worksheet.mergeCells(`A1:${lastColumn}1`);
   const titleCell = worksheet.getCell("A1");
@@ -78622,11 +78754,11 @@ async function getCriticalSparesPreview(vesselId, stockStatusFilter, departmentF
   if (departmentFilter) {
     reportRows = reportRows.filter((r) => r.department.toLowerCase().includes(departmentFilter.toLowerCase()));
   }
-  const statusOrder = { "ZERO": 0, "LOW": 1, "OK": 2, "NOT_SET": 3 };
+  const statusOrder2 = { "ZERO": 0, "LOW": 1, "OK": 2, "NOT_SET": 3 };
   const critOrder = { "CRITICAL": 0, "ESSENTIAL": 1, "NORMAL": 2 };
   reportRows.sort((a, b) => {
-    const sA = statusOrder[a.stockStatus] ?? 99;
-    const sB = statusOrder[b.stockStatus] ?? 99;
+    const sA = statusOrder2[a.stockStatus] ?? 99;
+    const sB = statusOrder2[b.stockStatus] ?? 99;
     if (sA !== sB) return sA - sB;
     const cA = critOrder[a.criticalityLevel] ?? 99;
     const cB = critOrder[b.criticalityLevel] ?? 99;
@@ -78814,11 +78946,11 @@ async function exportCriticalSparesExcel(vesselId, stockStatusFilter, department
   if (departmentFilter) {
     reportRows = reportRows.filter((r) => r.department.toLowerCase().includes(departmentFilter.toLowerCase()));
   }
-  const statusOrder = { "ZERO": 0, "LOW": 1, "OK": 2, "NOT_SET": 3 };
+  const statusOrder2 = { "ZERO": 0, "LOW": 1, "OK": 2, "NOT_SET": 3 };
   const critOrder = { "CRITICAL": 0, "ESSENTIAL": 1, "NORMAL": 2 };
   reportRows.sort((a, b) => {
-    const sA = statusOrder[a.stockStatus] ?? 99;
-    const sB = statusOrder[b.stockStatus] ?? 99;
+    const sA = statusOrder2[a.stockStatus] ?? 99;
+    const sB = statusOrder2[b.stockStatus] ?? 99;
     if (sA !== sB) return sA - sB;
     const cA = critOrder[a.criticalityLevel] ?? 99;
     const cB = critOrder[b.criticalityLevel] ?? 99;
@@ -78960,8 +79092,8 @@ async function getLowStockAlert(vesselId, criticality2, componentCategory, sortB
 }
 async function markSpareAsOrdered(spareId) {
   const now = /* @__PURE__ */ new Date();
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const dateStr = `${String(now.getDate()).padStart(2, "0")}-${months[now.getMonth()]}-${now.getFullYear()}`;
+  const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const dateStr = `${String(now.getDate()).padStart(2, "0")}-${months2[now.getMonth()]}-${now.getFullYear()}`;
   const updated = await updateSpare4(String(spareId), { lastOrderDate: dateStr });
   return updated;
 }
@@ -79918,7 +80050,7 @@ import ExcelJS6 from "exceljs";
 init_storage();
 init_db();
 init_schema();
-import { eq as eq50, and as and43, gte as gte5, sql as sql46, desc as desc8 } from "drizzle-orm";
+import { eq as eq46, and as and39, gte as gte5, sql as sql46, desc as desc8 } from "drizzle-orm";
 var LowStockReportService = class {
   async computeReport(vesselId, filters) {
     const allItems = await storage.getStoresItems(vesselId);
@@ -79932,9 +80064,9 @@ var LowStockReportService = class {
       totalConsumed: sql46`COALESCE(SUM(ABS(${storesLedger.qtyChangeBase})), 0)`,
       eventCount: sql46`COUNT(*)`,
       lastConsumed: sql46`MAX(${storesLedger.timestampUTC})`
-    }).from(storesLedger).where(and43(
-      eq50(storesLedger.vesselId, vesselId),
-      eq50(storesLedger.eventType, "CONSUME"),
+    }).from(storesLedger).where(and39(
+      eq46(storesLedger.vesselId, vesselId),
+      eq46(storesLedger.eventType, "CONSUME"),
       gte5(storesLedger.timestampUTC, ninetyDaysAgo)
     )).groupBy(storesLedger.itemId);
     const consumptionMap = /* @__PURE__ */ new Map();
@@ -80053,8 +80185,8 @@ var LowStockReportService = class {
   }
   async getSnapshots(vesselId, reportType, startDate, endDate, limit = 50) {
     const db12 = await getDb();
-    const conditions = [eq50(reportSnapshots.vesselId, vesselId)];
-    if (reportType) conditions.push(eq50(reportSnapshots.reportType, reportType));
+    const conditions = [eq46(reportSnapshots.vesselId, vesselId)];
+    if (reportType) conditions.push(eq46(reportSnapshots.reportType, reportType));
     if (startDate) conditions.push(gte5(reportSnapshots.generatedAt, startDate));
     if (endDate) {
       const { lte: lte4 } = await import("drizzle-orm");
@@ -80070,12 +80202,12 @@ var LowStockReportService = class {
       itemCount: reportSnapshots.itemCount,
       filtersApplied: reportSnapshots.filtersApplied,
       summaryData: reportSnapshots.summaryData
-    }).from(reportSnapshots).where(and43(...conditions)).orderBy(desc8(reportSnapshots.generatedAt)).limit(limit);
+    }).from(reportSnapshots).where(and39(...conditions)).orderBy(desc8(reportSnapshots.generatedAt)).limit(limit);
     return results;
   }
   async getSnapshotDetail(snapshotId) {
     const db12 = await getDb();
-    const [snapshot] = await db12.select().from(reportSnapshots).where(eq50(reportSnapshots.id, snapshotId)).limit(1);
+    const [snapshot] = await db12.select().from(reportSnapshots).where(eq46(reportSnapshots.id, snapshotId)).limit(1);
     return snapshot || null;
   }
 };
@@ -80212,12 +80344,12 @@ async function exportStoresInventoryStatusExcel(vesselId, tab, categoryFilter, s
       const dailyConsumption = monthlyConsumption / 30;
       const daysUntilStockout = dailyConsumption > 0 ? rob2 / dailyConsumption : Infinity;
       const suggestedQty = Math.max(0, min * 2 - rob2);
-      let priority;
-      if (daysUntilStockout < 7) priority = "Critical";
-      else if (daysUntilStockout < 14) priority = "High";
-      else if (daysUntilStockout < 30) priority = "Medium";
-      else priority = "Low";
-      return { ...item, rob: rob2, min, monthlyConsumption, daysUntilStockout, priority, suggestedQty };
+      let priority2;
+      if (daysUntilStockout < 7) priority2 = "Critical";
+      else if (daysUntilStockout < 14) priority2 = "High";
+      else if (daysUntilStockout < 30) priority2 = "Medium";
+      else priority2 = "Low";
+      return { ...item, rob: rob2, min, monthlyConsumption, daysUntilStockout, priority: priority2, suggestedQty };
     }).filter((item) => item.rob - item.monthlyConsumption <= item.min);
     rowsData = reorderItems.map((item, idx) => {
       const daysStr = !isFinite(item.daysUntilStockout) || item.daysUntilStockout > 365 ? ">365" : Math.round(item.daysUntilStockout);
@@ -81072,10 +81204,10 @@ async function exportCombinedConsumptionExcel(vesselId) {
     const minStock = spare?.min ?? 0;
     const crit = (spare?.critical || spare?.criticality || "").toLowerCase();
     const isCritical = crit === "critical" || crit === "yes";
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const d = g.lastConsumed;
     const day = String(d.getUTCDate()).padStart(2, "0");
-    const mon = months[d.getUTCMonth()];
+    const mon = months2[d.getUTCMonth()];
     const yr = d.getUTCFullYear();
     const lastConsumedFormatted = `${day}-${mon}-${yr}`;
     return {
@@ -81472,11 +81604,11 @@ async function getChemicalsExpiry2(req, res) {
 async function getStoresLowStockAlert2(req, res) {
   try {
     const { vesselId } = req.params;
-    const { category, priority, location } = req.query;
+    const { category, priority: priority2, location } = req.query;
     const vesselIds = req.query.vesselIds ? req.query.vesselIds.split(",").filter(Boolean) : void 0;
     const filters = {
       category,
-      priority,
+      priority: priority2,
       location
     };
     const result = await getStoresLowStockAlert(vesselId, filters, vesselIds);
@@ -81801,8 +81933,8 @@ async function getUnplannedBreakdownJobs(vesselId, startDate, endDate, vesselIds
   });
   const byPriority = {};
   unplannedBreakdownJobs.forEach((wo) => {
-    const priority = wo.jobPriority || "Not Specified";
-    byPriority[priority] = (byPriority[priority] || 0) + 1;
+    const priority2 = wo.jobPriority || "Not Specified";
+    byPriority[priority2] = (byPriority[priority2] || 0) + 1;
   });
   const metadata = {
     totalUnplannedJobs: reportData.length,
@@ -82192,8 +82324,8 @@ async function getLsaFfaMaintenanceSchedule(vesselId, statusFilter, equipmentTyp
     try {
       const date2 = new Date(d);
       if (isNaN(date2.getTime())) return d;
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      return `${date2.getDate().toString().padStart(2, "0")}-${months[date2.getMonth()]}-${date2.getFullYear()}`;
+      const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return `${date2.getDate().toString().padStart(2, "0")}-${months2[date2.getMonth()]}-${date2.getFullYear()}`;
     } catch {
       return d;
     }
@@ -82412,8 +82544,8 @@ async function getCriticalEquipmentSchedule(vesselId, statusFilter, category, fo
     try {
       const date2 = new Date(d);
       if (isNaN(date2.getTime())) return d;
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      return `${date2.getDate().toString().padStart(2, "0")}-${months[date2.getMonth()]}-${date2.getFullYear()}`;
+      const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return `${date2.getDate().toString().padStart(2, "0")}-${months2[date2.getMonth()]}-${date2.getFullYear()}`;
     } catch {
       return d;
     }
@@ -83214,8 +83346,8 @@ function formatDateForExcel(dateVal) {
     const d = typeof dateVal === "string" ? new Date(dateVal) : dateVal;
     if (isNaN(d.getTime())) return "-";
     const day = d.getDate().toString().padStart(2, "0");
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${day}-${months[d.getMonth()]}-${d.getFullYear()}`;
+    const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${day}-${months2[d.getMonth()]}-${d.getFullYear()}`;
   } catch {
     return "-";
   }
@@ -83670,8 +83802,8 @@ async function getCompletedJobsData(vesselId, dateFrom, dateTo, vesselIds) {
       const d = typeof dateStr === "string" ? new Date(dateStr) : dateStr;
       if (isNaN(d.getTime())) return "\u2014";
       const day = d.getDate().toString().padStart(2, "0");
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      const month = months[d.getMonth()];
+      const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const month = months2[d.getMonth()];
       const year2 = d.getFullYear();
       return `${day}-${month}-${year2}`;
     } catch {
@@ -83772,8 +83904,8 @@ async function exportCompletedJobs(vesselId, dateFrom, dateTo, componentFilter, 
       const d = typeof dateStr === "string" ? new Date(dateStr) : dateStr;
       if (isNaN(d.getTime())) return "\u2014";
       const day = d.getDate().toString().padStart(2, "0");
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      const month = months[d.getMonth()];
+      const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const month = months2[d.getMonth()];
       const year2 = d.getFullYear();
       return `${day}-${month}-${year2}`;
     } catch {
@@ -83885,8 +84017,8 @@ async function getAllJobsData(vesselId, dateFrom, dateTo, vesselIds) {
       const d = typeof dateStr === "string" ? new Date(dateStr) : dateStr;
       if (isNaN(d.getTime())) return "\u2014";
       const day = d.getDate().toString().padStart(2, "0");
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      return `${day}-${months[d.getMonth()]}-${d.getFullYear()}`;
+      const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return `${day}-${months2[d.getMonth()]}-${d.getFullYear()}`;
     } catch {
       return "\u2014";
     }
@@ -83979,8 +84111,8 @@ async function exportAllJobs(vesselId, dateFrom, dateTo, componentFilter, depart
       const d = typeof dateStr === "string" ? new Date(dateStr) : dateStr;
       if (isNaN(d.getTime())) return "\u2014";
       const day = d.getDate().toString().padStart(2, "0");
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      return `${day}-${months[d.getMonth()]}-${d.getFullYear()}`;
+      const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return `${day}-${months2[d.getMonth()]}-${d.getFullYear()}`;
     } catch {
       return "\u2014";
     }
@@ -84436,7 +84568,7 @@ async function exportMonthlySummary(vesselId, year2, month) {
   subtitleCell.alignment = { horizontal: "center", vertical: "middle" };
   worksheet.getRow(2).height = 25;
   worksheet.getRow(3).height = 8;
-  const monthNames = [
+  const monthNames2 = [
     "January",
     "February",
     "March",
@@ -84450,7 +84582,7 @@ async function exportMonthlySummary(vesselId, year2, month) {
     "November",
     "December"
   ];
-  const reportPeriod = `${monthNames[month - 1]} ${year2}`;
+  const reportPeriod = `${monthNames2[month - 1]} ${year2}`;
   worksheet.getCell("A4").value = `Vessel: ${vesselName}`;
   worksheet.getCell("A4").font = { bold: true, size: 10, name: "Arial" };
   worksheet.mergeCells("C4:D4");
@@ -84458,7 +84590,7 @@ async function exportMonthlySummary(vesselId, year2, month) {
   worksheet.getCell("C4").font = { size: 10, name: "Arial" };
   worksheet.getCell("C4").alignment = { horizontal: "right" };
   const genDate = /* @__PURE__ */ new Date();
-  const genDateStr = `${genDate.getDate().toString().padStart(2, "0")}-${monthNames[genDate.getMonth()].slice(0, 3)}-${genDate.getFullYear()} ${genDate.getHours().toString().padStart(2, "0")}:${genDate.getMinutes().toString().padStart(2, "0")}`;
+  const genDateStr = `${genDate.getDate().toString().padStart(2, "0")}-${monthNames2[genDate.getMonth()].slice(0, 3)}-${genDate.getFullYear()} ${genDate.getHours().toString().padStart(2, "0")}:${genDate.getMinutes().toString().padStart(2, "0")}`;
   worksheet.getCell("A5").value = `Generated: ${genDateStr}`;
   worksheet.getCell("A5").font = { size: 9, color: { argb: "FF666666" }, name: "Arial" };
   worksheet.mergeCells("C5:D5");
@@ -84564,7 +84696,7 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
   const aYear = anchorYear ?? now.getFullYear();
   const aMonth = anchorMonth ?? now.getMonth() + 1;
   const SHORT_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const months = [];
+  const months2 = [];
   for (let i = 11; i >= 0; i--) {
     let m = aMonth - i;
     let y = aYear;
@@ -84573,7 +84705,7 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
       y--;
     }
     const ym = `${y}-${String(m).padStart(2, "0")}`;
-    months.push({ label: `${SHORT_MONTH_NAMES[m - 1]} ${String(y).slice(-2)}`, yearMonth: ym });
+    months2.push({ label: `${SHORT_MONTH_NAMES[m - 1]} ${String(y).slice(-2)}`, yearMonth: ym });
   }
   const allVessels = await getVessels6();
   const vessel = allVessels.find((v) => v.id === vesselId);
@@ -84609,7 +84741,7 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
   const emptyCell = () => ({ count: 0, woIds: [] });
   const dueBuckets = /* @__PURE__ */ new Map();
   const compBuckets = /* @__PURE__ */ new Map();
-  for (const m of months) {
+  for (const m of months2) {
     dueBuckets.set(m.yearMonth, {
       total: emptyCell(),
       critical: emptyCell(),
@@ -84630,8 +84762,8 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
       completedNonCritical: emptyCell()
     });
   }
-  const ymSet = new Set(months.map((m) => m.yearMonth));
-  const anchorYM = months[11].yearMonth;
+  const ymSet = new Set(months2.map((m) => m.yearMonth));
+  const anchorYM = months2[11].yearMonth;
   const woInfoMap = {};
   const push = (cell, id) => {
     cell.count++;
@@ -84715,8 +84847,8 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
       }
     }
   }
-  const orderedDue = months.map((m) => dueBuckets.get(m.yearMonth));
-  const orderedComp = months.map((m) => compBuckets.get(m.yearMonth));
+  const orderedDue = months2.map((m) => dueBuckets.get(m.yearMonth));
+  const orderedComp = months2.map((m) => compBuckets.get(m.yearMonth));
   const pctCell = (numerator, denominator, woIds) => ({
     count: denominator === 0 ? 0 : Math.round(numerator / denominator * 100),
     isPct: true,
@@ -84726,7 +84858,7 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
     vesselName,
     anchorYear: aYear,
     anchorMonth: aMonth,
-    months,
+    months: months2,
     woInfo: woInfoMap,
     matrix: {
       totalDue: orderedDue.map((b) => b.total),
@@ -84750,7 +84882,7 @@ async function getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesse
 }
 async function exportWorkOrderOverview(vesselId, anchorYear, anchorMonth, vesselIds) {
   const data = await getWorkOrderOverviewData(vesselId, anchorYear, anchorMonth, vesselIds);
-  const { vesselName, months, matrix } = data;
+  const { vesselName, months: months2, matrix } = data;
   const workbook = new ExcelJS8.Workbook();
   workbook.creator = "PMS Reports";
   workbook.created = /* @__PURE__ */ new Date();
@@ -84766,24 +84898,24 @@ async function exportWorkOrderOverview(vesselId, anchorYear, anchorMonth, vessel
     { header: "SECTION 5 \u2014 EXTENDED (POSTPONED)", bgLabel: "CE93D8", bgData: "F3E8FF" }
   ];
   worksheet.getColumn(1).width = 32;
-  for (let c = 2; c <= months.length + 1; c++) {
+  for (let c = 2; c <= months2.length + 1; c++) {
     worksheet.getColumn(c).width = 12;
   }
-  worksheet.mergeCells(1, 1, 1, months.length + 1);
+  worksheet.mergeCells(1, 1, 1, months2.length + 1);
   const t = worksheet.getCell(1, 1);
   t.value = "WORK ORDERS OVERVIEW \u2014 12-MONTH ROLLING MATRIX";
   t.font = { bold: true, size: 14, color: { argb: "FFFFFFFF" }, name: "Arial" };
   t.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${BLUE_HEADER}` } };
   t.alignment = { horizontal: "center", vertical: "middle" };
   worksheet.getRow(1).height = 28;
-  worksheet.mergeCells(2, 1, 2, months.length + 1);
+  worksheet.mergeCells(2, 1, 2, months2.length + 1);
   const s2 = worksheet.getCell(2, 1);
-  s2.value = `Vessel: ${vesselName}   |   Period: ${months[0].label} \u2013 ${months[11].label}`;
+  s2.value = `Vessel: ${vesselName}   |   Period: ${months2[0].label} \u2013 ${months2[11].label}`;
   s2.font = { size: 10, color: { argb: "FFFFFFFF" }, name: "Arial" };
   s2.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${BLUE_HEADER}` } };
   s2.alignment = { horizontal: "center", vertical: "middle" };
   worksheet.getRow(2).height = 18;
-  worksheet.mergeCells(3, 1, 3, months.length + 1);
+  worksheet.mergeCells(3, 1, 3, months2.length + 1);
   const g = worksheet.getCell(3, 1);
   g.value = `Generated: ${(/* @__PURE__ */ new Date()).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`;
   g.font = { size: 9, italic: true, color: { argb: "FFFFFFFF" }, name: "Arial" };
@@ -84796,16 +84928,16 @@ async function exportWorkOrderOverview(vesselId, anchorYear, anchorMonth, vessel
   lh.font = { bold: true, color: { argb: "FFFFFFFF" }, name: "Arial", size: 10 };
   lh.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${BLUE_HEADER}` } };
   lh.alignment = { horizontal: "left", vertical: "middle" };
-  for (let i = 0; i < months.length; i++) {
+  for (let i = 0; i < months2.length; i++) {
     const mh = worksheet.getCell(4, i + 2);
-    mh.value = months[i].label;
+    mh.value = months2[i].label;
     mh.font = { bold: true, color: { argb: "FFFFFFFF" }, name: "Arial", size: 10 };
     mh.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${BLUE_HEADER}` } };
     mh.alignment = { horizontal: "center", vertical: "middle" };
   }
   let curRow = 5;
   const writeSectionHeader = (label3, bgColor) => {
-    worksheet.mergeCells(curRow, 1, curRow, months.length + 1);
+    worksheet.mergeCells(curRow, 1, curRow, months2.length + 1);
     const row = worksheet.getRow(curRow);
     row.height = 18;
     const cell = row.getCell(1);
@@ -84825,7 +84957,7 @@ async function exportWorkOrderOverview(vesselId, anchorYear, anchorMonth, vessel
     lc.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${bgColor}` } };
     lc.alignment = { horizontal: "left", vertical: "middle", indent };
     lc.border = { right: { style: "thin", color: { argb: "FFAAAAAA" } }, bottom: { style: "hair", color: { argb: "FFCCCCCC" } } };
-    for (let i = 0; i < months.length; i++) {
+    for (let i = 0; i < months2.length; i++) {
       const cd = cells[i];
       const dc = row.getCell(i + 2);
       const display = cd.isPct ? `${cd.count}%` : cd.count === 0 ? "\u2014" : String(cd.count);
@@ -84860,7 +84992,7 @@ async function exportWorkOrderOverview(vesselId, anchorYear, anchorMonth, vessel
   writeDataRow("  Extended (Non-Crit)", matrix.postponedNonCritical, sExt.bgData, false, 1);
   writeDataRow("Extended %", matrix.extendedPct, sExt.bgData, true, 0, true);
   curRow++;
-  worksheet.mergeCells(curRow, 1, curRow, months.length + 1);
+  worksheet.mergeCells(curRow, 1, curRow, months2.length + 1);
   const fn = worksheet.getCell(curRow, 1);
   fn.value = 'Note: Critical = criticality "Yes" OR job priority "Critical". Overdue % = (Overdue \xF7 Total Due) \xD7 100. Extended % = (Postponed \xF7 Total Due) \xD7 100. Overdue classification uses computed status (grace/lead-time aware).';
   fn.font = { size: 8, italic: true, color: { argb: "FF666666" }, name: "Arial" };
@@ -85262,8 +85394,8 @@ function formatDateDisplay(dateVal) {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return "-";
     const day = d.getDate().toString().padStart(2, "0");
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${day}-${months[d.getMonth()]}-${d.getFullYear()}`;
+    const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${day}-${months2[d.getMonth()]}-${d.getFullYear()}`;
   } catch {
     return "-";
   }
@@ -85779,7 +85911,7 @@ async function getIhmInventoryStatus(vesselId, ihmStatusFilter = "all", itemType
       (i) => i.itemCode.toLowerCase().includes(q) || i.itemName.toLowerCase().includes(q) || i.componentOrCategory.toLowerCase().includes(q) || i.partNumber.toLowerCase().includes(q) || i.location.toLowerCase().includes(q)
     );
   }
-  const statusOrder = { present: 0, unknown: 1, not_present: 2 };
+  const statusOrder2 = { present: 0, unknown: 1, not_present: 2 };
   combinedItems.sort((a, b) => {
     let cmp = 0;
     switch (sortBy) {
@@ -85796,7 +85928,7 @@ async function getIhmInventoryStatus(vesselId, ihmStatusFilter = "all", itemType
         cmp = a.componentOrCategory.localeCompare(b.componentOrCategory);
         break;
       case "ihmStatus":
-        cmp = (statusOrder[a.ihmStatus] ?? 3) - (statusOrder[b.ihmStatus] ?? 3);
+        cmp = (statusOrder2[a.ihmStatus] ?? 3) - (statusOrder2[b.ihmStatus] ?? 3);
         break;
       case "evidenceType":
         cmp = a.evidenceType.localeCompare(b.evidenceType);
@@ -85941,8 +86073,8 @@ async function exportIhmInventoryStatusExcel(vesselId, ihmStatus, itemType, sear
       (i) => (i.itemName || "").toLowerCase().includes(cf) || (i.itemCode || "").toLowerCase().includes(cf) || (i.componentOrCategory || "").toLowerCase().includes(cf)
     );
   }
-  const statusOrder = { "Present": 0, "Unknown": 1, "Not Present": 2 };
-  allItems.sort((a, b) => (statusOrder[a.ihmStatus] ?? 3) - (statusOrder[b.ihmStatus] ?? 3));
+  const statusOrder2 = { "Present": 0, "Unknown": 1, "Not Present": 2 };
+  allItems.sort((a, b) => (statusOrder2[a.ihmStatus] ?? 3) - (statusOrder2[b.ihmStatus] ?? 3));
   const workbook = new ExcelJS9.Workbook();
   const worksheet = workbook.addWorksheet("IHM Inventory Status");
   const columns = [
@@ -86142,8 +86274,8 @@ function formatDateDisplay2(dateVal) {
     const d = new Date(dateStr);
     if (isNaN(d.getTime())) return "-";
     const day = d.getDate().toString().padStart(2, "0");
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${day}-${months[d.getMonth()]}-${d.getFullYear()}`;
+    const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${day}-${months2[d.getMonth()]}-${d.getFullYear()}`;
   } catch {
     return "-";
   }
@@ -87289,8 +87421,8 @@ async function exportChangeRequestsExcel(vesselId, startDate, endDate, status2, 
   const fmtDate = (d) => {
     if (!d) return "-";
     const dt = new Date(d);
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${dt.getDate().toString().padStart(2, "0")} ${months[dt.getMonth()]} ${dt.getFullYear()}`;
+    const months2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return `${dt.getDate().toString().padStart(2, "0")} ${months2[dt.getMonth()]} ${dt.getFullYear()}`;
   };
   (reportData.requests || []).forEach((req, i) => {
     const r = ws.addRow([
@@ -87364,7 +87496,7 @@ async function exportChangeRequestsExcel2(req, res) {
 // server/modules/reports/controllers/favoritesController.ts
 init_schema();
 init_db();
-import { eq as eq52, and as and45 } from "drizzle-orm";
+import { eq as eq48, and as and41 } from "drizzle-orm";
 function getUserUuid(req) {
   return req.user?.userUuid || null;
 }
@@ -87376,9 +87508,9 @@ async function getFavorites(req, res) {
     }
     const db12 = await getDb();
     const favorites = await db12.select({ reportId: reportFavorites.reportId }).from(reportFavorites).where(
-      and45(
-        eq52(reportFavorites.createdByUuid, userUuid),
-        eq52(reportFavorites.isDeleted, false)
+      and41(
+        eq48(reportFavorites.createdByUuid, userUuid),
+        eq48(reportFavorites.isDeleted, false)
       )
     );
     res.json({ reportIds: favorites.map((f) => f.reportId) });
@@ -87399,9 +87531,9 @@ async function addFavorite(req, res) {
     }
     const db12 = await getDb();
     const existing = await db12.select().from(reportFavorites).where(
-      and45(
-        eq52(reportFavorites.createdByUuid, userUuid),
-        eq52(reportFavorites.reportId, reportId)
+      and41(
+        eq48(reportFavorites.createdByUuid, userUuid),
+        eq48(reportFavorites.reportId, reportId)
       )
     ).limit(1);
     if (existing.length > 0) {
@@ -87409,7 +87541,7 @@ async function addFavorite(req, res) {
         await db12.update(reportFavorites).set({
           isDeleted: false,
           updatedByUuid: userUuid
-        }).where(eq52(reportFavorites.id, existing[0].id));
+        }).where(eq48(reportFavorites.id, existing[0].id));
       }
       return res.json({ success: true, reportId });
     }
@@ -87439,9 +87571,9 @@ async function removeFavorite(req, res) {
       isDeleted: true,
       updatedByUuid: userUuid
     }).where(
-      and45(
-        eq52(reportFavorites.createdByUuid, userUuid),
-        eq52(reportFavorites.reportId, reportId)
+      and41(
+        eq48(reportFavorites.createdByUuid, userUuid),
+        eq48(reportFavorites.reportId, reportId)
       )
     );
     res.json({ success: true, reportId });
@@ -87654,13 +87786,13 @@ init_db();
 init_tenantConnectionManager();
 init_asyncLocalStorage();
 init_objectStorage();
-import * as XLSX3 from "xlsx";
+import * as XLSX4 from "xlsx";
 import ExcelJS14 from "exceljs";
 import Papa from "papaparse";
 import { v4 as uuidv42 } from "uuid";
 import path16 from "path";
 import { promises as fsPromises2 } from "fs";
-import { eq as eq54, and as and47 } from "drizzle-orm";
+import { eq as eq50, and as and43 } from "drizzle-orm";
 
 // server/services/fileBasedImportHistory.ts
 import path15 from "path";
@@ -87769,9 +87901,15 @@ import * as XLSX2 from "xlsx";
 var TEMPLATE_VERSION = "2.0.0";
 var TEMPLATE_VERSION_DATE = "2025-11-28";
 var TEMPLATE_VERSION_CELL = "_TEMPLATE_VERSION_";
-function checkTemplateVersion(worksheet) {
+function checkTemplateVersion(worksheet, options2 = {}) {
   let versionValue = null;
   const cellsToCheck = ["AA1", "C1", "Z1"];
+  if (options2.scanHeader) {
+    const range = XLSX2.utils.decode_range(worksheet["!ref"] || "A1");
+    for (let column = 0; column <= Math.min(range.e.c, 16383); column++) {
+      cellsToCheck.push(XLSX2.utils.encode_cell({ r: 0, c: column }));
+    }
+  }
   for (const cellAddr of cellsToCheck) {
     const cell = worksheet[cellAddr];
     if (cell && cell.v && String(cell.v).startsWith(TEMPLATE_VERSION_CELL)) {
@@ -87817,7 +87955,7 @@ function getColumnLetter(columnNumber) {
   }
   return result;
 }
-function extractRawExcelData(worksheet) {
+function extractRawExcelData(worksheet, options2 = {}) {
   const range = XLSX2.utils.decode_range(worksheet["!ref"] || "A1");
   const data = [];
   const headers2 = [];
@@ -87834,6 +87972,7 @@ function extractRawExcelData(worksheet) {
       const cell = worksheet[cellAddress];
       const header3 = headers2[col2];
       if (!header3) continue;
+      if (options2.skipTemplateMetadata && header3.startsWith(TEMPLATE_VERSION_CELL)) continue;
       if (cell) {
         rowData[header3] = cell.v;
         hasData = true;
@@ -88582,6 +88721,65 @@ function getTypeFromSheetName(sheetName) {
 // server/modules/bulk-upload/services/templateService.ts
 import ExcelJS12 from "exceljs";
 init_storage();
+
+// server/modules/bulk-upload/services/sparesTemplateWorkbook.ts
+init_storage();
+async function configureSparesTemplate(workbook, sheet, referenceSheetName = "Spare Lists") {
+  const listTypes = ["unitOfMeasurement", "spareCategory"];
+  const loaded = await Promise.allSettled(listTypes.map(async (type) => storage.getMasterLists(type)));
+  const lists = loaded.map((result) => result.status === "fulfilled" ? Array.from(new Set((result.value || []).filter((item) => item.isActive && !item.isDeleted && item.listValue.trim() !== "").sort((a, b) => a.displayOrder - b.displayOrder).map((item) => item.listValue.trim()))) : []);
+  const reference = workbook.addWorksheet(referenceSheetName);
+  reference.columns = [
+    { header: "UOM", key: "uom", width: 25 },
+    { header: "Yes/No", key: "yesNo", width: 14 },
+    { header: "Spare Category", key: "spareCategory", width: 30 },
+    { header: "Master List Status", key: "status", width: 100 }
+  ];
+  reference.getRow(1).font = { bold: true };
+  lists[0].forEach((value, index3) => {
+    reference.getCell(index3 + 2, 1).value = value;
+  });
+  reference.getCell("B2").value = "Yes";
+  reference.getCell("B3").value = "No";
+  lists[1].forEach((value, index3) => {
+    reference.getCell(index3 + 2, 3).value = value;
+  });
+  const column = (key) => SPARES_TEMPLATE_FIELDS.findIndex((field) => field.key === key) + 1;
+  const lastRow = Math.max(1e3, sheet.rowCount);
+  const bindList = (key, name2, referenceColumn, length) => {
+    if (!length) return;
+    workbook.definedNames.add(`'${referenceSheetName}'!$${referenceColumn}$2:$${referenceColumn}$${length + 1}`, name2);
+    for (let row = 2; row <= lastRow; row++) {
+      sheet.getCell(row, column(key)).dataValidation = {
+        type: "list",
+        allowBlank: true,
+        formulae: [name2],
+        showErrorMessage: true,
+        errorStyle: "stop",
+        errorTitle: "Invalid value",
+        error: "Select a value from the dropdown. Import validation also checks pasted values."
+      };
+    }
+  };
+  bindList("uom", "VesselSpare_UOM", "A", lists[0].length);
+  bindList("spareCategory", "VesselSpare_Category", "C", lists[1].length);
+  for (const key of ["criticality", "isActive", "ihm", "isRotationItem"]) {
+    bindList(key, "VesselSpare_YesNo", "B", 2);
+  }
+  listTypes.forEach((type, index3) => {
+    const label3 = index3 === 0 ? "UOM" : "Spare Category";
+    const message = loaded[index3].status === "rejected" ? `${label3}: Master List could not be loaded. Its dropdown list is empty; other lists remain available. Download again after the Master List is available.` : lists[index3].length === 0 ? `${label3}: No active Master List values. Its dropdown list is empty. Add or activate entries and download a new template.` : `${label3}: ${lists[index3].length} active Master List values at download time.`;
+    reference.getCell(index3 + 2, 4).value = message;
+    sheet.getCell(1, column(index3 === 0 ? "uom" : "spareCategory")).note = message;
+    if (loaded[index3].status === "rejected") {
+      console.warn(`[Spares template] ${type} unavailable; workbook downloaded with that list empty.`);
+    }
+  });
+  sheet.getCell(1, column("optimumQty")).note = "Required only for Optimum: positive whole number 1\u20132147483647. Leave blank for other categories. Dry-run/import rules are unchanged.";
+  addVersionInfoToSheet(sheet, SPARES_TEMPLATE_FIELDS.length + 1);
+}
+
+// server/modules/bulk-upload/services/templateService.ts
 async function generateFleetMasterTemplate() {
   const workbook = new ExcelJS12.Workbook();
   const masterSheet = workbook.addWorksheet("Master_Sheet");
@@ -88609,8 +88807,8 @@ async function generateFleetMasterTemplate() {
   ];
   masterSheet.getCell("C1").value = `${TEMPLATE_VERSION_CELL}${TEMPLATE_VERSION}`;
   masterSheet.getColumn("C").hidden = true;
-  instructions.forEach(([section, text10]) => {
-    masterSheet.addRow({ section, instructions: text10 });
+  instructions.forEach(([section, text11]) => {
+    masterSheet.addRow({ section, instructions: text11 });
   });
   masterSheet.getRow(1).font = { bold: true };
   masterSheet.getColumn(1).font = { bold: true };
@@ -88683,6 +88881,7 @@ async function generateFleetMasterTemplate() {
     { header: "Stamp", key: "currentStamp", width: 18 }
   ];
   vesselComponentSheet.getRow(1).font = { bold: true };
+  vesselComponentSheet.getCell("AB1").note = "Last Updated accepts Excel dates or date text (14-07-2006, 14/07/2006, 2006-07-14, 14-Jul-2006, ISO datetime). Ambiguous numeric dates are day-first. Saved/displayed as DD-MM-YYYY.";
   const fleetJobSheet = workbook.addWorksheet("Fleet_Job");
   fleetJobSheet.columns = [
     { header: "Fleet Equipment Code", key: "fleetEquipmentCode", width: 20 },
@@ -88936,28 +89135,7 @@ async function generateFleetMasterTemplate() {
       formulae: ["'Master Data'!$G$2:$G$3"]
     };
   }
-  for (let row = 2; row <= 1e3; row++) {
-    vesselSpareSheet.getCell(row, 10).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["'Master Data'!$E$2:$E$11"]
-    };
-    vesselSpareSheet.getCell(row, 24).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["'Master Data'!$G$2:$G$3"]
-    };
-    vesselSpareSheet.getCell(row, 28).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["'Master Data'!$G$2:$G$3"]
-    };
-    vesselSpareSheet.getCell(row, 25).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["'Master Data'!$G$2:$G$3"]
-    };
-  }
+  await configureSparesTemplate(workbook, vesselSpareSheet);
   for (let row = 2; row <= 1e3; row++) {
     vesselStoresSheet.getCell(row, 4).dataValidation = {
       type: "list",
@@ -89309,8 +89487,6 @@ async function generateSparesTemplate(vesselId) {
     sparesSheet.addRow({
       partCode: "",
       // User fills this
-      reserved: "",
-      // Reserved empty column B
       fleetEquipmentCode: component.fleetEquipmentCode || "",
       fleetEquipmentName: component.fleetEquipmentName || "",
       componentCode: component.componentCode,
@@ -89364,45 +89540,7 @@ async function generateSparesTemplate(vesselId) {
     });
   });
   console.log(`\u{1F4CB} Added ${validComponents.length} components to reference sheet`);
-  const listsSheet = workbook.addWorksheet("Lists");
-  listsSheet.columns = [
-    { header: "UOM", key: "uom", width: 15 },
-    { header: "Yes/No", key: "yesNo", width: 15 }
-  ];
-  UOM_LIST.forEach((uom, index3) => {
-    listsSheet.getCell(index3 + 2, 1).value = uom.toUpperCase();
-  });
-  listsSheet.getCell("B2").value = "Yes";
-  listsSheet.getCell("B3").value = "No";
-  listsSheet.getRow(1).font = { bold: true };
-  for (let row = 2; row <= 1e3; row++) {
-    sparesSheet.getCell(row, 9).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["=Lists!$A$2:$A$11"]
-    };
-    sparesSheet.getCell(row, 18).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["=Lists!$B$2:$B$3"]
-    };
-    sparesSheet.getCell(row, 25).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["=Lists!$B$2:$B$3"]
-    };
-    sparesSheet.getCell(row, 26).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["=Lists!$B$2:$B$3"]
-    };
-    sparesSheet.getCell(row, 28).dataValidation = {
-      type: "list",
-      allowBlank: true,
-      formulae: ["=Lists!$B$2:$B$3"]
-    };
-  }
-  addVersionInfoToSheet(sparesSheet, 29);
+  await configureSparesTemplate(workbook, sparesSheet, "Lists");
   const buffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(buffer);
 }
@@ -89683,16 +89821,65 @@ async function generateSpareHistoryTemplate() {
 
 // server/modules/bulk-upload/services/validationService.ts
 init_storage();
+
+// server/modules/bulk-upload/services/componentImportDate.ts
+import * as XLSX3 from "xlsx";
+var COMPONENT_LAST_UPDATED_GUIDE = "Excel dates or date text (14-07-2006, 14/07/2006, 2006-07-14, 14-Jul-2006, ISO datetime). Ambiguous numeric dates are day-first; stored/displayed as DD-MM-YYYY.";
+var months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+var monthNames = /^(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)$/i;
+function parseComponentImportDate(raw3, date1904 = false) {
+  if (raw3 == null || typeof raw3 === "string" && raw3.trim() === "") return null;
+  let day, month, year2;
+  if (raw3 instanceof Date) {
+    if (!Number.isFinite(raw3.getTime())) throw new Error("Invalid date");
+    [day, month, year2] = [raw3.getUTCDate(), raw3.getUTCMonth() + 1, raw3.getUTCFullYear()];
+  } else if (typeof raw3 === "number") {
+    if (!Number.isFinite(raw3) || raw3 < 0 || !date1904 && Math.floor(raw3) === 60) throw new Error("Invalid Excel date");
+    const parsed = XLSX3.SSF.parse_date_code(raw3, { date1904 });
+    if (!parsed) throw new Error("Invalid Excel date");
+    [day, month, year2] = [parsed.d, parsed.m, parsed.y];
+  } else if (typeof raw3 === "string") {
+    const value = raw3.trim();
+    const iso = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))?)?$/);
+    const numeric4 = value.match(/^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})$/);
+    const named = value.match(/^(\d{1,2})[- /]([A-Za-z]+)[- /](\d{4})$/);
+    const monthFirst = value.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+    if (iso) {
+      [year2, month, day] = [+iso[1], +iso[2], +iso[3]];
+      if (iso[4] && +iso[4] > 23 || iso[5] && +iso[5] > 59 || iso[6] && +iso[6] > 59 || iso[8] && +iso[8] > 23 || iso[9] && +iso[9] > 59) throw new Error("Invalid date/time");
+    } else if (numeric4) {
+      [day, month, year2] = [+numeric4[1], +numeric4[3], +numeric4[4]];
+      if (month > 12 && day <= 12) [day, month] = [month, day];
+    } else if (named && monthNames.test(named[2])) {
+      [day, month, year2] = [+named[1], months.indexOf(named[2].slice(0, 3).toLowerCase()) + 1, +named[3]];
+    } else if (monthFirst && monthNames.test(monthFirst[1])) {
+      [day, month, year2] = [+monthFirst[2], months.indexOf(monthFirst[1].slice(0, 3).toLowerCase()) + 1, +monthFirst[3]];
+    } else {
+      throw new Error("Unrecognized date format");
+    }
+  } else {
+    throw new Error("Invalid date value");
+  }
+  const timestamp9 = /* @__PURE__ */ new Date(0);
+  timestamp9.setUTCFullYear(year2, month - 1, day);
+  timestamp9.setUTCHours(0, 0, 0, 0);
+  if (year2 < 1e3 || year2 > 9999 || timestamp9.getUTCFullYear() !== year2 || timestamp9.getUTCMonth() + 1 !== month || timestamp9.getUTCDate() !== day) {
+    throw new Error("Invalid calendar date");
+  }
+  return { text: `${String(day).padStart(2, "0")}-${String(month).padStart(2, "0")}-${year2}`, timestamp: timestamp9 };
+}
+
+// server/modules/bulk-upload/services/validationService.ts
 init_asyncLocalStorage();
 
 // server/modules/bulk-upload/services/componentDepartmentMaster.ts
 init_schema();
 init_db();
 import ExcelJS13 from "exceljs";
-import { and as and46, eq as eq53 } from "drizzle-orm";
+import { and as and42, eq as eq49 } from "drizzle-orm";
 async function loadActiveDepartmentKeys() {
   const db12 = await getDb();
-  const rows = await db12.select({ listKey: masterLists.listKey }).from(masterLists).where(and46(eq53(masterLists.listType, "department"), eq53(masterLists.isActive, true)));
+  const rows = await db12.select({ listKey: masterLists.listKey }).from(masterLists).where(and42(eq49(masterLists.listType, "department"), eq49(masterLists.isActive, true)));
   return rows.map(({ listKey }) => listKey);
 }
 function validateComponentDepartment(options2) {
@@ -90446,8 +90633,8 @@ async function validateData(type, data, mode, vesselId, options2 = {}) {
       const componentNameTrimmed = row["Component Name"] === void 0 || row["Component Name"] === null ? "" : String(row["Component Name"]).trim();
       if (componentNameTrimmed === "") {
         errors.push(`Row ${rowNum}: Component Name is required and cannot be blank`);
-      } else if (!/^[A-Za-z0-9 .,()\-]+$/.test(componentNameTrimmed)) {
-        errors.push(`Row ${rowNum}: Component Name contains invalid characters. Only letters, numbers, spaces, periods (.), commas (,), hyphens (-), and brackets () are allowed.`);
+      } else if (!/^[A-Za-z0-9 .,()\/\\&_:;'"#+%\[\]{}-]+$/.test(componentNameTrimmed)) {
+        errors.push(`Row ${rowNum}: Component Name contains invalid characters. Only English letters, numbers, spaces and these special characters are allowed: . , - ( ) / \\ & _ : ; ' " # + % [ ] { }`);
       } else {
         normalized["Component Name"] = componentNameTrimmed;
         const nameUpperCase = componentNameTrimmed.toUpperCase();
@@ -90537,7 +90724,7 @@ async function validateData(type, data, mode, vesselId, options2 = {}) {
           warnings.push(`Row ${rowNum}: Stamp '${stampTrimmed}' is ignored because Rotational Item is not Yes.`);
         }
       }
-      ["Installation Date", "Commissioned Date", "Last Updated"].forEach((field) => {
+      ["Installation Date", "Commissioned Date"].forEach((field) => {
         const { error, normalized: normDate } = validateDateDDMMYYYY(row[field], field, rowNum);
         if (error) {
           errors.push(error);
@@ -90545,6 +90732,12 @@ async function validateData(type, data, mode, vesselId, options2 = {}) {
           normalized[field] = normDate;
         }
       });
+      try {
+        const date2 = parseComponentImportDate(row["Last Updated"], options2.date1904);
+        if (date2) normalized["Last Updated"] = date2.text;
+      } catch {
+        errors.push(`Row ${rowNum}: Last Updated must be a valid calendar date. ${COMPONENT_LAST_UPDATED_GUIDE}`);
+      }
       [
         { keys: ["Class Item", "Class item"], label: "Class Item" },
         { keys: ["IS Parent", "Is Parent"], label: "Is Parent" },
@@ -91772,7 +91965,6 @@ async function validateData(type, data, mode, vesselId, options2 = {}) {
 init_storage();
 init_spareClassificationImport();
 init_dateUtils();
-init_rhValidation();
 init_workOrderNumbering();
 import { v4 as uuidv4 } from "uuid";
 
@@ -94229,7 +94421,8 @@ async function createComponentFromRow(row, vesselId) {
   const rhCounterType = (row["RH Counter Type"] || "NOT_RH_DRIVEN").toString().toUpperCase().trim();
   const rhCounterSource = row["RH Counter Source"] || null;
   const runningHoursValue = row["Running Hours"] ? String(row["Running Hours"]) : null;
-  const lastUpdatedValue = row["Last Updated"] ? normalizeDateToDDMMMYYYY(row["Last Updated"]) : null;
+  const importedDate = parseComponentImportDate(row["Last Updated"]);
+  const lastUpdatedValue = importedDate?.text ?? null;
   let rhCurrentMaster = null;
   let rhCurrentInheritedCached = null;
   let rhMasterComponentId = null;
@@ -94238,11 +94431,11 @@ async function createComponentFromRow(row, vesselId) {
   let rhMasterUpdateSource = null;
   if (rhCounterType === "MASTER") {
     rhCurrentMaster = runningHoursValue;
-    rhMasterUpdatedAt = safeParseDate(lastUpdatedValue) || /* @__PURE__ */ new Date();
+    rhMasterUpdatedAt = importedDate?.timestamp ?? /* @__PURE__ */ new Date();
     rhMasterUpdateSource = "IMPORT";
   } else if (rhCounterType === "INHERITED") {
     rhCurrentInheritedCached = runningHoursValue;
-    rhInheritedUpdatedAt = safeParseDate(lastUpdatedValue) || /* @__PURE__ */ new Date();
+    rhInheritedUpdatedAt = importedDate?.timestamp ?? /* @__PURE__ */ new Date();
     rhMasterComponentId = rhCounterSource && rhCounterSource !== "SELF" ? rhCounterSource : null;
   }
   const componentData = {
@@ -94398,7 +94591,8 @@ async function updateComponentFromRow(componentCode, row, vesselId, existingComp
     updateData.runningHours = runningHoursValue;
     updateData.currentCumulativeRH = runningHoursValue;
   }
-  const importedRhUpdatedAt = row["Last Updated"] && safeParseDate(normalizeDateToDDMMMYYYY(row["Last Updated"])) || /* @__PURE__ */ new Date();
+  const importedDate = parseComponentImportDate(row["Last Updated"]);
+  const importedRhUpdatedAt = importedDate?.timestamp ?? /* @__PURE__ */ new Date();
   if (rhCounterType) {
     updateData.rhCounterType = rhCounterType;
     if (rhCounterType === "MASTER") {
@@ -94431,7 +94625,7 @@ async function updateComponentFromRow(componentCode, row, vesselId, existingComp
     }
   }
   if (rhCounterSource) updateData.rhCounterSource = rhCounterSource;
-  if (row["Last Updated"]) updateData.lastUpdated = normalizeDateToDDMMMYYYY(row["Last Updated"]);
+  if (importedDate) updateData.lastUpdated = importedDate.text;
   if (row["Vessel Code"]) {
     updateData.vesselId = row["Vessel Code"];
     updateData.vesselCode = row["Vessel Code"];
@@ -94707,7 +94901,18 @@ async function getTemplate3(req, res) {
     }
   }
   const defaultVesselId = vesselId || "V001";
-  const workbook = XLSX3.utils.book_new();
+  if (type === "spares") {
+    try {
+      const buffer2 = await captureTenantFromReq(req)(() => generateSparesTemplate(defaultVesselId));
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", 'attachment; filename="spares_template.xlsx"');
+      return res.send(buffer2);
+    } catch (error) {
+      console.error("Error generating spares template:", error);
+      return res.status(500).json({ error: "Failed to generate template" });
+    }
+  }
+  const workbook = XLSX4.utils.book_new();
   let headers2 = [];
   let validValues = [];
   let example = [];
@@ -94774,77 +94979,9 @@ async function getTemplate3(req, res) {
         "MASTER/INHERITED/NOT_RH_DRIVEN",
         "Text (RH source)",
         "Number >= 0",
-        "Text (Timestamp)",
+        COMPONENT_LAST_UPDATED_GUIDE,
         "Yes/No (defaults to No)",
         "Text (Unique stamp \u2014 required when Rotational Item is Yes)"
-      ];
-      example = [];
-      break;
-    case "spares":
-      headers2 = [
-        // Vessel_Spare - 27 columns (per specification, includes reserved Column B, no Vessel Code)
-        "Part Code",
-        "",
-        "Fleet Equipment Code",
-        "Fleet Equipment Name",
-        "Component Code",
-        "Component Name",
-        "Part Name",
-        "Part Number",
-        "UOM",
-        "Drawing Number",
-        "Position Number",
-        "Note",
-        "Specification",
-        "Maker",
-        "Maker Code",
-        "Manual Name",
-        "Page Number",
-        "Criticality",
-        "Total ROB",
-        "Location A",
-        "Location A - ROB",
-        "Location B",
-        "Location B - ROB",
-        "Minimum Stock",
-        "Is Active",
-        "IHM (Inventory of Hazardous Materials)",
-        "Evidence Type",
-        "Rotation Item",
-        "Spare Category",
-        "Optimum Qty"
-      ];
-      validValues = [
-        "Text (Part ID)",
-        "(Reserved)",
-        "Text (Fleet ID)",
-        "Text (Fleet description)",
-        "Required (Must exist)",
-        "Text (Component name)",
-        "Required (Part name)",
-        "Text (P/N)",
-        UOM_LIST.join("/").toUpperCase(),
-        "Text (Drawing ref)",
-        "Text (Position)",
-        "Text (Notes)",
-        "Text (Specs)",
-        "Text (Manufacturer)",
-        "Text (Maker ID)",
-        "Text (Manual name)",
-        "Text (Page #)",
-        "Yes/No",
-        "Number >= 0",
-        "Text (Location A)",
-        "Number >= 0",
-        "Text (Location B)",
-        "Number >= 0",
-        "Number >= 0",
-        "Yes/No",
-        "Yes/No",
-        "Text (Evidence type)",
-        "Yes/No",
-        "Required Master List category key or label",
-        "Whole number 1\u20132147483647 for Optimum only; otherwise blank"
       ];
       example = [];
       break;
@@ -95070,7 +95207,7 @@ async function getTemplate3(req, res) {
       example = [];
       break;
   }
-  const mainSheet = XLSX3.utils.aoa_to_sheet([headers2]);
+  const mainSheet = XLSX4.utils.aoa_to_sheet([headers2]);
   if (type === "components") {
     if (!mainSheet["!dataValidation"]) {
       mainSheet["!dataValidation"] = [];
@@ -95146,51 +95283,6 @@ async function getTemplate3(req, res) {
       error: "Please select Yes or No"
     });
   }
-  if (type === "spares") {
-    if (!mainSheet["!dataValidation"]) {
-      mainSheet["!dataValidation"] = [];
-    }
-    mainSheet["!dataValidation"].push({
-      type: "list",
-      operator: "equal",
-      sqref: "H2:H1000",
-      formulas: [`"${UOM_LIST.join(",")}"`],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: "Invalid UOM",
-      error: `Please select from: ${UOM_LIST.join(", ")}`
-    });
-    mainSheet["!dataValidation"].push({
-      type: "list",
-      operator: "equal",
-      sqref: "Q2:Q1000",
-      formulas: ['"Yes,No"'],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: "Invalid Value",
-      error: "Please select Yes or No"
-    });
-    mainSheet["!dataValidation"].push({
-      type: "list",
-      operator: "equal",
-      sqref: "X2:X1000",
-      formulas: ['"Yes,No"'],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: "Invalid Value",
-      error: "Please select Yes or No"
-    });
-    mainSheet["!dataValidation"].push({
-      type: "list",
-      operator: "equal",
-      sqref: "Y2:Y1000",
-      formulas: ['"Yes,No"'],
-      allowBlank: true,
-      showErrorMessage: true,
-      errorTitle: "Invalid Value",
-      error: "Please select Yes or No"
-    });
-  }
   if (type === "stores") {
     if (!mainSheet["!dataValidation"]) {
       mainSheet["!dataValidation"] = [];
@@ -95233,7 +95325,7 @@ async function getTemplate3(req, res) {
       ["", "Years", "", "Chief Officer", "", ""],
       ["", "", "", "Electrician", "", ""]
     ];
-    const listsSheet = XLSX3.utils.aoa_to_sheet(listsData);
+    const listsSheet = XLSX4.utils.aoa_to_sheet(listsData);
     mainSheet["!dataValidation"].push({
       type: "list",
       operator: "equal",
@@ -95294,12 +95386,12 @@ async function getTemplate3(req, res) {
       errorTitle: "Invalid Safety Permit",
       error: "Please select from the dropdown"
     });
-    XLSX3.utils.book_append_sheet(workbook, mainSheet, "wo");
-    XLSX3.utils.book_append_sheet(workbook, listsSheet, "Lists");
+    XLSX4.utils.book_append_sheet(workbook, mainSheet, "wo");
+    XLSX4.utils.book_append_sheet(workbook, listsSheet, "Lists");
   } else if (type === "stores") {
-    XLSX3.utils.book_append_sheet(workbook, mainSheet, "Vessel_Store");
+    XLSX4.utils.book_append_sheet(workbook, mainSheet, "Vessel_Store");
   } else {
-    XLSX3.utils.book_append_sheet(workbook, mainSheet, "Data");
+    XLSX4.utils.book_append_sheet(workbook, mainSheet, "Data");
   }
   if (type === "work-orders") {
     try {
@@ -95325,18 +95417,6 @@ async function getTemplate3(req, res) {
       return res.status(500).json({ error: "Failed to generate template" });
     }
   }
-  if (type === "spares") {
-    try {
-      const buffer2 = await generateSparesTemplate(defaultVesselId);
-      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-      res.setHeader("Content-Disposition", `attachment; filename="${type}_template.xlsx"`);
-      res.send(buffer2);
-      return;
-    } catch (error) {
-      console.error("Error generating spares template:", error);
-      return res.status(500).json({ error: "Failed to generate template" });
-    }
-  }
   const metaData = [
     ["Template Type", type],
     ["Template Version", "3.0"],
@@ -95358,9 +95438,9 @@ async function getTemplate3(req, res) {
     ["Stores Categories", ...STORES_CATEGORIES],
     ["Type Options", "Stores, Lubes, Chemicals, Others"]
   ];
-  const metaSheet = XLSX3.utils.aoa_to_sheet(metaData);
-  XLSX3.utils.book_append_sheet(workbook, metaSheet, "Meta");
-  let buffer = XLSX3.write(workbook, { bookType: "xlsx", type: "buffer" });
+  const metaSheet = XLSX4.utils.aoa_to_sheet(metaData);
+  XLSX4.utils.book_append_sheet(workbook, metaSheet, "Meta");
+  let buffer = XLSX4.write(workbook, { bookType: "xlsx", type: "buffer" });
   if (type === "components") {
     try {
       buffer = await addDepartmentDropdownToComponentTemplate(buffer, activeDepartmentKeys ?? []);
@@ -95383,7 +95463,7 @@ async function getSheets(req, res) {
     if (ext === ".csv") {
       return res.json({ sheets: ["Sheet1"] });
     } else if ([".xlsx", ".xls"].includes(ext)) {
-      const workbook = XLSX3.read(file.buffer);
+      const workbook = XLSX4.read(file.buffer);
       return res.json({ sheets: workbook.SheetNames });
     } else {
       return res.status(400).json({ error: "Unsupported file format" });
@@ -95425,12 +95505,14 @@ async function dryRun(req, res) {
     }
     let data = [];
     const ext = path16.extname(file.originalname).toLowerCase();
+    let date1904 = false;
     if (ext === ".csv") {
       const csvText = file.buffer.toString("utf-8");
       const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
       data = parsed.data;
     } else if ([".xlsx", ".xls"].includes(ext)) {
-      const workbook = XLSX3.read(file.buffer);
+      const workbook = XLSX4.read(file.buffer);
+      date1904 = !!workbook.Workbook?.WBProps?.date1904;
       const targetSheetName = sheetName || workbook.SheetNames[0];
       const targetSheet = workbook.Sheets[targetSheetName];
       if (!targetSheet) {
@@ -95438,7 +95520,7 @@ async function dryRun(req, res) {
           error: `Sheet "${targetSheetName}" not found. Available sheets: ${workbook.SheetNames.join(", ")}`
         });
       }
-      const versionCheck = checkTemplateVersion(targetSheet);
+      const versionCheck = checkTemplateVersion(targetSheet, { scanHeader: type === "spares" });
       if (!versionCheck.valid) {
         return res.status(400).json({
           error: versionCheck.message || "Template version is outdated. Please download the latest template.",
@@ -95447,7 +95529,7 @@ async function dryRun(req, res) {
           currentVersion: TEMPLATE_VERSION
         });
       }
-      data = extractRawExcelData(targetSheet);
+      data = extractRawExcelData(targetSheet, { skipTemplateMetadata: type === "spares" });
     } else {
       return res.status(400).json({ error: "Unsupported file format" });
     }
@@ -95465,7 +95547,7 @@ async function dryRun(req, res) {
     }
     try {
       const db12 = await getDb();
-      const mlItems = await db12.select({ listKey: masterLists.listKey, listValue: masterLists.listValue }).from(masterLists).where(and47(eq54(masterLists.listType, "componentCategory"), eq54(masterLists.isActive, true)));
+      const mlItems = await db12.select({ listKey: masterLists.listKey, listValue: masterLists.listValue }).from(masterLists).where(and43(eq50(masterLists.listType, "componentCategory"), eq50(masterLists.isActive, true)));
       if (mlItems.length > 0) {
         setDynamicComponentCategories(mlItems);
         const effectiveCats = getEffectiveComponentCategories();
@@ -95480,7 +95562,7 @@ async function dryRun(req, res) {
     }
     const results = await captureTenantFromReq(req)(() => {
       console.log("[TRACE-d2] dryRun inside re-entry (pre-validateData) tuid=" + (getCurrentTenantContext()?.tuid ?? "NONE") + " reqTuid=" + (req.tenantTuid ?? "NONE"));
-      return validateData(type, data, mode, vesselId, { activeDepartmentKeys });
+      return validateData(type, data, mode, vesselId, { activeDepartmentKeys, date1904 });
     });
     console.log(`\u2705 Validation complete: ${results.summary.ok} valid, ${results.summary.errors} errors, ${results.rows.length} total rows`);
     const fileToken = uuidv42();
@@ -95789,12 +95871,12 @@ data: ${JSON.stringify(data)}
       return res.end();
     }
     const userId = req.user?.username || "system";
-    const workbook = XLSX3.read(file.buffer, { type: "buffer" });
+    const workbook = XLSX4.read(file.buffer, { type: "buffer" });
     const sheetName = workbook.SheetNames.find(
       (name2) => name2.toLowerCase().includes("location")
     ) || workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
-    const data = XLSX3.utils.sheet_to_json(worksheet);
+    const data = XLSX4.utils.sheet_to_json(worksheet);
     const totalRows = data.length;
     sendEvent("progress", { processed: 0, total: totalRows, remaining: totalRows, percent: 0, status: "Initializing Import\u2026", errors: 0 });
     const results = { created: 0, updated: 0, skipped: 0, errors: [] };
@@ -95967,7 +96049,7 @@ async function undoImport(req, res) {
   const { historyId } = req.params;
   try {
     const { importHistory: importHistory2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-    const [protectedImport] = await (await getDb()).select({ type: importHistory2.type }).from(importHistory2).where(eq54(importHistory2.id, historyId));
+    const [protectedImport] = await (await getDb()).select({ type: importHistory2.type }).from(importHistory2).where(eq50(importHistory2.id, historyId));
     if (protectedImport?.type === "class-regulatory") {
       return res.status(400).json({ error: "Undo is not available for this import type." });
     }
@@ -96278,12 +96360,12 @@ async function get_makers_export(req, res) {
       m.isActive === false ? "No" : "Yes"
     ]);
     const wsData = [headers2, ...rows];
-    const ws = XLSX3.utils.aoa_to_sheet(wsData);
+    const ws = XLSX4.utils.aoa_to_sheet(wsData);
     const colWidths = [18, 40, 35, 15, 25, 30, 20, 10];
     ws["!cols"] = colWidths.map((w) => ({ wch: w }));
-    const wb = XLSX3.utils.book_new();
-    XLSX3.utils.book_append_sheet(wb, ws, "Maker List");
-    const buffer = XLSX3.write(wb, { type: "buffer", bookType: "xlsx" });
+    const wb = XLSX4.utils.book_new();
+    XLSX4.utils.book_append_sheet(wb, ws, "Maker List");
+    const buffer = XLSX4.write(wb, { type: "buffer", bookType: "xlsx" });
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename=maker-list-${(/* @__PURE__ */ new Date()).toISOString().split("T")[0]}.xlsx`);
     res.send(buffer);
@@ -96393,12 +96475,12 @@ async function post_makers_import(req, res) {
     if (!file) {
       return res.status(400).json({ error: "No file uploaded" });
     }
-    const workbook = XLSX3.read(file.buffer, { type: "buffer" });
+    const workbook = XLSX4.read(file.buffer, { type: "buffer" });
     const sheetName = workbook.SheetNames.find(
       (name2) => name2.toLowerCase().includes("maker") || name2.toLowerCase() === "maker list"
     ) || workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
-    const data = XLSX3.utils.sheet_to_json(worksheet);
+    const data = XLSX4.utils.sheet_to_json(worksheet);
     const results = {
       created: 0,
       updated: 0,
@@ -96549,12 +96631,12 @@ async function post_sfi_details_import(req, res) {
     if (!file) {
       return res.status(400).json({ error: "No file uploaded" });
     }
-    const workbook = XLSX3.read(file.buffer, { type: "buffer" });
+    const workbook = XLSX4.read(file.buffer, { type: "buffer" });
     const sheetName = workbook.SheetNames.find(
       (name2) => name2.toLowerCase().includes("sfi") || name2.toLowerCase() === "sfi details"
     ) || workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
-    const data = XLSX3.utils.sheet_to_json(worksheet);
+    const data = XLSX4.utils.sheet_to_json(worksheet);
     const results = {
       created: 0,
       updated: 0,
@@ -96634,12 +96716,12 @@ async function post_locations_import(req, res) {
       return res.status(400).json({ error: "vesselId query parameter is required" });
     }
     const userId = req.user?.username || "system";
-    const workbook = XLSX3.read(file.buffer, { type: "buffer" });
+    const workbook = XLSX4.read(file.buffer, { type: "buffer" });
     const sheetName = workbook.SheetNames.find(
       (name2) => name2.toLowerCase().includes("location")
     ) || workbook.SheetNames[0];
     const worksheet = workbook.Sheets[sheetName];
-    const data = XLSX3.utils.sheet_to_json(worksheet);
+    const data = XLSX4.utils.sheet_to_json(worksheet);
     const results = {
       created: 0,
       updated: 0,
@@ -96898,9 +96980,9 @@ data: ${JSON.stringify(data)}
       sendEvent("error", { message: "vesselId query parameter is required" });
       return res.end();
     }
-    const workbook = XLSX3.read(file.buffer, { type: "buffer" });
+    const workbook = XLSX4.read(file.buffer, { type: "buffer" });
     const sheetName = workbook.SheetNames.find((name2) => name2.toLowerCase().includes("rotation")) || workbook.SheetNames[0];
-    const data = XLSX3.utils.sheet_to_json(workbook.Sheets[sheetName]);
+    const data = XLSX4.utils.sheet_to_json(workbook.Sheets[sheetName]);
     const totalRows = data.length;
     sendEvent("progress", { processed: 0, total: totalRows, remaining: totalRows, percent: 0, status: "Initializing Import\u2026", errors: 0 });
     const results = { created: 0, updated: 0, skipped: 0, errors: [] };
@@ -97015,16 +97097,16 @@ init_middleware();
 init_errors();
 import { Router as Router15 } from "express";
 import multer8 from "multer";
-import * as XLSX5 from "xlsx";
+import * as XLSX6 from "xlsx";
 import { randomUUID as randomUUID22 } from "node:crypto";
 import { promises as fs13 } from "node:fs";
 import path17 from "node:path";
-import { and as and50, desc as desc9, eq as eq57 } from "drizzle-orm";
+import { and as and46, desc as desc9, eq as eq53 } from "drizzle-orm";
 
 // server/modules/bulk-upload/services/classRegulatoryImport.ts
 init_schema();
 import { createHash as createHash12, randomUUID as randomUUID21 } from "node:crypto";
-import { and as and48, eq as eq55, isNull as isNull10, or as or16, sql as sql50 } from "drizzle-orm";
+import { and as and44, eq as eq51, isNull as isNull10, or as or16, sql as sql50 } from "drizzle-orm";
 
 // shared/bulkImportTemplateFields.ts
 var CLASS_REGULATORY_TEMPLATE_FIELDS = [
@@ -97046,7 +97128,7 @@ init_asyncLocalStorage();
 init_errors();
 
 // server/modules/bulk-upload/services/classRegulatoryWorkbook.ts
-import XLSX4 from "xlsx";
+import XLSX5 from "xlsx";
 init_errors();
 var SECTION_H_IMPORT_TYPE = "class-regulatory";
 var SECTION_H_IMPORT_MAX_ROWS = 1e3;
@@ -97064,17 +97146,17 @@ function readSectionHWorkbook(buffer, name2, sheetName) {
     throw new ValidationError("Upload an actual Excel workbook, not a renamed CSV or text file.");
   let workbook;
   try {
-    workbook = XLSX4.read(buffer, { type: "buffer", cellDates: false, cellNF: true });
+    workbook = XLSX5.read(buffer, { type: "buffer", cellDates: false, cellNF: true });
   } catch {
     throw new ValidationError("The Excel workbook could not be read. Upload a valid, unencrypted .xls or .xlsx file.");
   }
   const sheet = sheetName || workbook.SheetNames[0];
   if (!sheet || !workbook.Sheets[sheet]) throw new ValidationError("Select an existing worksheet.");
   const ws = workbook.Sheets[sheet];
-  const range = XLSX4.utils.decode_range(ws["!ref"] || "A1");
+  const range = XLSX5.utils.decode_range(ws["!ref"] || "A1");
   if (range.s.r !== 0 || range.e.c !== 9) throw new ValidationError("Use the downloaded ten-column template, with headers in row 1.");
   headers().forEach((header3, column) => {
-    const submitted = String(ws[XLSX4.utils.encode_cell({ r: 0, c: column })]?.v ?? "").trim();
+    const submitted = String(ws[XLSX5.utils.encode_cell({ r: 0, c: column })]?.v ?? "").trim();
     if (submitted !== header3 && !(column === 5 && submitted === "Survey Type"))
       throw new ValidationError(`Column ${column + 1} must be "${header3}".`);
   });
@@ -97085,11 +97167,11 @@ function readSectionHWorkbook(buffer, name2, sheetName) {
     const values3 = {};
     const errors = [];
     CLASS_REGULATORY_TEMPLATE_FIELDS.forEach((field, c) => {
-      const cell = ws[XLSX4.utils.encode_cell({ r, c })];
-      let value = cell ? String(XLSX4.utils.format_cell(cell)).trim() : "";
+      const cell = ws[XLSX5.utils.encode_cell({ r, c })];
+      let value = cell ? String(XLSX5.utils.format_cell(cell)).trim() : "";
       if (cell?.f) errors.push(`${field.header}: formulas are not accepted; paste values instead.`);
       if ((c === 3 || c === 4) && cell?.t === "n") {
-        const date2 = XLSX4.SSF.parse_date_code(cell.v, { date1904: !!workbook.Workbook?.WBProps?.date1904 });
+        const date2 = XLSX5.SSF.parse_date_code(cell.v, { date1904: !!workbook.Workbook?.WBProps?.date1904 });
         value = date2 ? `${String(date2.d).padStart(2, "0")}-${String(date2.m).padStart(2, "0")}-${String(date2.y).padStart(4, "0")}` : "INVALID";
       }
       if ((c === 3 || c === 4) && value) {
@@ -97114,7 +97196,7 @@ var TTL = 60 * 60 * 1e3;
 var MAX_CACHED_BYTES = 64 * 1024 * 1024;
 var uuid3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var fingerprint = (value) => createHash12("sha256").update(JSON.stringify(value)).digest("hex");
-var active2 = (table) => or16(isNull10(table.isDeleted), eq55(table.isDeleted, false));
+var active2 = (table) => or16(isNull10(table.isDeleted), eq51(table.isDeleted, false));
 function assertOffice2(actor3) {
   if (!sectionHOfficeCanManage(actor3)) throw new ForbiddenError("Only an authorized Office user can import Classification & Regulatory Data.");
 }
@@ -97127,15 +97209,15 @@ function importMode(value) {
 }
 async function importVessel(db12, vesselId) {
   if (typeof vesselId !== "string" || !uuid3.test(vesselId)) throw new ValidationError("Select a valid vessel UUID.");
-  const [vessel] = await db12.select().from(vessels).where(and48(eq55(vessels.vuuid, vesselId), active2(vessels)));
+  const [vessel] = await db12.select().from(vessels).where(and44(eq51(vessels.vuuid, vesselId), active2(vessels)));
   if (!vessel) throw new ValidationError("The selected vessel does not exist or has been removed.");
   return vessel;
 }
 async function resolveImportComponent(db12, vesselId, code, lock2 = false) {
-  const query = db12.select().from(components).where(and48(
-    eq55(components.vesselId, vesselId),
-    eq55(components.componentCode, code),
-    eq55(components.dataScope, "vessel"),
+  const query = db12.select().from(components).where(and44(
+    eq51(components.vesselId, vesselId),
+    eq51(components.componentCode, code),
+    eq51(components.dataScope, "vessel"),
     active2(components)
   ));
   const matches = await (lock2 ? query.for("update") : query);
@@ -97150,7 +97232,7 @@ function entryFingerprint(entry) {
   return fingerprint(business);
 }
 async function master(db12, type, value, lock2 = false) {
-  const query = db12.select().from(masterLists).where(type === "surveyType" ? eq55(masterLists.listType, type) : and48(eq55(masterLists.listType, type), or16(eq55(masterLists.listKey, value), eq55(masterLists.listValue, value))));
+  const query = db12.select().from(masterLists).where(type === "surveyType" ? eq51(masterLists.listType, type) : and44(eq51(masterLists.listType, type), or16(eq51(masterLists.listKey, value), eq51(masterLists.listValue, value))));
   const matches = await (lock2 ? query.for("share") : query);
   const codes = matches.filter((row) => row.listKey === value);
   const eligible = matches.filter((row) => row.isActive && !row.isDeleted);
@@ -97170,8 +97252,8 @@ async function evaluate(db12, values3, vesselId, mode, lock2 = false) {
   if (!values3.certificateNumber || values3.certificateNumber.length > 100)
     throw new ValidationError("Certificate Number is required and must not exceed 100 characters.");
   const component = await resolveImportComponent(db12, vesselId, values3.componentCode, lock2);
-  const query = db12.select().from(componentClassRegulatory).where(and48(
-    eq55(componentClassRegulatory.componentId, component.cuuid),
+  const query = db12.select().from(componentClassRegulatory).where(and44(
+    eq51(componentClassRegulatory.componentId, component.cuuid),
     sql50`btrim(${componentClassRegulatory.certificateNumber}, ${trimCharacters3}) = ${values3.certificateNumber}`
   ));
   const candidates = await (lock2 ? query.for("update") : query);
@@ -97189,9 +97271,9 @@ async function evaluate(db12, values3, vesselId, mode, lock2 = false) {
   const selectedMasters = [];
   let surveyTypeValue = target?.surveyType ? surveyTypeCategoryLabel(target.surveyType) : void 0;
   if (!values3.surveyType && target?.surveyTypeKey) {
-    const query2 = db12.select().from(masterLists).where(and48(
-      eq55(masterLists.listType, "surveyType"),
-      eq55(masterLists.listKey, target.surveyTypeKey)
+    const query2 = db12.select().from(masterLists).where(and44(
+      eq51(masterLists.listType, "surveyType"),
+      eq51(masterLists.listKey, target.surveyTypeKey)
     ));
     const retained = await (lock2 ? query2.for("share") : query2);
     surveyTypeValue = surveyTypeCategoryLabel(target.surveyType, retained.length === 1 ? retained[0].category : null);
@@ -97402,7 +97484,7 @@ async function commitSectionHImport(actor3, body, storeFile, progress) {
       const row = selected[index3];
       try {
         const outcome = await db12.transaction(async (tx) => {
-          await tx.select({ id: vessels.vuuid }).from(vessels).where(eq55(vessels.vuuid, preview.vesselId)).for("share");
+          await tx.select({ id: vessels.vuuid }).from(vessels).where(eq51(vessels.vuuid, preview.vesselId)).for("share");
           const live = await evaluate(tx, row.values, preview.vesselId, preview.mode, true);
           if (live.vessel.code !== preview.vesselCode || live.component.cuuid !== row.componentUuid || live.proposed !== row.proposed || live.target?.id !== row.target?.id || live.target && entryFingerprint(live.target) !== row.targetFingerprint || live.masterFingerprint !== row.masterFingerprint)
             throw new ConflictError("Component, matching record or reference master changed after validation; run dry-run again.");
@@ -97436,7 +97518,7 @@ async function commitSectionHImport(actor3, body, storeFile, progress) {
         updated: result.updated,
         skipped: result.skipped,
         errorMessage: result.errors.length ? JSON.stringify(result.errors) : null
-      }).where(eq55(importHistory.id, id));
+      }).where(eq51(importHistory.id, id));
       progress({
         historyId: id,
         processed: index3 + 1,
@@ -97466,14 +97548,14 @@ async function commitSectionHImport(actor3, body, storeFile, progress) {
         finishedAt: /* @__PURE__ */ new Date(),
         status: status2,
         errorMessage: result.errors.length ? JSON.stringify(result.errors) : null
-      }).where(eq55(importHistory.id, id));
+      }).where(eq51(importHistory.id, id));
       await tx.update(bulkImportHistory).set({
         successCount: result.created + result.updated,
         skippedCount: result.skipped,
         failedCount: failures.length,
         status: status2 === "complete" ? "completed" : status2,
         processingTimeMs: Date.now() - startedAt.getTime()
-      }).where(eq55(bulkImportHistory.biuuid, id));
+      }).where(eq51(bulkImportHistory.biuuid, id));
     });
     return result;
   } catch (error) {
@@ -97481,13 +97563,13 @@ async function commitSectionHImport(actor3, body, storeFile, progress) {
       status: "failed",
       finishedAt: /* @__PURE__ */ new Date(),
       errorMessage: "Import interrupted. Review committed row counts and validate again."
-    }).where(eq55(importHistory.id, id));
+    }).where(eq51(importHistory.id, id));
     if (bulkId) await db12.update(bulkImportHistory).set({
       status: "failed",
       successCount: result.created + result.updated,
       skippedCount: result.skipped,
       failedCount: result.failed
-    }).where(eq55(bulkImportHistory.id, bulkId));
+    }).where(eq51(bulkImportHistory.id, bulkId));
     throw error;
   } finally {
     preview.state = "done";
@@ -97500,14 +97582,14 @@ function previewErrorRows(actor3, token, vesselId) {
 // server/modules/bulk-upload/services/classRegulatoryTemplate.ts
 init_schema();
 import ExcelJS15 from "exceljs";
-import { and as and49, eq as eq56, isNull as isNull11, or as or17 } from "drizzle-orm";
+import { and as and45, eq as eq52, isNull as isNull11, or as or17 } from "drizzle-orm";
 init_db();
 async function classRegulatoryTemplate(vesselId) {
   const db12 = await getDb();
   const vessel = vesselId.trim() ? await importVessel(db12, vesselId) : void 0;
-  const masters = await db12.select().from(masterLists).where(and49(
-    eq56(masterLists.isActive, true),
-    or17(isNull11(masterLists.isDeleted), eq56(masterLists.isDeleted, false))
+  const masters = await db12.select().from(masterLists).where(and45(
+    eq52(masterLists.isActive, true),
+    or17(isNull11(masterLists.isDeleted), eq52(masterLists.isDeleted, false))
   ));
   const workbook = new ExcelJS15.Workbook();
   const sheet = workbook.addWorksheet("Classification Regulatory");
@@ -97597,7 +97679,7 @@ router14.post(`${prefix}/sheets`, upload8.single("file"), run(async (req, res) =
   await importVessel(await getDb(), req.body.vesselId);
   if (!req.file || !/\.(xlsx|xls)$/i.test(req.file.originalname)) throw new ValidationError("Upload an Excel workbook.");
   if (!await scanWorkbook(req, res)) return;
-  const workbook = XLSX5.read(req.file.buffer, { type: "buffer", bookSheets: true });
+  const workbook = XLSX6.read(req.file.buffer, { type: "buffer", bookSheets: true });
   return res.json({ sheets: workbook.SheetNames });
 }));
 router14.post(`${prefix}/dry-run`, upload8.single("file"), run(async (req, res) => {
@@ -97653,9 +97735,9 @@ data: ${JSON.stringify(data)}
 }));
 async function historyEntry(req) {
   const db12 = await getDb();
-  const [entry] = await db12.select().from(importHistory).where(and50(
-    eq57(importHistory.id, req.params.id),
-    eq57(importHistory.type, SECTION_H_IMPORT_TYPE)
+  const [entry] = await db12.select().from(importHistory).where(and46(
+    eq53(importHistory.id, req.params.id),
+    eq53(importHistory.type, SECTION_H_IMPORT_TYPE)
   ));
   if (!entry || !entry.vesselId) throw new NotFoundError("Import history not found.");
   await importVessel(db12, entry.vesselId);
@@ -97670,16 +97752,16 @@ router14.get(`${prefix}/history`, run(async (req, res) => {
   const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 50));
   const offset = Math.max(0, Number(req.query.offset) || 0);
   if (global) {
-    const rows2 = await db12.select().from(bulkImportHistory).where(and50(
-      req.query.moduleType === SECTION_H_IMPORT_TYPE ? eq57(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE) : void 0,
-      vesselId ? eq57(bulkImportHistory.vesselCode, vesselId) : void 0
+    const rows2 = await db12.select().from(bulkImportHistory).where(and46(
+      req.query.moduleType === SECTION_H_IMPORT_TYPE ? eq53(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE) : void 0,
+      vesselId ? eq53(bulkImportHistory.vesselCode, vesselId) : void 0
     )).orderBy(desc9(bulkImportHistory.uploadedAt));
     const filtered = req.query.status && req.query.status !== "all" ? rows2.filter((r) => r.status === req.query.status) : rows2;
     return res.json({ items: filtered.slice(offset, offset + limit), total: filtered.length });
   }
-  const rows = await db12.select().from(importHistory).where(and50(
-    eq57(importHistory.type, SECTION_H_IMPORT_TYPE),
-    eq57(importHistory.vesselId, vesselId)
+  const rows = await db12.select().from(importHistory).where(and46(
+    eq53(importHistory.type, SECTION_H_IMPORT_TYPE),
+    eq53(importHistory.vesselId, vesselId)
   )).orderBy(desc9(importHistory.startedAt));
   return res.json({ items: rows.slice(offset, offset + limit).map((row) => ({
     ...row,
@@ -97724,7 +97806,7 @@ router14.get(`${prefix}/history/:id/errors`, run(async (req, res) => {
   const db12 = await getDb();
   if (/^[0-9a-f-]{36}$/i.test(req.params.id)) {
     const entry = await historyEntry(req);
-    const errors = await db12.select().from(bulkImportErrors).where(eq57(bulkImportErrors.importUuid, entry.id));
+    const errors = await db12.select().from(bulkImportErrors).where(eq53(bulkImportErrors.importUuid, entry.id));
     return xlsx(
       res,
       await classRegulatoryErrorWorkbook(errors.map((e) => ({ row: e.rowNumber, errors: [e.errorDescription] }))),
@@ -97732,18 +97814,18 @@ router14.get(`${prefix}/history/:id/errors`, run(async (req, res) => {
     );
   }
   if (!/^\d+$/.test(req.params.id)) throw new NotFoundError("Import history not found.");
-  const [bulk] = await db12.select().from(bulkImportHistory).where(and50(
-    eq57(bulkImportHistory.id, Number(req.params.id)),
-    eq57(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE)
+  const [bulk] = await db12.select().from(bulkImportHistory).where(and46(
+    eq53(bulkImportHistory.id, Number(req.params.id)),
+    eq53(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE)
   ));
   if (!bulk?.vesselCode) throw new NotFoundError("Import history not found.");
   await importVessel(db12, bulk.vesselCode);
-  return res.json(await db12.select().from(bulkImportErrors).where(eq57(bulkImportErrors.importUuid, bulk.biuuid)));
+  return res.json(await db12.select().from(bulkImportErrors).where(eq53(bulkImportErrors.importUuid, bulk.biuuid)));
 }));
 router14.get(`${prefix}/history/:id/:fileType`, run(async (req, res) => {
   const entry = await historyEntry(req);
   if (!["errors", "error-report", "error"].includes(req.params.fileType)) throw new NotFoundError("Unknown report.");
-  const errors = await (await getDb()).select().from(bulkImportErrors).where(eq57(bulkImportErrors.importUuid, entry.id));
+  const errors = await (await getDb()).select().from(bulkImportErrors).where(eq53(bulkImportErrors.importUuid, entry.id));
   return xlsx(
     res,
     await classRegulatoryErrorWorkbook(errors.map((e) => ({ row: e.rowNumber, errors: [e.errorDescription] }))),
@@ -98288,7 +98370,7 @@ init_db();
 init_schema();
 init_auth();
 import OpenAI from "openai";
-import { eq as eq58, and as and51 } from "drizzle-orm";
+import { eq as eq54, and as and47 } from "drizzle-orm";
 async function loadWorkOrders(vesselId) {
   const { getWorkOrdersWithComputedStatus: getWorkOrdersWithComputedStatus2 } = await Promise.resolve().then(() => (init_workOrderService2(), workOrderService_exports));
   return getWorkOrdersWithComputedStatus2(vesselId);
@@ -100052,12 +100134,12 @@ async function executeTool(toolName, args, storage2, access2) {
             const dueDate = new Date(wo.dueDate);
             const completedDate = new Date(wo.dateCompleted);
             const days = Math.floor((completedDate.getTime() - dueDate.getTime()) / (1e3 * 60 * 60 * 24));
-            const priority = wo.jobPriority || "Unassigned";
-            if (!avgCompletionByPriority[priority]) {
-              avgCompletionByPriority[priority] = { count: 0, avgDays: 0 };
+            const priority2 = wo.jobPriority || "Unassigned";
+            if (!avgCompletionByPriority[priority2]) {
+              avgCompletionByPriority[priority2] = { count: 0, avgDays: 0 };
             }
-            avgCompletionByPriority[priority].count++;
-            avgCompletionByPriority[priority].avgDays += days;
+            avgCompletionByPriority[priority2].count++;
+            avgCompletionByPriority[priority2].avgDays += days;
           }
         }
         for (const key in avgCompletionByPriority) {
@@ -100388,7 +100470,7 @@ async function executeTool(toolName, args, storage2, access2) {
         let surveyAlerts = [];
         try {
           const db12 = await getDb();
-          const certData = await db12.select().from(vesselCertificateData).where(eq58(vesselCertificateData.vesselId, args.vesselId));
+          const certData = await db12.select().from(vesselCertificateData).where(eq54(vesselCertificateData.vesselId, args.vesselId));
           const certMasters = await db12.select().from(shipCertificatesMaster);
           const certMasterMap = new Map(certMasters.map((m) => [m.masterId, m]));
           for (const cert of certData) {
@@ -100416,8 +100498,8 @@ async function executeTool(toolName, args, storage2, access2) {
               });
             }
           }
-          const surveyData = await db12.select().from(vesselSurveyData).where(eq58(vesselSurveyData.vesselId, args.vesselId));
-          const surveyMasters = await db12.select().from(shipSurveysMaster).where(and51(eq58(shipSurveysMaster.isDeleted, false), eq58(shipSurveysMaster.isActive, true)));
+          const surveyData = await db12.select().from(vesselSurveyData).where(eq54(vesselSurveyData.vesselId, args.vesselId));
+          const surveyMasters = await db12.select().from(shipSurveysMaster).where(and47(eq54(shipSurveysMaster.isDeleted, false), eq54(shipSurveysMaster.isActive, true)));
           const surveyMasterMap = new Map(surveyMasters.map((m) => [m.masterId, m]));
           for (const survey of surveyData) {
             if (!survey.dueDate) continue;
@@ -100859,7 +100941,7 @@ init_externalApi();
 init_sync();
 init_completedWorkOrderDate();
 init_schema();
-import { sql as sql51, eq as eq59 } from "drizzle-orm";
+import { sql as sql51, eq as eq55 } from "drizzle-orm";
 function normalizeSourceDeletionState(value) {
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value === 1;
@@ -100876,7 +100958,7 @@ function getSourceDeletionState(entry) {
   return normalizeSourceDeletionState(entry?.is_deleted);
 }
 async function upsertMasterRecord(db12, table, id, insertValues, updateValues, isDeleted, stats) {
-  const existing = await db12.select({ id: table.id }).from(table).where(eq59(table.id, id)).limit(1);
+  const existing = await db12.select({ id: table.id }).from(table).where(eq55(table.id, id)).limit(1);
   await db12.insert(table).values(insertValues).onConflictDoUpdate({
     target: table.id,
     set: updateValues
@@ -101177,16 +101259,16 @@ async function syncMasters(req, res) {
     const response = await fetch(url);
     console.log(`[fetchExternal] ${endpoint} response status: ${response.status}, content-length: ${response.headers.get("content-length")}`);
     if (!response.ok) throw new Error(`Failed to fetch ${endpoint}: ${response.status}`);
-    const text10 = await response.text();
-    if (!text10 || text10.trim().length === 0) {
+    const text11 = await response.text();
+    if (!text11 || text11.trim().length === 0) {
       console.warn(`[fetchExternal] ${endpoint} returned empty response body, returning empty array`);
       return [];
     }
     let data;
     try {
-      data = JSON.parse(text10);
+      data = JSON.parse(text11);
     } catch (parseError) {
-      console.error(`[fetchExternal] Failed to parse JSON for ${endpoint}. Body preview: ${text10.substring(0, 200)}`);
+      console.error(`[fetchExternal] Failed to parse JSON for ${endpoint}. Body preview: ${text11.substring(0, 200)}`);
       throw new Error(`Invalid JSON response for ${endpoint}: ${parseError.message}`);
     }
     return data[key] || [];
@@ -101795,7 +101877,7 @@ async function repairRhTracking(req, res) {
         const storedNextDueReading = parseFloat(wo.nextDueReading || "0");
         if (storedNextDueReading !== correctNextDue) {
           if (!dryRun2) {
-            await db12.update(workOrders).set({ nextDueReading: correctNextDue.toString() }).where(eq59(workOrders.id, wo.id));
+            await db12.update(workOrders).set({ nextDueReading: correctNextDue.toString() }).where(eq55(workOrders.id, wo.id));
           }
           wosRepaired++;
           repairs.push({
@@ -101834,7 +101916,7 @@ async function repairRhTracking(req, res) {
         const storedNextDueReading = parseFloat(wo.nextDueReading || "0");
         if (storedNextDueReading !== jobLevelNextDue) {
           if (!dryRun2) {
-            await db12.update(workOrders).set({ nextDueReading: jobLevelNextDue.toString() }).where(eq59(workOrders.id, wo.id));
+            await db12.update(workOrders).set({ nextDueReading: jobLevelNextDue.toString() }).where(eq55(workOrders.id, wo.id));
           }
           wosRepaired++;
           repairs.push({
@@ -101855,7 +101937,7 @@ async function repairRhTracking(req, res) {
           await db12.update(jobs).set({
             lastDoneRH: jobLevelLastDone.toString(),
             nextDueRH: jobLevelNextDue.toString()
-          }).where(eq59(jobs.juuid, job.juuid));
+          }).where(eq55(jobs.juuid, job.juuid));
         }
         jobsRepaired++;
         repairs.push({
@@ -101912,10 +101994,10 @@ init_syncRole();
 // server/modules/access-control/repositories/viewModeRepository.ts
 init_db();
 init_schema();
-import { eq as eq60, and as and53, asc as asc11, sql as sql52 } from "drizzle-orm";
+import { eq as eq56, and as and49, asc as asc11, sql as sql52 } from "drizzle-orm";
 async function getActiveViewModes() {
   const db12 = await getDb();
-  return db12.select().from(viewModesMaster).where(and53(eq60(viewModesMaster.isDeleted, false), eq60(viewModesMaster.isActive, true))).orderBy(asc11(viewModesMaster.sortOrder), asc11(viewModesMaster.code));
+  return db12.select().from(viewModesMaster).where(and49(eq56(viewModesMaster.isDeleted, false), eq56(viewModesMaster.isActive, true))).orderBy(asc11(viewModesMaster.sortOrder), asc11(viewModesMaster.code));
 }
 async function getRolesWithMappings() {
   const db12 = await getDb();
@@ -101926,11 +102008,11 @@ async function getRolesWithMappings() {
     viewModeCode: roleViewModeMapping.viewModeCode
   }).from(admnRoleMaster).leftJoin(
     roleViewModeMapping,
-    and53(
+    and49(
       sql52`${roleViewModeMapping.roleRuid} = ${admnRoleMaster.ruid}::text`,
-      eq60(roleViewModeMapping.isDeleted, false)
+      eq56(roleViewModeMapping.isDeleted, false)
     )
-  ).where(and53(eq60(admnRoleMaster.isActive, true), eq60(admnRoleMaster.isDeleted, false))).orderBy(asc11(admnRoleMaster.roletype), asc11(admnRoleMaster.assignedRole));
+  ).where(and49(eq56(admnRoleMaster.isActive, true), eq56(admnRoleMaster.isDeleted, false))).orderBy(asc11(admnRoleMaster.roletype), asc11(admnRoleMaster.assignedRole));
   return rows;
 }
 async function getActiveRoleByTypeAndName(roletype, assignedRole) {
@@ -101940,11 +102022,11 @@ async function getActiveRoleByTypeAndName(roletype, assignedRole) {
     assignedRole: admnRoleMaster.assignedRole,
     roletype: admnRoleMaster.roletype
   }).from(admnRoleMaster).where(
-    and53(
-      eq60(admnRoleMaster.roletype, roletype),
-      eq60(admnRoleMaster.assignedRole, assignedRole),
-      eq60(admnRoleMaster.isActive, true),
-      eq60(admnRoleMaster.isDeleted, false)
+    and49(
+      eq56(admnRoleMaster.roletype, roletype),
+      eq56(admnRoleMaster.assignedRole, assignedRole),
+      eq56(admnRoleMaster.isActive, true),
+      eq56(admnRoleMaster.isDeleted, false)
     )
   ).limit(1);
   return rows[0];
@@ -101956,10 +102038,10 @@ async function getActiveRoleByRuid(roleRuid) {
     assignedRole: admnRoleMaster.assignedRole,
     roletype: admnRoleMaster.roletype
   }).from(admnRoleMaster).where(
-    and53(
+    and49(
       sql52`${admnRoleMaster.ruid}::text = ${roleRuid}`,
-      eq60(admnRoleMaster.isActive, true),
-      eq60(admnRoleMaster.isDeleted, false)
+      eq56(admnRoleMaster.isActive, true),
+      eq56(admnRoleMaster.isDeleted, false)
     )
   ).limit(1);
   return rows[0];
@@ -101967,7 +102049,7 @@ async function getActiveRoleByRuid(roleRuid) {
 async function getMappingByRoleRuid(roleRuid) {
   const db12 = await getDb();
   const rows = await db12.select().from(roleViewModeMapping).where(
-    and53(eq60(roleViewModeMapping.roleRuid, roleRuid), eq60(roleViewModeMapping.isDeleted, false))
+    and49(eq56(roleViewModeMapping.roleRuid, roleRuid), eq56(roleViewModeMapping.isDeleted, false))
   ).limit(1);
   return rows[0];
 }
@@ -101985,7 +102067,7 @@ async function upsertMapping(roleRuid, viewModeCode, updatedByUuid) {
 }
 async function softDeleteMapping(roleRuid, updatedByUuid) {
   const db12 = await getDb();
-  await db12.update(roleViewModeMapping).set({ isDeleted: true, updatedByUuid, updatedAt: /* @__PURE__ */ new Date() }).where(eq60(roleViewModeMapping.roleRuid, roleRuid));
+  await db12.update(roleViewModeMapping).set({ isDeleted: true, updatedByUuid, updatedAt: /* @__PURE__ */ new Date() }).where(eq56(roleViewModeMapping.roleRuid, roleRuid));
 }
 
 // server/modules/access-control/services/viewModeService.ts
@@ -103242,7 +103324,7 @@ async function getMaintenanceTrend(options2) {
     return built;
   };
   const bucketIndex = /* @__PURE__ */ new Map();
-  const months = buckets.map((b) => {
+  const months2 = buckets.map((b) => {
     const datum = emptyMonthDatum(b.year, b.monthIndex0);
     bucketIndex.set(b.key, datum);
     return datum;
@@ -103274,10 +103356,10 @@ async function getMaintenanceTrend(options2) {
     else if (status2 === "Overdue") datum.overdue += 1;
     else datum.outstanding += 1;
   }
-  months.forEach(finalizePercentages);
-  const current = months[months.length - 1]?.outstandingPercent ?? 0;
-  const prev = months[months.length - 2]?.outstandingPercent ?? 0;
-  return { months, delta: current - prev };
+  months2.forEach(finalizePercentages);
+  const current = months2[months2.length - 1]?.outstandingPercent ?? 0;
+  const prev = months2[months2.length - 2]?.outstandingPercent ?? 0;
+  return { months: months2, delta: current - prev };
 }
 
 // server/modules/dashboard/services/woStatusByPeriodService.ts
@@ -104400,21 +104482,21 @@ init_permissions();
 // server/modules/noon-report/repositories/noonReportRepository.ts
 init_db();
 init_schema();
-import { eq as eq64, and as and56, desc as desc10 } from "drizzle-orm";
+import { eq as eq60, and as and52, desc as desc10 } from "drizzle-orm";
 async function getNoonReports(filters) {
   const db12 = await getDb();
   let query = db12.select().from(nrNoonReports).orderBy(desc10(nrNoonReports.reportDate));
   const conditions = [];
-  if (filters.vesselId) conditions.push(eq64(nrNoonReports.vesselId, filters.vesselId));
-  if (filters.status) conditions.push(eq64(nrNoonReports.status, filters.status));
+  if (filters.vesselId) conditions.push(eq60(nrNoonReports.vesselId, filters.vesselId));
+  if (filters.status) conditions.push(eq60(nrNoonReports.status, filters.status));
   if (conditions.length > 0) {
-    return db12.select().from(nrNoonReports).where(and56(...conditions)).orderBy(desc10(nrNoonReports.reportDate)).limit(filters.limit || 100);
+    return db12.select().from(nrNoonReports).where(and52(...conditions)).orderBy(desc10(nrNoonReports.reportDate)).limit(filters.limit || 100);
   }
   return db12.select().from(nrNoonReports).orderBy(desc10(nrNoonReports.reportDate)).limit(filters.limit || 100);
 }
 async function getNoonReportById(id) {
   const db12 = await getDb();
-  const result = await db12.select().from(nrNoonReports).where(eq64(nrNoonReports.id, id)).limit(1);
+  const result = await db12.select().from(nrNoonReports).where(eq60(nrNoonReports.id, id)).limit(1);
   return result[0] || null;
 }
 async function createNoonReport(data) {
@@ -104427,7 +104509,7 @@ async function createNoonReport(data) {
 }
 async function updateNoonReport(id, data) {
   const db12 = await getDb();
-  const result = await db12.update(nrNoonReports).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq64(nrNoonReports.id, id)).returning();
+  const result = await db12.update(nrNoonReports).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq60(nrNoonReports.id, id)).returning();
   return result[0];
 }
 async function submitNoonReport(id, submittedBy) {
@@ -104437,27 +104519,27 @@ async function submitNoonReport(id, submittedBy) {
     submittedAt: /* @__PURE__ */ new Date(),
     submittedBy,
     updatedAt: /* @__PURE__ */ new Date()
-  }).where(eq64(nrNoonReports.id, id)).returning();
+  }).where(eq60(nrNoonReports.id, id)).returning();
   return result[0];
 }
 async function deleteNoonReport(id) {
   const db12 = await getDb();
-  await db12.delete(nrNoonReports).where(and56(eq64(nrNoonReports.id, id), eq64(nrNoonReports.status, "draft")));
+  await db12.delete(nrNoonReports).where(and52(eq60(nrNoonReports.id, id), eq60(nrNoonReports.status, "draft")));
 }
 async function saveDraft(id, data) {
   const db12 = await getDb();
-  const result = await db12.update(nrNoonReports).set({ ...data, draftSavedAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq64(nrNoonReports.id, id)).returning();
+  const result = await db12.update(nrNoonReports).set({ ...data, draftSavedAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq60(nrNoonReports.id, id)).returning();
   return result[0];
 }
 async function getFuelRobByVessel(vesselId) {
   const db12 = await getDb();
-  return db12.select().from(nrFuelRob).where(eq64(nrFuelRob.vesselId, vesselId));
+  return db12.select().from(nrFuelRob).where(eq60(nrFuelRob.vesselId, vesselId));
 }
 async function upsertFuelRob(vesselId, fuelType, currentRob, reportId) {
   const db12 = await getDb();
-  const existing = await db12.select().from(nrFuelRob).where(and56(eq64(nrFuelRob.vesselId, vesselId), eq64(nrFuelRob.fuelType, fuelType))).limit(1);
+  const existing = await db12.select().from(nrFuelRob).where(and52(eq60(nrFuelRob.vesselId, vesselId), eq60(nrFuelRob.fuelType, fuelType))).limit(1);
   if (existing.length > 0) {
-    await db12.update(nrFuelRob).set({ currentRob: String(currentRob), updatedAt: /* @__PURE__ */ new Date(), lastReportId: reportId }).where(and56(eq64(nrFuelRob.vesselId, vesselId), eq64(nrFuelRob.fuelType, fuelType)));
+    await db12.update(nrFuelRob).set({ currentRob: String(currentRob), updatedAt: /* @__PURE__ */ new Date(), lastReportId: reportId }).where(and52(eq60(nrFuelRob.vesselId, vesselId), eq60(nrFuelRob.fuelType, fuelType)));
   } else {
     await db12.insert(nrFuelRob).values({
       vesselId,
@@ -104469,23 +104551,23 @@ async function upsertFuelRob(vesselId, fuelType, currentRob, reportId) {
 }
 async function getLastNReports(vesselId, n) {
   const db12 = await getDb();
-  return db12.select().from(nrNoonReports).where(and56(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(desc10(nrNoonReports.reportDate)).limit(n);
+  return db12.select().from(nrNoonReports).where(and52(eq60(nrNoonReports.vesselId, vesselId), eq60(nrNoonReports.status, "submitted"))).orderBy(desc10(nrNoonReports.reportDate)).limit(n);
 }
 
 // server/modules/noon-report/services/noonReportService.ts
 init_db();
 init_schema();
-import { eq as eq68, and as and59, desc as desc13, asc as asc12, isNull as isNull13, count as count2 } from "drizzle-orm";
+import { eq as eq64, and as and55, desc as desc13, asc as asc12, isNull as isNull13, count as count2 } from "drizzle-orm";
 
 // server/modules/noon-report/services/calculationEngine.ts
 init_db();
 init_schema();
-import { eq as eq67, and as and58, desc as desc12, gte as gte6, lte as lte3 } from "drizzle-orm";
+import { eq as eq63, and as and54, desc as desc12, gte as gte6, lte as lte3 } from "drizzle-orm";
 
 // server/modules/noon-report/utils/existingDataAdapter.ts
 init_db();
 init_schema();
-import { eq as eq65, sql as sql54 } from "drizzle-orm";
+import { eq as eq61, sql as sql54 } from "drizzle-orm";
 async function getVesselById(vesselId) {
   const db12 = await getDb();
   const result = await db12.execute(
@@ -104515,7 +104597,7 @@ async function getVesselDwt(vesselId) {
 init_fuelConversionFactors();
 async function adjustRobForBunker(vesselId, fuelType, deltaMt) {
   const db12 = await getDb();
-  const rows = await db12.select().from(nrFuelRob).where(and58(eq67(nrFuelRob.vesselId, vesselId), eq67(nrFuelRob.fuelType, fuelType))).limit(1);
+  const rows = await db12.select().from(nrFuelRob).where(and54(eq63(nrFuelRob.vesselId, vesselId), eq63(nrFuelRob.fuelType, fuelType))).limit(1);
   if (rows.length === 0) {
     const newRob = Math.max(0, deltaMt);
     await db12.insert(nrFuelRob).values({
@@ -104527,7 +104609,7 @@ async function adjustRobForBunker(vesselId, fuelType, deltaMt) {
   } else {
     const current = Number(rows[0].currentRob) || 0;
     const updated = Math.max(0, current + deltaMt);
-    await db12.update(nrFuelRob).set({ currentRob: String(updated), updatedAt: /* @__PURE__ */ new Date() }).where(and58(eq67(nrFuelRob.vesselId, vesselId), eq67(nrFuelRob.fuelType, fuelType)));
+    await db12.update(nrFuelRob).set({ currentRob: String(updated), updatedAt: /* @__PURE__ */ new Date() }).where(and54(eq63(nrFuelRob.vesselId, vesselId), eq63(nrFuelRob.fuelType, fuelType)));
   }
 }
 var PHASE1_STEPS = ["rollingAverages", "ciiTracking", "eeoi"];
@@ -104572,7 +104654,7 @@ async function computeRollingAveragesAndEndurance(report) {
     const cons3 = last3.map((r) => getReportConsumption(r, fuelType)).filter((v) => v !== null);
     const avg7Day = cons7.length > 0 ? cons7.reduce((a, b) => a + b, 0) / cons7.length : null;
     const avg3Day = cons3.length > 0 ? cons3.reduce((a, b) => a + b, 0) / cons3.length : null;
-    const robRows = await db12.select().from(nrFuelRob).where(and58(eq67(nrFuelRob.vesselId, report.vesselId), eq67(nrFuelRob.fuelType, fuelType))).limit(1);
+    const robRows = await db12.select().from(nrFuelRob).where(and54(eq63(nrFuelRob.vesselId, report.vesselId), eq63(nrFuelRob.fuelType, fuelType))).limit(1);
     const robRow = robRows[0] ?? null;
     const currentRob = robRow !== null ? Math.max(0, toNum3(robRow.currentRob) ?? 0) : null;
     let enduranceDays = null;
@@ -104588,7 +104670,7 @@ async function computeRollingAveragesAndEndurance(report) {
         avg7Day: avg7Day !== null ? String(avg7Day) : null,
         enduranceDays: enduranceDays !== null ? String(enduranceDays) : null,
         enduranceNm: enduranceNM !== null ? String(enduranceNM) : null
-      }).where(and58(eq67(nrFuelRob.vesselId, report.vesselId), eq67(nrFuelRob.fuelType, fuelType)));
+      }).where(and54(eq63(nrFuelRob.vesselId, report.vesselId), eq63(nrFuelRob.fuelType, fuelType)));
     } else if (avg7Day !== null) {
       await db12.insert(nrFuelRob).values({
         vesselId: report.vesselId,
@@ -104609,9 +104691,9 @@ async function computeCiiTracking(report) {
   const yearStart = `${year2}-01-01`;
   const yearEnd = `${year2}-12-31`;
   const yearReports = await db12.select().from(nrNoonReports).where(
-    and58(
-      eq67(nrNoonReports.vesselId, report.vesselId),
-      eq67(nrNoonReports.status, "submitted"),
+    and54(
+      eq63(nrNoonReports.vesselId, report.vesselId),
+      eq63(nrNoonReports.status, "submitted"),
       gte6(nrNoonReports.reportDate, yearStart),
       lte3(nrNoonReports.reportDate, yearEnd)
     )
@@ -104638,7 +104720,7 @@ async function computeCiiTracking(report) {
     const refLine = computeCiiRefLine(dwt);
     ciiRating = assignCiiRating(aer, refLine);
   }
-  const existing = await db12.select().from(nrCiiTracking).where(and58(eq67(nrCiiTracking.vesselId, report.vesselId), eq67(nrCiiTracking.year, year2))).limit(1);
+  const existing = await db12.select().from(nrCiiTracking).where(and54(eq63(nrCiiTracking.vesselId, report.vesselId), eq63(nrCiiTracking.year, year2))).limit(1);
   const previousCiiRating = existing[0]?.ciiRating ?? null;
   if (existing.length > 0) {
     await db12.update(nrCiiTracking).set({
@@ -104649,7 +104731,7 @@ async function computeCiiTracking(report) {
       previousCiiRating,
       // store old rating before overwriting
       updatedAt: /* @__PURE__ */ new Date()
-    }).where(and58(eq67(nrCiiTracking.vesselId, report.vesselId), eq67(nrCiiTracking.year, year2)));
+    }).where(and54(eq63(nrCiiTracking.vesselId, report.vesselId), eq63(nrCiiTracking.year, year2)));
   } else {
     await db12.insert(nrCiiTracking).values({
       vesselId: report.vesselId,
@@ -104680,9 +104762,9 @@ async function computeEeoi(report) {
     }
   }
   const eeoi = totalCo2Mt / (cargoMt * distanceSailed);
-  const existing = await db12.select().from(nrVoyageLegs).where(and58(eq67(nrVoyageLegs.vesselId, report.vesselId), eq67(nrVoyageLegs.voyageNo, voyageNo))).limit(1);
+  const existing = await db12.select().from(nrVoyageLegs).where(and54(eq63(nrVoyageLegs.vesselId, report.vesselId), eq63(nrVoyageLegs.voyageNo, voyageNo))).limit(1);
   if (existing.length > 0) {
-    await db12.update(nrVoyageLegs).set({ eeoi: String(eeoi), updatedAt: /* @__PURE__ */ new Date() }).where(eq67(nrVoyageLegs.id, existing[0].id));
+    await db12.update(nrVoyageLegs).set({ eeoi: String(eeoi), updatedAt: /* @__PURE__ */ new Date() }).where(eq63(nrVoyageLegs.id, existing[0].id));
   } else {
     await db12.insert(nrVoyageLegs).values({
       vesselId: report.vesselId,
@@ -104709,7 +104791,7 @@ function getReportConsumption(report, fuelType) {
 }
 async function getLastNSubmitted(vesselId, n) {
   const db12 = await getDb();
-  return db12.select().from(nrNoonReports).where(and58(eq67(nrNoonReports.vesselId, vesselId), eq67(nrNoonReports.status, "submitted"))).orderBy(desc12(nrNoonReports.reportDate)).limit(n);
+  return db12.select().from(nrNoonReports).where(and54(eq63(nrNoonReports.vesselId, vesselId), eq63(nrNoonReports.status, "submitted"))).orderBy(desc12(nrNoonReports.reportDate)).limit(n);
 }
 function toNum3(val) {
   if (val === null || val === void 0 || val === "") return null;
@@ -104782,7 +104864,7 @@ async function updateFuelRobFromReport(report) {
 }
 async function getFuelDashboard(vesselId) {
   const db12 = await getDb();
-  const robRecords = await db12.select().from(nrFuelRob).where(eq68(nrFuelRob.vesselId, vesselId));
+  const robRecords = await db12.select().from(nrFuelRob).where(eq64(nrFuelRob.vesselId, vesselId));
   const robByFuelType = {};
   const enduranceDaysByFuel = {};
   const avg7DayByFuel = {};
@@ -104813,11 +104895,11 @@ async function getFuelDashboard(vesselId) {
     recommendedBunker = minBunkerToNextPort * (1 + BUNKER_SAFETY_MARGIN_PCT / 100);
   }
   const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
-  const ciiRows = await db12.select().from(nrCiiTracking).where(and59(eq68(nrCiiTracking.vesselId, vesselId), eq68(nrCiiTracking.year, currentYear))).limit(1);
+  const ciiRows = await db12.select().from(nrCiiTracking).where(and55(eq64(nrCiiTracking.vesselId, vesselId), eq64(nrCiiTracking.year, currentYear))).limit(1);
   const ciiTracking = ciiRows[0] ?? null;
   const dwt = await getVesselDwt(vesselId);
   const ciiRefLine = dwt !== null ? computeCiiRefLine(dwt) : null;
-  const last30Raw = await db12.select().from(nrNoonReports).where(and59(eq68(nrNoonReports.vesselId, vesselId), eq68(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(30);
+  const last30Raw = await db12.select().from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(30);
   const last30 = [...last30Raw].reverse().map((r) => {
     const hfo = toNum4(r.hfoConsumption) ?? 0;
     const lsmgo = toNum4(r.lsmgoConsumption) ?? 0;
@@ -104847,7 +104929,7 @@ async function getFuelDashboard(vesselId) {
     vlsfoConsumption: nrNoonReports.vlsfoConsumption,
     lpgConsumption: nrNoonReports.lpgConsumption,
     reportDate: nrNoonReports.reportDate
-  }).from(nrNoonReports).where(and59(eq68(nrNoonReports.vesselId, vesselId), eq68(nrNoonReports.status, "submitted"))).orderBy(asc12(nrNoonReports.reportDate));
+  }).from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(asc12(nrNoonReports.reportDate));
   const speedConsumptionData = allReports.flatMap((r) => {
     const speed = toNum4(r.speed);
     if (speed === null) return [];
@@ -104881,7 +104963,7 @@ async function getVesselKPIs(vesselId) {
 }
 async function getActiveAlerts(vesselId) {
   const db12 = await getDb();
-  return db12.select().from(nrAlerts).where(and59(eq68(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt))).orderBy(desc13(nrAlerts.createdAt));
+  return db12.select().from(nrAlerts).where(and55(eq64(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt))).orderBy(desc13(nrAlerts.createdAt));
 }
 async function getAllAlerts(vesselId, page4, limit) {
   const db12 = await getDb();
@@ -104889,8 +104971,8 @@ async function getAllAlerts(vesselId, page4, limit) {
   const safePage = Math.max(1, page4);
   const offset = (safePage - 1) * safeLimit;
   const [data, totalRows] = await Promise.all([
-    db12.select().from(nrAlerts).where(eq68(nrAlerts.vesselId, vesselId)).orderBy(desc13(nrAlerts.createdAt)).limit(safeLimit).offset(offset),
-    db12.select({ total: count2() }).from(nrAlerts).where(eq68(nrAlerts.vesselId, vesselId))
+    db12.select().from(nrAlerts).where(eq64(nrAlerts.vesselId, vesselId)).orderBy(desc13(nrAlerts.createdAt)).limit(safeLimit).offset(offset),
+    db12.select({ total: count2() }).from(nrAlerts).where(eq64(nrAlerts.vesselId, vesselId))
   ]);
   const total = totalRows[0]?.total ?? 0;
   return {
@@ -104903,28 +104985,28 @@ async function getAllAlerts(vesselId, page4, limit) {
 }
 async function getActiveAlertCount(vesselId) {
   const db12 = await getDb();
-  const rows = await db12.select({ total: count2() }).from(nrAlerts).where(and59(eq68(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
+  const rows = await db12.select({ total: count2() }).from(nrAlerts).where(and55(eq64(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
   return rows[0]?.total ?? 0;
 }
 async function acknowledgeAlert(alertId, acknowledgedBy) {
   const db12 = await getDb();
-  const existing = await db12.select({ id: nrAlerts.id }).from(nrAlerts).where(eq68(nrAlerts.id, alertId)).limit(1);
+  const existing = await db12.select({ id: nrAlerts.id }).from(nrAlerts).where(eq64(nrAlerts.id, alertId)).limit(1);
   if (existing.length === 0) return null;
-  const updated = await db12.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy }).where(eq68(nrAlerts.id, alertId)).returning();
+  const updated = await db12.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy }).where(eq64(nrAlerts.id, alertId)).returning();
   return updated[0] ?? null;
 }
 async function getFleetSummary(vesselIds) {
   const db12 = await getDb();
   const results = [];
   for (const vesselId of vesselIds) {
-    const latestReports = await db12.select().from(nrNoonReports).where(and59(eq68(nrNoonReports.vesselId, vesselId), eq68(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(1);
+    const latestReports = await db12.select().from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(1);
     const latest = latestReports[0] ?? null;
-    const allReports = await db12.select().from(nrNoonReports).where(eq68(nrNoonReports.vesselId, vesselId));
+    const allReports = await db12.select().from(nrNoonReports).where(eq64(nrNoonReports.vesselId, vesselId));
     const totalReports = allReports.length;
     const submittedReports = allReports.filter((r) => r.status === "submitted").length;
-    const alertRows = await db12.select({ total: count2() }).from(nrAlerts).where(and59(eq68(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
+    const alertRows = await db12.select({ total: count2() }).from(nrAlerts).where(and55(eq64(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
     const activeAlerts = alertRows[0]?.total ?? 0;
-    const robRows = await db12.select().from(nrFuelRob).where(eq68(nrFuelRob.vesselId, vesselId));
+    const robRows = await db12.select().from(nrFuelRob).where(eq64(nrFuelRob.vesselId, vesselId));
     const totalHfoRob = toNum4(robRows.find((r) => r.fuelType === "HFO")?.currentRob) ?? 0;
     const totalAllRob = robRows.reduce((acc, r) => acc + (toNum4(r.currentRob) ?? 0), 0);
     const avg7Day = robRows.reduce((acc, r) => acc + (toNum4(r.avg7Day) ?? 0), 0) || null;
@@ -104963,16 +105045,16 @@ function round4(n) {
 // server/modules/noon-report/repositories/bunkerRepository.ts
 init_db();
 init_schema();
-import { eq as eq69, and as and60, desc as desc14, sum } from "drizzle-orm";
+import { eq as eq65, and as and56, desc as desc14, sum } from "drizzle-orm";
 async function getBunkerRecords(filters) {
   const db12 = await getDb();
-  const conditions = [eq69(nrBunkerRecords.vesselId, filters.vesselId)];
-  if (filters.voyageNo) conditions.push(eq69(nrBunkerRecords.voyageNo, filters.voyageNo));
-  return db12.select().from(nrBunkerRecords).where(and60(...conditions)).orderBy(desc14(nrBunkerRecords.bunkeredDate));
+  const conditions = [eq65(nrBunkerRecords.vesselId, filters.vesselId)];
+  if (filters.voyageNo) conditions.push(eq65(nrBunkerRecords.voyageNo, filters.voyageNo));
+  return db12.select().from(nrBunkerRecords).where(and56(...conditions)).orderBy(desc14(nrBunkerRecords.bunkeredDate));
 }
 async function getBunkerRecordById(id) {
   const db12 = await getDb();
-  const rows = await db12.select().from(nrBunkerRecords).where(eq69(nrBunkerRecords.id, id)).limit(1);
+  const rows = await db12.select().from(nrBunkerRecords).where(eq65(nrBunkerRecords.id, id)).limit(1);
   return rows[0] ?? null;
 }
 async function createBunkerRecord(data) {
@@ -104982,22 +105064,22 @@ async function createBunkerRecord(data) {
 }
 async function updateBunkerRecord(id, data) {
   const db12 = await getDb();
-  const rows = await db12.update(nrBunkerRecords).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq69(nrBunkerRecords.id, id)).returning();
+  const rows = await db12.update(nrBunkerRecords).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq65(nrBunkerRecords.id, id)).returning();
   return rows[0] ?? null;
 }
 async function deleteBunkerRecord(id) {
   const db12 = await getDb();
-  await db12.delete(nrBunkerRecords).where(eq69(nrBunkerRecords.id, id));
+  await db12.delete(nrBunkerRecords).where(eq65(nrBunkerRecords.id, id));
 }
 async function getBunkerCostSummary(vesselId, voyageNo) {
   const db12 = await getDb();
-  const conditions = [eq69(nrBunkerRecords.vesselId, vesselId)];
-  if (voyageNo) conditions.push(eq69(nrBunkerRecords.voyageNo, voyageNo));
+  const conditions = [eq65(nrBunkerRecords.vesselId, vesselId)];
+  if (voyageNo) conditions.push(eq65(nrBunkerRecords.voyageNo, voyageNo));
   const rows = await db12.select({
     fuelType: nrBunkerRecords.fuelType,
     totalQuantityMt: sum(nrBunkerRecords.quantityMt),
     totalCost: sum(nrBunkerRecords.totalCost)
-  }).from(nrBunkerRecords).where(and60(...conditions)).groupBy(nrBunkerRecords.fuelType);
+  }).from(nrBunkerRecords).where(and56(...conditions)).groupBy(nrBunkerRecords.fuelType);
   return rows.map((r) => ({
     fuelType: r.fuelType,
     totalQuantityMt: r.totalQuantityMt ?? "0",
@@ -105154,8 +105236,8 @@ Submitted at: ${report.submittedAt ? new Date(report.submittedAt).toISOString() 
 `.trim();
 }
 function buildReportHtml(report, vesselName) {
-  const text10 = buildReportText(report, vesselName);
-  const escaped = text10.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const text11 = buildReportText(report, vesselName);
+  const escaped = text11.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return `<!DOCTYPE html>
 <html><head><meta charset="UTF-8" />
 <style>
@@ -105512,7 +105594,7 @@ init_middleware();
 init_auth();
 init_permissions();
 import { Router as Router29 } from "express";
-import { and as and63, desc as desc15, eq as eq74, isNull as isNull14 } from "drizzle-orm";
+import { and as and59, desc as desc15, eq as eq70, isNull as isNull14 } from "drizzle-orm";
 
 // server/modules/approvals/approvalDiagnosticsController.ts
 init_permissions();
@@ -105527,7 +105609,7 @@ init_approvalNotifier();
 init_schema();
 init_postgresClient();
 init_asyncLocalStorage();
-import { and as and62, eq as eq72 } from "drizzle-orm";
+import { and as and58, eq as eq68 } from "drizzle-orm";
 var db8 = () => {
   const ctx = getCurrentTenantContext();
   return ctx ? ctx.db : getPostgresClient().db;
@@ -105540,7 +105622,7 @@ async function listSubmittedChangeRequests() {
     targetType: changeRequest.targetType,
     targetId: changeRequest.targetId,
     vesselId: changeRequest.vesselId
-  }).from(changeRequest).where(eq72(changeRequest.status, "submitted"));
+  }).from(changeRequest).where(eq68(changeRequest.status, "submitted"));
 }
 async function listWorkOrdersAwaitingApproval() {
   return db8().select({
@@ -105549,7 +105631,7 @@ async function listWorkOrdersAwaitingApproval() {
     workOrderNo: workOrders.workOrderNo,
     jobTitle: workOrders.jobTitle,
     vesselId: workOrders.vesselId
-  }).from(workOrders).where(eq72(workOrders.status, "Awaiting Office Approval"));
+  }).from(workOrders).where(eq68(workOrders.status, "Awaiting Office Approval"));
 }
 async function listOpenApprovalDefects() {
   const rows = await db8().select({
@@ -105565,7 +105647,7 @@ async function listOpenApprovalDefects() {
   return rows.filter((r) => r.isDeleted !== true);
 }
 async function listActiveVessels() {
-  return db8().select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and62(eq72(vessels.isActive, true), eq72(vessels.isDeleted, false)));
+  return db8().select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and58(eq68(vessels.isActive, true), eq68(vessels.isDeleted, false)));
 }
 
 // server/modules/approvals/approvalDiagnosticsService.ts
@@ -105762,7 +105844,7 @@ init_notificationSchema();
 init_schema();
 init_postgresClient();
 init_asyncLocalStorage();
-import { eq as eq73 } from "drizzle-orm";
+import { eq as eq69 } from "drizzle-orm";
 var db9 = () => {
   const ctx = getCurrentTenantContext();
   return ctx ? ctx.db : getPostgresClient().db;
@@ -105770,7 +105852,7 @@ var db9 = () => {
 async function setApprovalEmailEnabled(enabled, actor3) {
   const before = (await db9().select({ id: companyApprovalSettings.id }).from(companyApprovalSettings).limit(1))[0];
   if (before) {
-    await db9().update(companyApprovalSettings).set({ approvalEmailEnabled: enabled, updatedBy: actor3, updatedAt: /* @__PURE__ */ new Date() }).where(eq73(companyApprovalSettings.id, before.id));
+    await db9().update(companyApprovalSettings).set({ approvalEmailEnabled: enabled, updatedBy: actor3, updatedAt: /* @__PURE__ */ new Date() }).where(eq69(companyApprovalSettings.id, before.id));
   } else {
     await db9().insert(companyApprovalSettings).values({ singletonKey: "ACTIVE", approvalEmailEnabled: enabled, updatedBy: actor3 });
   }
@@ -105792,7 +105874,7 @@ router28.get("/approvals/config", asyncHandler(async (_req, res) => {
 router28.get("/approvals/notifications", asyncHandler(async (req, res) => {
   const userUuid = me(req);
   const unreadOnly = String(req.query.unread ?? "") === "1";
-  const where = unreadOnly ? and63(eq74(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)) : eq74(approvalNotifications.userUuid, userUuid);
+  const where = unreadOnly ? and59(eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)) : eq70(approvalNotifications.userUuid, userUuid);
   const rows = await db10().select().from(approvalNotifications).where(where).orderBy(desc15(approvalNotifications.createdAt)).limit(50);
   res.json(rows);
 }));
@@ -105833,17 +105915,17 @@ router28.post("/approvals/withdrawals", asyncHandler(createWithdrawal));
 router28.get("/approvals/withdrawals", asyncHandler(listWithdrawals2));
 router28.get("/approvals/notifications/count", asyncHandler(async (req, res) => {
   const userUuid = me(req);
-  const rows = await db10().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and63(eq74(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)));
+  const rows = await db10().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and59(eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)));
   res.json({ count: rows.length });
 }));
 router28.patch("/approvals/notifications/:anuuid/read", asyncHandler(async (req, res) => {
   const userUuid = me(req);
-  const updated = await db10().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and63(eq74(approvalNotifications.anuuid, req.params.anuuid), eq74(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
+  const updated = await db10().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and59(eq70(approvalNotifications.anuuid, req.params.anuuid), eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
   res.json({ success: true, updated: updated.length });
 }));
 router28.post("/approvals/notifications/read-all", asyncHandler(async (req, res) => {
   const userUuid = me(req);
-  const updated = await db10().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and63(eq74(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
+  const updated = await db10().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and59(eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
   res.json({ success: true, updated: updated.length });
 }));
 var routes_default27 = router28;
@@ -105931,7 +106013,7 @@ init_masterUserRepository();
 // server/modules/forms-master/repositories/formsMasterRepository.ts
 init_schema();
 init_storage();
-import { and as and64, asc as asc13, desc as desc16, eq as eq75, ilike as ilike4, or as or18, sql as sql56, count as count3 } from "drizzle-orm";
+import { and as and60, asc as asc13, desc as desc16, eq as eq71, ilike as ilike4, or as or18, sql as sql56, count as count3 } from "drizzle-orm";
 import { v4 as uuid4, v5 } from "uuid";
 
 // shared/certificates/companyGroupLabels.ts
@@ -106004,30 +106086,30 @@ async function record(tx, table, identity, before, after, actor3, action, outbou
   }
 }
 async function activeGroup(tx, id) {
-  const [row] = await tx.select().from(pmsFormGroups).where(eq75(pmsFormGroups.fguuid, id));
+  const [row] = await tx.select().from(pmsFormGroups).where(eq71(pmsFormGroups.fguuid, id));
   if (!row || row.isDeleted) catalogueError("Select an active Group", 400);
   return row;
 }
 async function activeParents(tx, groupUuid, categoryUuid) {
   const group = await activeGroup(tx, groupUuid);
-  const [category] = await tx.select().from(pmsFormCategories).where(eq75(pmsFormCategories.fcuuid, categoryUuid));
+  const [category] = await tx.select().from(pmsFormCategories).where(eq71(pmsFormCategories.fcuuid, categoryUuid));
   if (!category || category.isDeleted || category.groupUuid !== groupUuid)
     catalogueError("Select an active Category belonging to the selected Group", 400);
   return { group, category };
 }
 async function lookupApproverRoles(conn) {
   const db12 = conn ?? await storage.getFormsMasterDatabase();
-  const query = db12.select({ ruid: admnRoleMaster.ruid, assignedRole: admnRoleMaster.assignedRole }).from(admnRoleMaster).where(and64(eq75(admnRoleMaster.isActive, true), sql56`coalesce(${admnRoleMaster.isDeleted}, false) = false`)).orderBy(asc13(admnRoleMaster.assignedRole));
+  const query = db12.select({ ruid: admnRoleMaster.ruid, assignedRole: admnRoleMaster.assignedRole }).from(admnRoleMaster).where(and60(eq71(admnRoleMaster.isActive, true), sql56`coalesce(${admnRoleMaster.isDeleted}, false) = false`)).orderBy(asc13(admnRoleMaster.assignedRole));
   return conn ? query.for("share") : query;
 }
 async function listGroups(showDeleted = false) {
-  return (await storage.getFormsMasterDatabase()).select().from(pmsFormGroups).where(showDeleted ? void 0 : eq75(pmsFormGroups.isDeleted, false)).orderBy(asc13(pmsFormGroups.displayOrder), asc13(pmsFormGroups.groupCode));
+  return (await storage.getFormsMasterDatabase()).select().from(pmsFormGroups).where(showDeleted ? void 0 : eq71(pmsFormGroups.isDeleted, false)).orderBy(asc13(pmsFormGroups.displayOrder), asc13(pmsFormGroups.groupCode));
 }
 async function listCategories(groupUuid, showDeleted = false) {
-  return (await storage.getFormsMasterDatabase()).select().from(pmsFormCategories).where(and64(groupUuid ? eq75(pmsFormCategories.groupUuid, groupUuid) : void 0, showDeleted ? void 0 : eq75(pmsFormCategories.isDeleted, false))).orderBy(asc13(pmsFormCategories.displayOrder), asc13(pmsFormCategories.categoryNo));
+  return (await storage.getFormsMasterDatabase()).select().from(pmsFormCategories).where(and60(groupUuid ? eq71(pmsFormCategories.groupUuid, groupUuid) : void 0, showDeleted ? void 0 : eq71(pmsFormCategories.isDeleted, false))).orderBy(asc13(pmsFormCategories.displayOrder), asc13(pmsFormCategories.categoryNo));
 }
 async function listVessels() {
-  return (await storage.getFormsMasterDatabase()).select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and64(eq75(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).orderBy(asc13(vessels.name));
+  return (await storage.getFormsMasterDatabase()).select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and60(eq71(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).orderBy(asc13(vessels.name));
 }
 var selection = {
   fmuuid: pmsFormsMaster.fmuuid,
@@ -106057,15 +106139,15 @@ var selection = {
 async function listRecords(input) {
   const db12 = await storage.getFormsMasterDatabase();
   const search = `%${input.search.replace(/[\\%_]/g, "\\$&")}%`;
-  const condition = and64(
-    input.showDeleted === "true" ? void 0 : eq75(pmsFormsMaster.isDeleted, false),
+  const condition = and60(
+    input.showDeleted === "true" ? void 0 : eq71(pmsFormsMaster.isDeleted, false),
     input.search ? or18(ilike4(pmsFormsMaster.formId, search), ilike4(pmsFormsMaster.formName, search), ilike4(pmsFormsMaster.companyFormName, search), ilike4(pmsFormGroups.groupName, search), ilike4(pmsFormGroups.groupCode, search), ilike4(pmsFormCategories.categoryName, search)) : void 0,
-    input.groupUuid ? eq75(pmsFormsMaster.groupUuid, input.groupUuid) : void 0,
-    input.categoryUuid ? eq75(pmsFormsMaster.categoryUuid, input.categoryUuid) : void 0,
-    input.scope ? eq75(pmsFormsMaster.scope, input.scope) : void 0,
-    input.vesselId ? eq75(pmsFormsMaster.vesselId, input.vesselId) : void 0,
-    input.pre ? eq75(pmsFormsMaster.woPreApproval, input.pre === "true") : void 0,
-    input.post ? eq75(pmsFormsMaster.woPostApproval, input.post === "true") : void 0
+    input.groupUuid ? eq71(pmsFormsMaster.groupUuid, input.groupUuid) : void 0,
+    input.categoryUuid ? eq71(pmsFormsMaster.categoryUuid, input.categoryUuid) : void 0,
+    input.scope ? eq71(pmsFormsMaster.scope, input.scope) : void 0,
+    input.vesselId ? eq71(pmsFormsMaster.vesselId, input.vesselId) : void 0,
+    input.pre ? eq71(pmsFormsMaster.woPreApproval, input.pre === "true") : void 0,
+    input.post ? eq71(pmsFormsMaster.woPostApproval, input.post === "true") : void 0
   );
   const sorts = {
     formId: pmsFormsMaster.formId,
@@ -106080,26 +106162,26 @@ async function listRecords(input) {
     actions: pmsFormsMaster.isDeleted
   };
   return db12.transaction(async (tx) => {
-    const [{ total }] = await tx.select({ total: count3() }).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq75(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq75(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq75(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition);
-    const records2 = await tx.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq75(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq75(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq75(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition).orderBy((input.direction === "desc" ? desc16 : asc13)(sorts[input.sort]), asc13(pmsFormsMaster.fmuuid)).limit(input.pageSize).offset((input.page - 1) * input.pageSize);
+    const [{ total }] = await tx.select({ total: count3() }).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq71(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq71(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq71(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition);
+    const records2 = await tx.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq71(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq71(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq71(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition).orderBy((input.direction === "desc" ? desc16 : asc13)(sorts[input.sort]), asc13(pmsFormsMaster.fmuuid)).limit(input.pageSize).offset((input.page - 1) * input.pageSize);
     return { records: records2, total, page: input.page, pageSize: input.pageSize };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 async function getRecord(id) {
   const db12 = await storage.getFormsMasterDatabase();
-  const [row] = await db12.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq75(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq75(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq75(vessels.vuuid, pmsFormsMaster.vesselId)).where(eq75(pmsFormsMaster.fmuuid, id));
+  const [row] = await db12.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq71(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq71(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq71(vessels.vuuid, pmsFormsMaster.vesselId)).where(eq71(pmsFormsMaster.fmuuid, id));
   if (!row) catalogueError("Form not found", 404);
   return row;
 }
 async function saveForm(input, actor3, id) {
   return catalogueTransaction(async (tx) => {
-    const before = id ? (await tx.select().from(pmsFormsMaster).where(eq75(pmsFormsMaster.fmuuid, id)))[0] : null;
+    const before = id ? (await tx.select().from(pmsFormsMaster).where(eq71(pmsFormsMaster.fmuuid, id)))[0] : null;
     if (id && !before) catalogueError("Form not found", 404);
     if (before?.isDeleted) catalogueError("Restore the form before editing");
     if (before && before.scope !== input.scope) catalogueError("Scope cannot change after creation", 400);
     const { group, category } = await activeParents(tx, input.groupUuid, input.categoryUuid);
     if (input.vesselId) {
-      const [vessel] = await tx.select().from(vessels).where(and64(eq75(vessels.vuuid, input.vesselId), eq75(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).for("share");
+      const [vessel] = await tx.select().from(vessels).where(and60(eq71(vessels.vuuid, input.vesselId), eq71(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).for("share");
       if (!vessel) catalogueError("Select an active vessel", 400);
     }
     const role = input.approverRoleRuid ? (await lookupApproverRoles(tx)).find((r) => r.ruid === input.approverRoleRuid) : null;
@@ -106107,7 +106189,7 @@ async function saveForm(input, actor3, id) {
     const data = { ...input, approverRoleLabel: role?.assignedRole ?? null, updatedByUuid: actor3, updatedAt: /* @__PURE__ */ new Date() };
     let after;
     if (before) {
-      [after] = await tx.update(pmsFormsMaster).set(data).where(eq75(pmsFormsMaster.fmuuid, before.fmuuid)).returning();
+      [after] = await tx.update(pmsFormsMaster).set(data).where(eq71(pmsFormsMaster.fmuuid, before.fmuuid)).returning();
     } else {
       await lock(tx, `form:${group.groupCode}:${category.categoryNo}`);
       const historical = await tx.select({ formId: pmsFormsMaster.formId }).from(pmsFormsMaster).where(sql56`${pmsFormsMaster.formId} ~ ${`^(VES-)?${group.groupCode}${String(category.categoryNo).padStart(2, "0")}-[0-9]+$`}`);
@@ -106120,11 +106202,11 @@ async function saveForm(input, actor3, id) {
 }
 async function changeFormDeleted(id, deleted, actor3) {
   return catalogueTransaction(async (tx) => {
-    const [before] = await tx.select().from(pmsFormsMaster).where(eq75(pmsFormsMaster.fmuuid, id));
+    const [before] = await tx.select().from(pmsFormsMaster).where(eq71(pmsFormsMaster.fmuuid, id));
     if (!before) catalogueError("Form not found", 404);
     if (before.isDeleted === deleted) return before;
     if (!deleted) await activeParents(tx, before.groupUuid, before.categoryUuid);
-    const [after] = await tx.update(pmsFormsMaster).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 }).where(eq75(pmsFormsMaster.fmuuid, id)).returning();
+    const [after] = await tx.update(pmsFormsMaster).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 }).where(eq71(pmsFormsMaster.fmuuid, id)).returning();
     await record(tx, "pms_forms_master", id, before, after, actor3, deleted ? "delete" : "restore");
     return after;
   });
@@ -106132,25 +106214,25 @@ async function changeFormDeleted(id, deleted, actor3) {
 async function saveLabel(kind, label3, actor3, id, groupUuid) {
   return catalogueTransaction(async (tx) => {
     if (kind === "group") {
-      const before2 = id ? (await tx.select().from(pmsFormGroups).where(eq75(pmsFormGroups.fguuid, id)))[0] : null;
+      const before2 = id ? (await tx.select().from(pmsFormGroups).where(eq71(pmsFormGroups.fguuid, id)))[0] : null;
       if (id && !before2) catalogueError("Group not found", 404);
       if (before2?.isDeleted) catalogueError("Restore the Group before editing");
       await lock(tx, "group");
       const all2 = await tx.select().from(pmsFormGroups);
       const data2 = { groupName: label3, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 };
-      const [after2] = before2 ? await tx.update(pmsFormGroups).set(data2).where(eq75(pmsFormGroups.fguuid, id)).returning() : await tx.insert(pmsFormGroups).values({ ...data2, fguuid: uuid4(), groupCode: nextGroupCode(all2.map((row) => row.groupCode)), displayOrder: Math.max(0, ...all2.map((row) => row.displayOrder)) + 1, createdByUuid: actor3 }).returning();
+      const [after2] = before2 ? await tx.update(pmsFormGroups).set(data2).where(eq71(pmsFormGroups.fguuid, id)).returning() : await tx.insert(pmsFormGroups).values({ ...data2, fguuid: uuid4(), groupCode: nextGroupCode(all2.map((row) => row.groupCode)), displayOrder: Math.max(0, ...all2.map((row) => row.displayOrder)) + 1, createdByUuid: actor3 }).returning();
       await record(tx, "pms_form_groups", after2.fguuid, before2, after2, actor3, before2 ? "update" : "create");
       return after2;
     }
-    const before = id ? (await tx.select().from(pmsFormCategories).where(eq75(pmsFormCategories.fcuuid, id)))[0] : null;
+    const before = id ? (await tx.select().from(pmsFormCategories).where(eq71(pmsFormCategories.fcuuid, id)))[0] : null;
     if (id && !before) catalogueError("Category not found", 404);
     if (before?.isDeleted) catalogueError("Restore the Category before editing");
     const parentId = before?.groupUuid ?? groupUuid;
     await activeGroup(tx, parentId);
     await lock(tx, `category:${parentId}`);
-    const all = await tx.select().from(pmsFormCategories).where(eq75(pmsFormCategories.groupUuid, parentId));
+    const all = await tx.select().from(pmsFormCategories).where(eq71(pmsFormCategories.groupUuid, parentId));
     const data = { categoryName: label3, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 };
-    const [after] = before ? await tx.update(pmsFormCategories).set(data).where(eq75(pmsFormCategories.fcuuid, id)).returning() : await tx.insert(pmsFormCategories).values({
+    const [after] = before ? await tx.update(pmsFormCategories).set(data).where(eq71(pmsFormCategories.fcuuid, id)).returning() : await tx.insert(pmsFormCategories).values({
       ...data,
       fcuuid: uuid4(),
       groupUuid: parentId,
@@ -106163,22 +106245,22 @@ async function saveLabel(kind, label3, actor3, id, groupUuid) {
   });
 }
 async function labelUsage(tx, kind, id) {
-  const [{ forms }] = await tx.select({ forms: count3() }).from(pmsFormsMaster).where(and64(eq75(kind === "group" ? pmsFormsMaster.groupUuid : pmsFormsMaster.categoryUuid, id), eq75(pmsFormsMaster.isDeleted, false)));
-  const [{ categories }] = kind === "group" ? await tx.select({ categories: count3() }).from(pmsFormCategories).where(and64(eq75(pmsFormCategories.groupUuid, id), eq75(pmsFormCategories.isDeleted, false))) : [{ categories: 0 }];
+  const [{ forms }] = await tx.select({ forms: count3() }).from(pmsFormsMaster).where(and60(eq71(kind === "group" ? pmsFormsMaster.groupUuid : pmsFormsMaster.categoryUuid, id), eq71(pmsFormsMaster.isDeleted, false)));
+  const [{ categories }] = kind === "group" ? await tx.select({ categories: count3() }).from(pmsFormCategories).where(and60(eq71(pmsFormCategories.groupUuid, id), eq71(pmsFormCategories.isDeleted, false))) : [{ categories: 0 }];
   return { forms, categories };
 }
 async function changeLabelDeleted(kind, id, deleted, actor3) {
   return catalogueTransaction(async (tx) => {
     const table = kind === "group" ? pmsFormGroups : pmsFormCategories;
     const identity = kind === "group" ? pmsFormGroups.fguuid : pmsFormCategories.fcuuid;
-    const [before] = await tx.select().from(table).where(eq75(identity, id));
+    const [before] = await tx.select().from(table).where(eq71(identity, id));
     if (!before) catalogueError("Label not found", 404);
     if (before.isDeleted === deleted) return before;
     if (deleted) {
       const usage = await labelUsage(tx, kind, id);
       if (usage.forms || usage.categories) catalogueError(`Cannot delete: ${usage.categories} active Categories and ${usage.forms} active Forms use this label.`);
     } else if ("groupUuid" in before) await activeGroup(tx, before.groupUuid);
-    const [after] = await tx.update(table).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 }).where(eq75(identity, id)).returning();
+    const [after] = await tx.update(table).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 }).where(eq71(identity, id)).returning();
     await record(tx, kind === "group" ? "pms_form_groups" : "pms_form_categories", id, before, after, actor3, deleted ? "delete" : "restore");
     return after;
   });
@@ -106188,14 +106270,14 @@ async function reorderLabels(kind, uuids, actor3, groupUuid) {
     if (kind === "category") await activeGroup(tx, groupUuid);
     const table = kind === "group" ? pmsFormGroups : pmsFormCategories;
     const identity = kind === "group" ? pmsFormGroups.fguuid : pmsFormCategories.fcuuid;
-    const rows = kind === "group" ? await tx.select().from(pmsFormGroups).where(eq75(pmsFormGroups.isDeleted, false)) : await tx.select().from(pmsFormCategories).where(and64(eq75(pmsFormCategories.groupUuid, groupUuid), eq75(pmsFormCategories.isDeleted, false)));
+    const rows = kind === "group" ? await tx.select().from(pmsFormGroups).where(eq71(pmsFormGroups.isDeleted, false)) : await tx.select().from(pmsFormCategories).where(and60(eq71(pmsFormCategories.groupUuid, groupUuid), eq71(pmsFormCategories.isDeleted, false)));
     const rowId = (r) => "fguuid" in r ? r.fguuid : r.fcuuid;
     if (new Set(uuids).size !== uuids.length || rows.length !== uuids.length || rows.some((r) => !uuids.includes(rowId(r))))
       catalogueError("Order must contain every active label exactly once in the selected Group", 400);
     for (const before of rows) {
       const id = rowId(before), order = uuids.indexOf(id) + 1;
       if (before.displayOrder === order) continue;
-      const [after] = await tx.update(table).set({ displayOrder: order, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 }).where(eq75(identity, id)).returning();
+      const [after] = await tx.update(table).set({ displayOrder: order, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor3 }).where(eq71(identity, id)).returning();
       await record(tx, kind === "group" ? "pms_form_groups" : "pms_form_categories", id, before, after, actor3, "reorder");
     }
     return { success: true };
@@ -106804,7 +106886,7 @@ var ALL_SEED_IDS = [
 // server/routes.ts
 init_db();
 init_schema();
-import { and as and66, eq as eq77, isNull as isNull15, sql as sql59 } from "drizzle-orm";
+import { and as and62, eq as eq73, isNull as isNull15, sql as sql59 } from "drizzle-orm";
 async function registerRoutes(app2) {
   try {
     await ensureMaintenanceHistoryImmutability();
@@ -107151,8 +107233,8 @@ async function registerRoutes(app2) {
               const repaired = await db12.update(jobs).set({
                 nextDueRH: derivedNextDueRh,
                 updatedAt: /* @__PURE__ */ new Date()
-              }).where(and66(
-                eq77(jobs.juuid, job.juuid),
+              }).where(and62(
+                eq73(jobs.juuid, job.juuid),
                 isNull15(jobs.nextDueRH),
                 sql59`${jobs.lastDoneRH} IS NOT DISTINCT FROM ${job.lastDoneRH}`
               )).returning({ nextDueRH: jobs.nextDueRH });
@@ -107198,8 +107280,8 @@ async function registerRoutes(app2) {
             rhAveragePerDay: estimate.averagePerDay === null ? null : String(estimate.averagePerDay),
             rhEstimateBasis: estimate.basis,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(and66(
-            eq77(jobs.juuid, job.juuid),
+          }).where(and62(
+            eq73(jobs.juuid, job.juuid),
             sql59`${jobs.lastDoneRH} IS NOT DISTINCT FROM ${job.lastDoneRH}`,
             sql59`${jobs.nextDueRH} IS NOT DISTINCT FROM ${effectiveNextDueRh}`,
             sql59`${jobs.rhEstimatedDueDate} IS NOT DISTINCT FROM ${job.rhEstimatedDueDate}`,

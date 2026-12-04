@@ -14,16 +14,16 @@ or versioned external metadata. No old files are converted, moved or backfilled.
   section. New forms derive a stable canonical UUID without inserting an empty
   defect. Client-authored storage keys are never accepted as a staged upload.
 - Private files use `defect-docs/<vesselUuid>/<duuid>/part-a|part-b|part-c1/<attachmentUuid>.<extension>`.
-  Local development is under `.private`; multi-tenant installations additionally
-  isolate the root by tenant. Configured private object storage uses the equivalent
-  private namespace. There is no arbitrary-path or other-directory read fallback.
+   New user uploads are under `.private`; multi-tenant installations additionally
+   isolate the root by tenant. Existing object-backed descriptors and recoverable
+   staging retain their recorded backend. There is no arbitrary-path read fallback.
 - Saving promotes immutable bytes and commits metadata, field logs, audit and
   binary queue intent in one database transaction. Filesystem/object writes
   are not falsely described as atomic with the DB. Failed saves retain staged
   recovery data; prepared orphan bytes are removed only after reference checks.
 - Saves recheck ownership, current Part A lock, Master/C1 permissions, pending
-  extension restrictions, stale record version and owning-vessel compatibility.
-  Ready pairs require external uploads; storage errors never fall back to base64.
+   extension restrictions, stale record version and defect-vessel ownership.
+   New uploads are always files; storage errors never fall back to base64.
 - Staging lasts seven days. Cleanup runs daily in the existing tenant-aware
   maintenance orchestrator. Cleanup and finalization use the same DB advisory
   lock. Cleanup rechecks defects, closure history, separate attachments, actions,
@@ -36,12 +36,17 @@ or versioned external metadata. No old files are converted, moved or backfilled.
 
 ## Access and presentation
 
-New private endpoints require a mapped verified identity; the global mock role
-does not authorize them. The explicit Replit default-user adapter is development
-only and uses the configured canonical user. Configured edit/create permissions
-are enforced on new file mutations without changing the established inline route
-policy. Ship users require an active vessel assignment. Part A locks and existing
-Master/pending-extension checks are reused, not replaced.
+Form attachment endpoints use the established defect request identity/rank and
+daily-operation permission policy. They do not impose a second verified-token
+identity, `master_users` mapping/type match, or database user-vessel assignment.
+Global authentication and tenant routing remain unchanged. Existing UI vessel
+filtering remains browser-side; it is not a server security boundary. Part A locks
+and Master/pending-extension rules remain. Administrative transfer reports/retries
+keep their separate verified/mapped identity and Office-administrator restrictions.
+
+There is no browser readiness endpoint or schema/storage admission preflight in
+upload/save. Deployment must apply migration 191; actual database and file failures
+are returned to the user. A successful migration does not select a storage backend.
 
 View/download resolves exact same-defect/section/attachment metadata and checks
 canonical key ownership and SHA-256. Legacy inline files remain readable without
@@ -52,9 +57,10 @@ failed file notes remain visible. Export does not save the defect.
 
 ## Compatibility and status contract
 
-The M2 binary does **not** advertise `defect_files_v1`. Normal installations keep
-inline new A/B uploads and C1 unavailable. The full authenticated transfer and
-automatic owning-vessel readiness evaluation belong to M3.
+The current form always stages new A/B/C1 files locally; legacy inline attachments
+remain readable but new Base64 is rejected. The authenticated transfer protocol
+described in M3 independently holds unsupported sync metadata/files. Its readiness
+is not a prerequisite for opening attachment controls or saving a local file.
 
 Authenticated peer snapshots use existing `sync_settings` rows under
 `defects_peer_report:<instance-id>`. They are installation-local, non-editable,

@@ -5,9 +5,9 @@ migration, table, manual feature gate, environment activation switch, or vessel
 allowlist. Migration `191_defect_part_c_attachments.sql` remains the only SQL
 migration for this change. There is no migration 192.
 
-## Readiness and authentication
+## Sync readiness and authentication
 
-- Each installation checks its actual database for `defects.part_c_attachments`.
+- For sync compatibility, each installation checks its database for `defects.part_c_attachments`.
   It also probes its configured private backend by writing, reading and removing
   a small private canary. Backend probe results are cached for at most one minute.
 - Ship initiates `/technical/api/sync/defects/handshake` using the existing sync
@@ -29,13 +29,14 @@ migration for this change. There is no migration 192.
   “Ready” means a fresh authenticated report, not proof of a live connection.
   Observed verification failure or an authenticated older client revokes trust
   immediately. Only a fresh authenticated report restores it.
-- Report changes and trust revocations are audited. There is no toggle to enable
-  either external storage or C1. Both derive from the same per-vessel result.
-  Other vessels' updates do not activate an unreported vessel.
+- Report changes and trust revocations are audited. There is no manual toggle.
+  The per-vessel result controls compatibility for sync, not the form's upload UI.
 
-When not ready, new A/B uploads retain the legacy inline route. C1 upload remains
-unavailable with “Part C1 will be available after this vessel's software update.”
-Existing files remain viewable; loss of readiness never deletes metadata/files.
+Form uploads in A/B/C1 always stage private local files, independently of peer
+readiness. There is no form readiness GET or repeated local schema/storage
+admission probe in upload/save. New Base64 uploads are not accepted. Loss of sync
+compatibility holds transfer without hiding form controls or deleting files.
+Actual storage/database errors still fail the operation with an error.
 
 ## Metadata safety
 
