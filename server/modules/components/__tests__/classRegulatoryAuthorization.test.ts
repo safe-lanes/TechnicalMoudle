@@ -19,6 +19,8 @@ vi.mock("../../../storage", () => ({ storage: permissions }));
 vi.mock("../services/classRegulatoryService", () => ({
   ...service, ClassRegulatoryValidationError: class extends Error {},
 }));
+const attachmentService = vi.hoisted(() => ({ list: vi.fn(), upload: vi.fn(), mutate: vi.fn(), download: vi.fn() }));
+vi.mock("../services/sectionHAttachmentService", () => attachmentService);
 vi.mock("../controllers/componentController", () => ({
   updateSortOrder: vi.fn(), listByVessel: vi.fn(), getDetails: vi.fn(), listAll: vi.fn(), create: vi.fn(),
   update: vi.fn(), remove: vi.fn(), inactivate: vi.fn(),
@@ -159,8 +161,69 @@ describe("Section H actual route authorization (no production database)", () => 
     expect((await fetch(root + "/component", { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
     expect(service.listClassEntries).not.toHaveBeenCalled();
   });
-  it("refuses conflicting identity and treats lookup outages as infrastructure failures", async () => {
-    expect((await fetch(root + "/component", { headers: { ...headers, "x-user-id": "someone-else" } })).status).toBe(403);
+  it("no longer rejects a differing forwarded identity and keeps the verified actor", async () => {
+    for (const overrides of [
+      { "x-user-id": "someone-else" }, { "x-user-role": "Sail Admin" }, { "x-user-type": "Ship" },
+    ]) {
+      service.listClassEntries.mockClear(); service.componentClassAccess.mockClear();
+      const response = await fetch(root + "/component", { headers: { ...headers, ...overrides } });
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain("does not match the verified session");
+      expect(service.listClassEntries.mock.calls[0][1]).toMatchObject({ userId: id, role: "Editor", userType: "Office", identityMode: "verified" });
+      expect((await fetch(root + "/component/access", { headers: { ...headers, ...overrides } })).status).toBe(200);
+      expect(service.componentClassAccess.mock.calls[0][1]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+    }
+  });
+  it("attributes Office writes to the verified user, not conflicting headers", async () => {
+    const conflicting = { ...headers, "x-user-id": "someone-else", "x-user-role": "Sail Admin", "x-user-type": "Ship" };
+    for (const [method, suffix] of actions) expect((await fetch(root + suffix, {
+      method, headers: conflicting, body: JSON.stringify({ componentId: "c" }),
+    })).status).toBe(method === "POST" && suffix === "" ? 201 : 200);
+    expect(service.createClassEntry.mock.calls[0][2]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+    for (const call of service.mutateClassEntry.mock.calls) expect(call[3]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+  });
+  it("never lets Office-looking headers upgrade a verified Ship session", async () => {
+    serverVerified = { userId: id, role: "Vessel User", userType: "Ship", missing: [] };
+    const officeLooking = { ...headers, "x-user-role": "Sail Admin", "x-user-type": "Office" };
+    for (const [method, suffix] of actions) expect((await fetch(root + suffix, {
+      method, headers: officeLooking, body: JSON.stringify({ componentId: "c" }),
+    })).status).toBe(403);
+    expect(service.createClassEntry).not.toHaveBeenCalled();
+    expect(service.mutateClassEntry).not.toHaveBeenCalled();
+    // Ship reads still go through the existing enforcing Component view permission.
+    permissions.getRoleMenuPermissions.mockResolvedValue([{ menuMuid: "m", canView: false, canEdit: false }]);
+    expect((await fetch(root + "/component", { headers: officeLooking })).status).toBe(403);
+    expect(service.listClassEntries).not.toHaveBeenCalled();
+  });
+  it("serves Section H attachments with conflicting headers using the verified actor", async () => {
+    const entry = "22222222-2222-4222-8222-222222222222", file = "33333333-3333-4333-8333-333333333333";
+    const base = root.replace("/component-class-regulatory", `/section-h-entries/${entry}/attachments`);
+    const conflicting = { "x-user-id": "someone-else", "x-user-role": "Sail Admin", "x-user-type": "Ship" };
+    attachmentService.list.mockResolvedValue({ files: [] });
+    attachmentService.upload.mockResolvedValue({ ccrauuid: file });
+    attachmentService.mutate.mockResolvedValue({ ccrauuid: file });
+    attachmentService.download.mockResolvedValue({ bytes: Buffer.from("%PDF"), name: "a.pdf", type: "application/pdf" });
+    expect((await fetch(base, { headers: conflicting })).status).toBe(200);
+    const body = new FormData();
+    body.append("attachmentUuid", file); body.append("file", new Blob(["%PDF"]), "a.pdf");
+    expect((await fetch(base, { method: "POST", headers: conflicting, body })).status).toBe(201);
+    expect((await fetch(`${base}/${file}/download`, { headers: conflicting })).status).toBe(200);
+    expect((await fetch(`${base}/${file}`, { method: "DELETE", headers: conflicting })).status).toBe(200);
+    expect((await fetch(`${base}/${file}/restore`, { method: "POST", headers: conflicting })).status).toBe(200);
+    const verified = { userId: id, role: "Editor", userType: "Office", identityMode: "verified" };
+    expect(attachmentService.list.mock.calls[0][1]).toMatchObject(verified);
+    expect(attachmentService.upload.mock.calls[0][3]).toMatchObject(verified);
+    expect(attachmentService.download.mock.calls[0][2]).toMatchObject(verified);
+    for (const call of attachmentService.mutate.mock.calls) expect(call[3]).toMatchObject(verified);
+  });
+  it("still refuses Ship attachment writes when headers look like Office", async () => {
+    serverVerified = { userId: id, role: "Vessel User", userType: "Ship", missing: [] };
+    const base = root.replace("/component-class-regulatory", "/section-h-entries/22222222-2222-4222-8222-222222222222/attachments");
+    const officeLooking = { "x-user-role": "Sail Admin", "x-user-type": "Office" };
+    expect((await fetch(`${base}/33333333-3333-4333-8333-333333333333`, { method: "DELETE", headers: officeLooking })).status).toBe(403);
+    expect(attachmentService.mutate).not.toHaveBeenCalled();
+  });
+  it("treats lookup outages as infrastructure failures", async () => {
     serverVerified = { userId: id, role: null, userType: "Office", missing: ["role"] };
     identity.mapped.mockRejectedValue(new Error("database password must not be exposed"));
     const response = await fetch(root + "/component", { headers });
@@ -211,12 +274,12 @@ describe("Section H actual route authorization (no production database)", () => 
     expect(await response.json()).toMatchObject({ code: "IDENTITY_UNAVAILABLE" });
     expect(service.listClassEntries).not.toHaveBeenCalled();
   });
-  it("permits unconfigured Office roles but still refuses role-forged callers", async () => {
+  it("permits unconfigured Office roles and never adopts a forged forwarded role", async () => {
     permissions.getRoleByName.mockResolvedValue(null);
     expect((await fetch(root + "/1/restore", { method: "POST", headers, body: "{}" })).status).toBe(200);
     service.mutateClassEntry.mockClear();
-    expect((await fetch(root + "/1", { method: "DELETE", headers: { ...headers, "x-user-role": "Sail Admin" } })).status).toBe(403);
-    expect(service.mutateClassEntry).not.toHaveBeenCalled();
+    expect((await fetch(root + "/1", { method: "DELETE", headers: { ...headers, "x-user-role": "Sail Admin" } })).status).toBe(200);
+    expect(service.mutateClassEntry.mock.calls[0][3]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
   });
   const defaultUser = createDefaultDevelopmentUser();
   const developmentHeaders = {
@@ -292,5 +355,37 @@ describe("Section H actual route authorization (no production database)", () => 
       headers: { ...developmentHeaders, authorization: "Bearer stale-profile-token" }, body: JSON.stringify({ componentId: "c" }),
     })).status).toBe(201);
     expect(service.createClassEntry.mock.calls[0][2].identityMode).toBe("replit-default");
+  });
+});
+
+describe("Section H bulk-import identity chain with conflicting forwarded headers", () => {
+  let bulkServer: Server, bulkRoot: string, verified: any;
+  beforeAll(async () => {
+    const { requireSectionHIdentity, requireSectionHOffice } = await import("../services/classRegulatoryAccess");
+    const app = express();
+    app.use((req: any, _res, next) => {
+      req.user = { userUuid: id, role: "Sail Admin", vesselId: null };
+      req.rbac = { role: req.header("x-user-role"), userType: req.header("x-user-type"), source: "forwarded" };
+      req.verifiedUser = verified;
+      next();
+    });
+    // Same middleware chain the Section H bulk router applies to its prefix.
+    app.use("/bulk/class-regulatory", requireSectionHIdentity, requireSectionHOffice);
+    app.get("/bulk/class-regulatory/probe", (req: any, res) => res.json(req.sectionHActor));
+    bulkServer = await new Promise<Server>(resolve => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    bulkRoot = `http://127.0.0.1:${(bulkServer.address() as any).port}/bulk/class-regulatory/probe`;
+  });
+  afterAll(() => new Promise<void>((resolve, reject) => bulkServer.close(error => error ? reject(error) : resolve())));
+  it("accepts a verified Office session and keeps its identity", async () => {
+    verified = { userId: id, role: "Editor", userType: "Office", missing: [] };
+    const response = await fetch(bulkRoot, { headers: { "x-user-id": "someone-else", "x-user-role": "Sail Admin", "x-user-type": "Ship" } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ userId: id, role: "Editor", userType: "Office", identityMode: "verified" });
+  });
+  it("still refuses a verified Ship session with Office-looking headers", async () => {
+    verified = { userId: id, role: "Vessel User", userType: "Ship", missing: [] };
+    const response = await fetch(bulkRoot, { headers: { "x-user-role": "Sail Admin", "x-user-type": "Office" } });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "OFFICE_SESSION_REQUIRED" });
   });
 });

@@ -35,12 +35,31 @@ describe("Section H verified Office entitlement", () => {
       user: { userUuid: "default-mock-id" }, headers: {}, rbac: { source: "none", role: null, userType: null },
     })).userId).toBe(id);
   });
-  it("rejects forged roles, type and canonical identity", () => {
+  it("keeps verified claims authoritative when forwarded identity differs", () => {
     for (const verifiedUser of [
       { userId: id, role: "Other", userType: "Office", missing: [] },
       { userId: "different", role: "Editor", userType: "Office", missing: [] },
       { userId: id, role: "Editor", userType: "Ship", missing: [] },
+    ]) expect(verifiedSectionHActor(request({ verifiedUser }))).toEqual({
+      userId: verifiedUser.userId, role: verifiedUser.role, userType: verifiedUser.userType, canEdit: false, identityMode: "verified",
+    });
+  });
+  it.each([
+    ["x-user-id", "someone-else"], ["x-user-role", "Sail Admin"], ["x-user-type", "Ship"],
+    ["x-user-role", encodeURIComponent("Super Admin")], ["x-user-id", "%E0%A4%A"],
+  ])("ignores a differing %s header (%s) and returns the verified actor", (name, value) => {
+    const actor = verifiedSectionHActor(request({ headers: { "x-user-id": id, "x-user-role": "Editor", "x-user-type": "Office", [name]: value } }));
+    expect(actor).toEqual({ userId: id, role: "Editor", userType: "Office", canEdit: false, identityMode: "verified" });
+  });
+  it("ignores conflicting forwarded middleware role/type", () => {
+    const actor = verifiedSectionHActor(request({ rbac: { source: "forwarded", role: "Sail Admin", userType: "Ship" } }));
+    expect(actor).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+  });
+  it("still rejects incomplete verified identities", () => {
+    for (const verifiedUser of [
       { userId: id, role: "Editor", userType: null, missing: ["userType"] },
+      { userId: id, role: null, userType: "Office", missing: ["role"] },
+      { userId: null, role: "Editor", userType: "Office", missing: ["id"] },
     ]) expect(() => verifiedSectionHActor(request({ verifiedUser }))).toThrow();
   });
   it("never gives Ship an edit bypass", async () => {

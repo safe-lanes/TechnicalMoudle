@@ -30,18 +30,7 @@ export function verifiedSectionHActor(req: SectionHRequest): SectionHActor {
   if (req.rbac?.source === "mock" || !verified?.userId || !verified.role || !verified.userType) {
     throw new ForbiddenError("A verified integrated user session is required for Classification & Regulatory Data.");
   }
-  const header = (name: string) => {
-    const raw = req.headers?.[name];
-    if (typeof raw !== "string" || !raw.trim()) return null;
-    try { return decodeURIComponent(raw).trim(); } catch { return raw.trim(); }
-  };
-  if ((header("x-user-id") && header("x-user-id") !== verified.userId) ||
-      (header("x-user-role") && header("x-user-role") !== verified.role) ||
-      (header("x-user-type") && header("x-user-type") !== verified.userType) ||
-      (req.rbac?.source === "forwarded" &&
-        ((req.rbac.role && req.rbac.role !== verified.role) || (req.rbac.userType && req.rbac.userType !== verified.userType)))) {
-    throw new ForbiddenError("The forwarded identity does not match the verified session. Please sign in again.");
-  }
+  // Forwarded x-user-* headers are informational only; the verified claims below are authoritative.
   // The configured SAILERP id claim is the canonical master_users.id contract.
   // Never substitute req.user.userUuid (which can be the default mock or a browser header).
   return { userId: verified.userId, role: verified.role, userType: verified.userType, canEdit: false, identityMode: "verified" };
