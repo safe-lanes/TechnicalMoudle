@@ -19,7 +19,9 @@ export function formHelperSupported(): boolean {
 
 /**
  * Starts the helper. A web page cannot ask Windows whether a link type is registered, so the page watches whether
- * it loses focus (Word or the helper's window coming up) within a few seconds; if not, it offers the installer.
+ * it loses focus (Word or the helper's window coming up) within a few seconds; if not, it lists what to check. The
+ * browser's own "Open SAIL Form Helper?" question does not take the focus away, so the hint must not claim the
+ * helper is missing (it may simply be waiting for that answer).
  */
 export async function openFormInHelper(wofuuid: string, toast: Toast, onDone?: () => unknown): Promise<void> {
   if (!formHelperSupported()) {
@@ -49,11 +51,11 @@ export async function openFormInHelper(wofuuid: string, toast: Toast, onDone?: (
     frame.remove();
     if (!left) {
       toast({
-        title: "SAIL Form Helper does not seem to be installed on this PC",
-        description: "Install it once from the form's \"Install SAIL Form Helper\" link, then press Open / Edit again. \"Cannot open in Word?\" also lets you download and upload the form.",
+        title: "Word or Excel did not open?",
+        description: "If the browser is asking to open SAIL Form Helper, choose Open. If nothing happened: close any copy of this form that is already open in Word or Excel and press Open / Edit again; on a PC used for the first time, install the helper from the form's \"Install SAIL Form Helper\" link. \"Cannot open in Word?\" lets you download and upload the form instead.",
       });
     }
-  }, 4000);
+  }, 8000);
   // The saved form appears after the user saves in Word; refresh the list when the user comes back to this page.
   const onFocus = () => { window.removeEventListener("focus", onFocus); void onDone?.(); };
   window.addEventListener("focus", onFocus);

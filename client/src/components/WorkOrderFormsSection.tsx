@@ -201,7 +201,7 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
           <Download className="mr-1 h-4 w-4" />Download</Button>}
       </div>
       {form.state === "blank" && form.can.edit && <p className="text-xs text-muted-foreground">Open the form, fill it and press Save in Word or Excel. Then press Mark form as completed.</p>}
-      {form.can.edit && formHelperSupported() && <p className="text-xs text-muted-foreground">First time on this PC? <a href={FORM_HELPER_INSTALL_URL} className="text-blue-700 underline" data-testid="link-install-helper">Install SAIL Form Helper</a>, run the downloaded file once, then press Open / Edit. Windows may show a warning for the installer; this is expected.</p>}
+      {form.can.edit && formHelperSupported() && <p className="text-xs text-muted-foreground">First time on this PC? <a href={FORM_HELPER_INSTALL_URL} className="text-blue-700 underline" data-testid="link-install-helper">Install SAIL Form Helper</a>, run the downloaded file once, then press Open / Edit. Windows may show a warning for the installer; this is expected. Close any copy of this form already open in Word or Excel before pressing Open / Edit.</p>}
       {form.state === "draft" && form.can.complete && <p className="text-xs text-muted-foreground">The form is saved as a draft. It counts as attached only after Mark form as completed.</p>}
 
       {discarding && <div className="rounded-md border border-destructive/30 p-3">
