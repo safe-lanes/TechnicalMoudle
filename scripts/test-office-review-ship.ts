@@ -208,6 +208,16 @@ async function cleanupShore() {
   check('office: role 1 approves → recorded, review not complete', a1.json?.viaWorkflow === true && a1.json?.reviewComplete === false, a1.text.slice(0, 200));
   await sync('S4-partial');
   check('vessel: still Pending Office Review after a partial approval', shipWoStatus(wo1.wouuid) === 'Pending Office Review');
+  // 4-Dec-2026: the work order is locked for the crew while the office reviews it.
+  const codeOf = (r: any) => r.json?.details?.code ?? r.json?.code;
+  const edit = await call(SHIP, 'PATCH', `/work-orders/${wo1.id}`, { workCarriedOut: `${TAG} changed during office review` }, THIRD);
+  check('vessel: Part B cannot be changed while Pending Office Review', edit.status === 400 && codeOf(edit) === 'WO_PENDING_OFFICE_REVIEW_LOCKED', edit.text.slice(0, 200));
+  const resubmit = await call(SHIP, 'PATCH', `/work-orders/${wo1.id}`, { status: 'Pending Approval', approvalAction: 'submitted' }, THIRD);
+  check('vessel: cannot be submitted again while Pending Office Review', resubmit.status === 400 && codeOf(resubmit) === 'WO_PENDING_OFFICE_REVIEW_LOCKED', resubmit.text.slice(0, 200));
+  check('vessel: still Pending Office Review and the work text unchanged', shipWoStatus(wo1.wouuid) === 'Pending Office Review'
+    && !shipSql(`SELECT coalesce(work_carried_out,'') FROM work_orders WHERE wouuid='${wo1.wouuid}'`).includes('changed during office review'));
+  const officeRaw = await call(SHORE, 'PATCH', `/work-orders/${o1.id}`, { status: 'Completed' }, ADMIN);
+  check('office: a plain save cannot complete it either (only the review decision can)', officeRaw.status === 400 && codeOf(officeRaw) === 'WO_PENDING_OFFICE_REVIEW_LOCKED', officeRaw.text.slice(0, 200));
   const a2 = await call(SHORE, 'POST', `/work-orders/${o1.id}/reviewer-approve`, { reviewerComments: `${TAG} role 2 ok` }, USER_B);
   check('office: role 2 approves → review complete', a2.json?.viaWorkflow === true && a2.json?.reviewComplete === true, a2.text.slice(0, 200));
   check('office: work order Completed', (await shoreWo(wo1.wouuid))?.status === 'Completed');
