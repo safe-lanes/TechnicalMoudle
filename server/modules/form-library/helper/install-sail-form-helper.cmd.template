@@ -33,7 +33,19 @@ reg add "HKCU\Software\Classes\sailform" /ve /d "URL:SAIL Form Helper" /f >nul
 reg add "HKCU\Software\Classes\sailform" /v "URL Protocol" /d "" /f >nul
 rem The browser shows this name in its "Open ...?" question instead of "Windows PowerShell".
 reg add "HKCU\Software\Classes\sailform\shell\open" /v "FriendlyAppName" /d "SAIL Form Helper" /f >nul
-reg add "HKCU\Software\Classes\sailform\shell\open\command" /ve /d "\"%PS%\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%DIR%\sail-form-helper.ps1\" \"%%1\"" /f >nul
+rem Started through the headless console host so no black window flashes when Open / Edit is pressed
+rem (conhost --headless: Windows 10 1809 and later). Without it, PowerShell is started directly.
+set "CH=%SystemRoot%\System32\conhost.exe"
+set "BUILD=0"
+rem "ver" prints e.g. "Microsoft Windows [Version 10.0.26200.1234]": the 6th piece is the build number.
+for /f "tokens=6 delims=.[] " %%b in ('ver') do set "BUILD=%%b"
+set "HEADLESS=0"
+if exist "%CH%" if %BUILD% GEQ 17763 set "HEADLESS=1"
+if "%HEADLESS%"=="1" (
+  reg add "HKCU\Software\Classes\sailform\shell\open\command" /ve /d "\"%CH%\" --headless \"%PS%\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%DIR%\sail-form-helper.ps1\" \"%%1\"" /f >nul
+) else (
+  reg add "HKCU\Software\Classes\sailform\shell\open\command" /ve /d "\"%PS%\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%DIR%\sail-form-helper.ps1\" \"%%1\"" /f >nul
+)
 if errorlevel 1 (
   echo.
   echo  The link type could not be registered. Ask the person who looks after this PC.
