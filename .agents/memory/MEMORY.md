@@ -11,10 +11,11 @@
 - [PMS documentation audience](pms-documentation-audience.md) — Claude has no codebase access; shared documentation must explain behaviour without source lookup.
 - [Vessel Job work-instruction PDFs](job-work-instruction-scope.md) — vessel Jobs only, stable vessel-separated paths, and sync both file metadata and PDFs.
 - [Defect PDF preservation](defect-log-pdf-preservation.md) — keep legacy layouts; individual report exports use current form values without saving.
+- [Defect attachment storage](defect-attachment-storage.md) — store new attachment bytes under `.private`, avoid Base64, and do not gate uploads on the redundant readiness preflight.
 - [Spare classification policy](spare-classification-policy.md) — approved category/quantity scope, fleet inheritance, and unresolved legacy-import exception.
 - [Stores pagination scope](stores-pagination-scope.md) — change loading only; preserve full-dataset behavior through APIs, never page-only actions or hidden full downloads.
 - [Spares pagination direction](spares-pagination-scope.md) — follow the Stores pagination structure while retaining Spares-specific business behavior.
-- [Work Order pagination direction](work-order-pagination-scope.md) — use Stores and Spares as the reference while retaining Work Order semantics.
+- [Work Order loading scope](work-order-pagination-scope.md) — application-server paging for the table only; preserve recent SQL APIs, observer, existing scopes and approved ordering.
 - [Running Hours loading scope](running-hours-loading-scope.md) — justify pagination per view; do not automatically paginate Overview or change RH business functionality.
 - [Certificates pagination scope](certificates-pagination-scope.md) — Certificates first; follow Spares loading principles without changing existing filters or exports.
 - [Survey pagination scope](survey-pagination-scope.md) — preserve existing search/filter behaviour; ordinary Survey sorting has its own scoped approval.
@@ -25,3 +26,6 @@
 - [Type-diagnostic safety gates](type-diagnostic-safety-gates.md) — scoped type fixes require stopped-workflow verification and separate, task-specific restart/completion approval.
 - [Forms Master migrations](forms-master-migration-policy.md) — all Stage 1 database migrations must be file-based and idempotent.
 - [Forms Master domain policy](forms-master-domain-policy.md) — global replication and a Replit-only AuthContext default; all other environments require real verified users.
+- [Job Department master list](job-department-master-policy.md) — vessel Add/Edit Job Department uses the Jobs/WO list, with no hardcoded fallback choices.
+- [Verification environment](verification-environment.md) — distinguish unavailable test helpers and browser/config mismatches from application regressions.
+- [Vessel-assignment check approval](vessel-assignment-check-approval.md) — get owner approval before adding server-side permission or assignment checks; state Ship/Shore effects.

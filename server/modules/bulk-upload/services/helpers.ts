@@ -6,10 +6,21 @@ export const TEMPLATE_VERSION = '2.0.0';
 export const TEMPLATE_VERSION_DATE = '2025-11-28';
 export const TEMPLATE_VERSION_CELL = '_TEMPLATE_VERSION_';
 
-export function checkTemplateVersion(worksheet: XLSX.WorkSheet): { valid: boolean; version?: string; message?: string } {
+export function checkTemplateVersion(
+  worksheet: XLSX.WorkSheet,
+  options: { scanHeader?: boolean } = {},
+): { valid: boolean; version?: string; message?: string } {
   let versionValue: string | null = null;
   
   const cellsToCheck = ['AA1', 'C1', 'Z1'];
+  // Spares metadata follows its business fields and may move as that layout evolves.
+  // Keep all other template types' existing version policy unchanged.
+  if (options.scanHeader) {
+    const range = XLSX.utils.decode_range(worksheet['!ref'] || 'A1');
+    for (let column = 0; column <= Math.min(range.e.c, 16383); column++) {
+      cellsToCheck.push(XLSX.utils.encode_cell({ r: 0, c: column }));
+    }
+  }
   for (const cellAddr of cellsToCheck) {
     const cell = worksheet[cellAddr];
     if (cell && cell.v && String(cell.v).startsWith(TEMPLATE_VERSION_CELL)) {
@@ -72,7 +83,10 @@ export function getColumnLetter(columnNumber: number): string {
  * Extract data from Excel worksheet while preserving raw numeric values for dates
  * This prevents Excel serial numbers from being auto-formatted into strings like "01-Jan-45610"
  */
-export function extractRawExcelData(worksheet: XLSX.WorkSheet): any[] {
+export function extractRawExcelData(
+  worksheet: XLSX.WorkSheet,
+  options: { skipTemplateMetadata?: boolean } = {},
+): any[] {
   const range = XLSX.utils.decode_range(worksheet['!ref'] || 'A1');
   const data: any[] = [];
   
@@ -95,6 +109,7 @@ export function extractRawExcelData(worksheet: XLSX.WorkSheet): any[] {
       const header = headers[col];
       
       if (!header) continue;
+      if (options.skipTemplateMetadata && header.startsWith(TEMPLATE_VERSION_CELL)) continue;
       
       if (cell) {
         // Preserve raw numeric values (including Excel date serials)

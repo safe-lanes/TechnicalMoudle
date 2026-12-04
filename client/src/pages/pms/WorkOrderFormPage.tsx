@@ -85,6 +85,7 @@ import { ApprovalProcessSection, useWorkOrderApprovalProcess } from "@/component
 import { WorkOrderDateInput } from "@/components/pms/WorkOrderDateInput";
 import { getLowerRunningHoursWarning, RunningHoursUpdateError } from "./runningHoursErrorFeedback";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
+import { AddJobDepartmentSelect } from "@/components/pms/AddJobDepartmentSelect";
 
 export interface HistoryWorkOrderPayload {
   template: WorkOrder;
@@ -4917,14 +4918,22 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
                 <div className="space-y-2">
                   <Label className="text-sm text-[#8798ad]" data-testid="WOF.A1.28"><Marker id="WOF.A1.28" />Department</Label>
-                  <Input
+                  {isNewJobCreation ? (
+                    <AddJobDepartmentSelect
+                      value={templateData.department}
+                      onChange={value => handleTemplateChange('department', value)}
+                      disabled={isPartAReadOnly}
+                    />
+                  ) : (
+                    <Input
                     value={templateData.department}
                     onChange={(e) => handleTemplateChange('department', e.target.value)}
                     className="text-sm"
                     placeholder="Enter department"
                     disabled={isPartAReadOnly}
                     data-testid="WOF.A1.29"
-                  />
+                    />
+                  )}
                 </div>
 
                 <div className="space-y-2">

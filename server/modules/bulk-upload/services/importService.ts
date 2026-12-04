@@ -1,9 +1,9 @@
 import { storage } from '../../../storage';
+import { parseComponentImportDate } from './componentImportDate';
 import { spareClassificationImport } from './spareClassificationImport';
 import { v4 as uuidv4 } from 'uuid';
 import { getSFIName } from '../../../utils/sfiLookup';
 import { calculateNextDueDate, normalizeDateToDDMMMYYYY } from '@shared/dateUtils';
-import { safeParseDate } from '../../running-hours/utils/rhValidation';
 import { generatePlannedWorkOrderNumber, generateUnplannedWorkOrderNumber } from '../../../utils/workOrderNumbering';
 import {
   getComponentCategory,
@@ -2938,7 +2938,8 @@ export async function createComponentFromRow(row: any, vesselId?: string) {
   const rhCounterType = (row['RH Counter Type'] || 'NOT_RH_DRIVEN').toString().toUpperCase().trim();
   const rhCounterSource = row['RH Counter Source'] || null;
   const runningHoursValue = row['Running Hours'] ? String(row['Running Hours']) : null;
-  const lastUpdatedValue = row['Last Updated'] ? normalizeDateToDDMMMYYYY(row['Last Updated']) : null;
+  const importedDate = parseComponentImportDate(row['Last Updated']);
+  const lastUpdatedValue = importedDate?.text ?? null;
   
   // Map RH fields based on Counter Type per workflow logic:
   // MASTER: rh_current_master stores actual RH value, rh_counter_source = 'SELF'
@@ -2956,12 +2957,12 @@ export async function createComponentFromRow(row: any, vesselId?: string) {
     rhCurrentMaster = runningHoursValue;
     // Use the imported reading date ("Last Updated" column), not the import-run time —
     // rhMasterUpdatedAt must hold the user date (feeds "Last Updated" + WO back-dated check).
-    rhMasterUpdatedAt = safeParseDate(lastUpdatedValue) || new Date();
+    rhMasterUpdatedAt = importedDate?.timestamp ?? new Date();
     rhMasterUpdateSource = 'IMPORT';
   } else if (rhCounterType === 'INHERITED') {
     // INHERITED components cache the RH value and reference a MASTER component
     rhCurrentInheritedCached = runningHoursValue;
-    rhInheritedUpdatedAt = safeParseDate(lastUpdatedValue) || new Date();
+    rhInheritedUpdatedAt = importedDate?.timestamp ?? new Date();
     // RH Counter Source for INHERITED should be the MASTER component's code (not 'SELF')
     rhMasterComponentId = rhCounterSource && rhCounterSource !== 'SELF' ? rhCounterSource : null;
   }
@@ -3145,7 +3146,8 @@ export async function updateComponentFromRow(componentCode: string, row: any, ve
   // Imported reading date ("Last Updated" column), parsed to a timestamp — used for
   // rh*UpdatedAt so they hold the USER date, not the import-run time. Fallback to now
   // only when the column is absent/unparseable.
-  const importedRhUpdatedAt = (row['Last Updated'] && safeParseDate(normalizeDateToDDMMMYYYY(row['Last Updated']))) || new Date();
+  const importedDate = parseComponentImportDate(row['Last Updated']);
+  const importedRhUpdatedAt = importedDate?.timestamp ?? new Date();
 
   if (rhCounterType) {
     updateData.rhCounterType = rhCounterType;
@@ -3188,7 +3190,7 @@ export async function updateComponentFromRow(componentCode: string, row: any, ve
   
   if (rhCounterSource) updateData.rhCounterSource = rhCounterSource;
   // Last Updated
-  if (row['Last Updated']) updateData.lastUpdated = normalizeDateToDDMMMYYYY(row['Last Updated']);
+  if (importedDate) updateData.lastUpdated = importedDate.text;
   // Vessel Code - CRITICAL: Update BOTH vesselId and vesselCode for consistency
   if (row['Vessel Code']) {
     updateData.vesselId = row['Vessel Code'];  // FK/reference

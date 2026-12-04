@@ -782,7 +782,6 @@ export default function DefectsLogWithTabs() {
       </div>
 
       <div className="px-4 flex-1 flex flex-col min-h-0">
-        {isFetching && <div className="text-center text-sm text-gray-500" role="status">Loading defects...</div>}
         {isError && (
           <div className="text-center py-2 text-red-600" role="alert">
             {error.message} <Button variant="outline" onClick={() => refetch()}>Retry</Button>
@@ -790,7 +789,7 @@ export default function DefectsLogWithTabs() {
         )}
         {(
           <>
-            <div className={cn("flex-1 min-h-0", isFetching && "pointer-events-none opacity-60")} aria-busy={isFetching} {...(isFetching ? { inert: '' } : {})}>
+            <div className={cn("flex-1 min-h-0", isFetching && "pointer-events-none")} aria-busy={isFetching} {...(isFetching ? { inert: '' } : {})}>
               <AgGridTable
                 rowData={paginatedDefects}
                 columnDefs={columnDefs}
@@ -800,7 +799,8 @@ export default function DefectsLogWithTabs() {
                 enableRowGrouping={true}
                 height="100%"
                 gridOptions={{
-                  domLayout: 'normal'
+                  domLayout: 'normal',
+                  loading: isFetching
                 }}
                 context={{
                   handleViewClick,

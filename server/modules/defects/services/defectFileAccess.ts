@@ -1,22 +1,41 @@
 import type { Request } from 'express';
-import { and, eq } from 'drizzle-orm';
-import { masterUserVessels } from '@shared/schema';
 import { createDefaultDevelopmentUser } from '@shared/developmentUser';
-import { getDb } from '../../../db';
 import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage';
 import { tenantConnectionManager } from '../../../utils/tenantConnectionManager';
 import { findMasterUserById } from '../../assistant-api/masterUserRepository';
 import { applyPartALock } from './defectPartALock';
 import type { DefectFileSection } from '@shared/defectAttachments';
+import { getRbacIdentity, type AuthenticatedRequest } from '../../../middleware/auth';
 
 export type DefectFileActor = {
-  userUuid: string; name: string; role: string; userType: 'Office' | 'Ship';
+  userUuid: string; name: string; role: string; userType?: 'Office' | 'Ship' | null;
   rank: string; tenant: string;
+  /** Read-only compatibility with stages bound to the old verified-token ID.
+   * Never used for new uploader, audit, or draft identity attribution. */
+  legacyVerifiedUserId?: string;
 };
 export function fileError(message: string, statusCode = 400, code = 'DEFECT_FILE_ERROR') {
   return Object.assign(new Error(message), { statusCode, code });
 }
 export async function defectFileActor(req: Request): Promise<DefectFileActor> {
+  // Same identity/rank context as normal defect writes. Global authentication
+  // and tenant routing have already run; attachments require no second mapping.
+  const user = (req as AuthenticatedRequest).user;
+  const identity = getRbacIdentity(req as AuthenticatedRequest);
+  if (!user?.userUuid) throw fileError('A defect user session is required to access attachments.', 403, 'IDENTITY_REQUIRED');
+  return {
+    userUuid: user.userUuid,
+    name: user.fullName || user.userUuid,
+    role: identity.role ?? user.role,
+    userType: identity.userType ?? user.userType,
+    rank: user.rank_name ?? '',
+    tenant: getCurrentTenantContext()?.tuid ?? 'single-tenant',
+    legacyVerifiedUserId: (req as any).verifiedUser?.userId ?? undefined,
+  };
+}
+
+/** Existing strict identity contract for peer reports and transfer administration only. */
+export async function defectFileAdminActor(req: Request): Promise<DefectFileActor> {
   const r = req as any;
   let identity = r.verifiedUser;
   let developmentRank: string | undefined;
@@ -40,14 +59,6 @@ export async function defectFileActor(req: Request): Promise<DefectFileActor> {
   };
 }
 export async function assertDefectFileAccess(actor: DefectFileActor, vessel: string, section?: DefectFileSection, current?: any) {
-  if (actor.userType === 'Ship') {
-    const db = await getDb();
-    const assigned = await db.select().from(masterUserVessels).where(and(
-      eq(masterUserVessels.userUuid, actor.userUuid), eq(masterUserVessels.vesselId, vessel),
-      eq(masterUserVessels.isActive, true),
-    )).limit(1);
-    if (!assigned.length) throw fileError('You do not have access to this vessel.', 403);
-  }
   if (section === 'part-c1' && actor.rank.trim().toLowerCase() !== 'master') {
     throw fileError('Only the Master may add closure documents.', 403);
   }

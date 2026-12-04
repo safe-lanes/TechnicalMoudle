@@ -7,9 +7,13 @@ import { defectFileCommitContext } from '../services/defectFileContext';
 
 const fixture = vi.hoisted(() => ({ db: null as any, ready: vi.fn(), local: vi.fn(), access: vi.fn(), root: `/tmp/defect-commit-${process.pid}` }));
 vi.mock('../../../db', async original => ({ ...await original<any>(), getDb: async () => fixture.db }));
-vi.mock('../services/defectFileReadiness', () => ({ getDefectFileReadiness: fixture.ready, assertLocalC1UploadAvailable: fixture.local }));
 vi.mock('../services/defectFileAccess', async original => ({ ...await original<any>(), assertDefectFileAccess: fixture.access }));
 vi.mock('../../sync/syncRole', () => ({ getEffectiveInstanceId: async () => 'SHORE-FIXTURE', isShipInstance: async () => false }));
+// Scanner policy/HTTP results have their own controller tests. This suite owns
+// real PostgreSQL rollback and disk behavior, not the external scanner service.
+vi.mock('../../../services/fileScanService', () => ({
+  assertCleanUserUpload: async () => ({ result: 'clean', scanRef: 'fixture', durationMs: 0 }),
+}));
 vi.mock('../services/defectFileStorage', async original => {
   const actual = await original<any>();
   const store = new actual.DefectFileStore(fixture.root);
@@ -90,29 +94,25 @@ describe('external defect save transaction', () => {
     await cleanupExpiredDefectStages(Date.now() + 8 * 24 * 3600_000);
     await expect(defectFileStore.read(file.fileKey, 'local')).rejects.toMatchObject({ code: 'ENOENT' });
   });
-  it.each(['unknown', 'stale', 'lost', 'expired'])('saves C1 with an %s peer while keeping sync held and A/B inline unchanged', async state => {
+  it.each(['unknown', 'stale', 'lost', 'expired'])('saves file attachments with an %s peer while keeping sync held', async state => {
     const { assertDefectEvidenceRules } = await import('../services/defectsService');
     fixture.ready.mockResolvedValue({ externalStorage: false, c1Upload: false, state, reason: 'Peer is not ready' });
     const file = await stageDefectFile(actor, { ...input, section: 'part-c1' }, pdf);
-    const inline = { id: randomUUID(), name: 'existing.pdf', size: pdf.buffer.length,
-      type: 'application/pdf', data: `data:application/pdf;base64,${pdf.buffer.toString('base64')}`, uploadedAt: new Date().toISOString() };
     const original = { vesselId: vessel, closureFiles: [], partCAttachments: [] };
     await assertDefectEvidenceRules(original, { partCAttachments: [file] });
-    const row = await withDefectFileSave({ vesselId: vessel, partCAttachments: [file],
-      attachments: [inline], partAAttachments: [{ ...inline, id: randomUUID() }], attachmentCommit: { sessionId } },
+    const row = await withDefectFileSave({ vesselId: vessel, partCAttachments: [file], attachmentCommit: { sessionId } },
     null, actor, work, (_current, normalized) => assertDefectEvidenceRules(original, normalized));
     const reloaded = (await client.query('SELECT * FROM defects WHERE duuid=$1', [row.duuid])).rows[0];
     expect(reloaded.part_c_attachments[0]).not.toHaveProperty('stagedRef');
     expect(reloaded.part_c_attachments[0]).not.toHaveProperty('data');
-    expect(reloaded.attachments).toEqual([inline]);
     expect(await defectFileStore.read(file.fileKey, 'local')).toEqual(pdf.buffer);
     expect((await client.query('SELECT * FROM sync_file_queue')).rows[0]).toMatchObject({ status: 'pending', row_uuid: row.duuid });
     const logs = await fixture.db.select().from(schema.syncFieldLog);
     expect(logs.find((log: any) => log.fieldName === 'partCAttachments').isSynced).toBe(false);
     expect(filterDefectLogs(logs, false).some(log => log.fieldName === 'partCAttachments')).toBe(false);
     expect((await client.query('SELECT * FROM audit_log')).rows).toHaveLength(1);
-    await expect(stageDefectFile(actor, input, pdf)).rejects.toMatchObject({ code: 'DEFECT_FILES_UNAVAILABLE' });
-    await expect(stageDefectFile(actor, { ...input, section: 'part-a' }, pdf)).rejects.toMatchObject({ code: 'DEFECT_FILES_UNAVAILABLE' });
+    await expect(stageDefectFile(actor, input, pdf)).resolves.toHaveProperty('storageVersion', 1);
+    await expect(stageDefectFile(actor, { ...input, section: 'part-a' }, pdf)).resolves.toHaveProperty('storageVersion', 1);
   });
   it('saves C1 without peer readiness while retaining unchanged saved A/B metadata', async () => {
     const partB = await stageDefectFile(actor, input, pdf);
@@ -128,21 +128,23 @@ describe('external defect save transaction', () => {
     expect(result.attachments).toEqual(original.attachments);
     expect(result.partCAttachments).toHaveLength(1);
   });
-  it('does not let C1 bypass a mixed staged A/B readiness failure', async () => {
+  it('commits mixed A/B and C1 without a readiness preflight', async () => {
     const b = await stageDefectFile(actor, input, pdf);
     fixture.ready.mockResolvedValue({ externalStorage: false, c1Upload: false });
     const c1 = await stageDefectFile(actor, { ...input, section: 'part-c1' }, pdf);
     await expect(withDefectFileSave({ vesselId: vessel, attachments: [b], partCAttachments: [c1],
-      attachmentCommit: { sessionId } }, null, actor, work, async () => {})).rejects.toMatchObject({ code: 'DEFECT_FILES_UNAVAILABLE' });
-    expect((await client.query('SELECT * FROM defects')).rows).toHaveLength(0);
-    expect((await client.query('SELECT * FROM sync_file_queue')).rows).toHaveLength(0);
+      attachmentCommit: { sessionId } }, null, actor, work, async () => {})).resolves.toHaveProperty('duuid');
+    expect((await client.query('SELECT * FROM defects')).rows).toHaveLength(1);
+    expect((await client.query('SELECT * FROM sync_file_queue')).rows).toHaveLength(2);
   });
-  it('retains staged files when local C1 storage fails during final commit', async () => {
+  it('retains staged files when the actual C1 file promotion fails', async () => {
     fixture.ready.mockResolvedValue({ externalStorage: false, c1Upload: false });
     const c1 = await stageDefectFile(actor, { ...input, section: 'part-c1' }, pdf);
-    fixture.local.mockResolvedValueOnce(undefined).mockRejectedValueOnce(Object.assign(new Error('Local private storage unavailable'), { code: 'C1_LOCAL_UNAVAILABLE' }));
-    await expect(withDefectFileSave({ vesselId: vessel, partCAttachments: [c1], attachmentCommit: { sessionId } },
-      null, actor, work, async () => {})).rejects.toMatchObject({ code: 'C1_LOCAL_UNAVAILABLE' });
+    const write = vi.spyOn(defectFileStore, 'write').mockRejectedValueOnce(new Error('Local private storage unavailable'));
+    try {
+      await expect(withDefectFileSave({ vesselId: vessel, partCAttachments: [c1], attachmentCommit: { sessionId } },
+        null, actor, work, async () => {})).rejects.toThrow('Local private storage unavailable');
+    } finally { write.mockRestore(); }
     expect((await client.query('SELECT * FROM defects')).rows).toHaveLength(0);
     expect((await client.query('SELECT * FROM sync_field_log')).rows).toHaveLength(0);
     expect((await client.query('SELECT * FROM sync_file_queue')).rows).toHaveLength(0);
@@ -160,13 +162,13 @@ describe('external defect save transaction', () => {
     expect(await withDefectFileSave(unchanged, unchanged, undefined, callback, async () => {})).toEqual(unchanged);
     expect(fixture.local).not.toHaveBeenCalled();
   });
-  it('rejects another form session and readiness loss before commit without losing the staged file', async () => {
+  it('rejects another form session but permits commit without readiness', async () => {
     const file = await stageDefectFile(actor, input, pdf);
     await expect(withDefectFileSave({ vesselId: vessel, attachments: [file], attachmentCommit: { sessionId: randomUUID() } },
       null, actor, work, async () => {})).rejects.toMatchObject({ statusCode: 403 });
     fixture.ready.mockResolvedValue({ externalStorage: false, c1Upload: false });
     await expect(withDefectFileSave({ vesselId: vessel, attachments: [file], attachmentCommit: { sessionId } },
-      null, actor, work, async () => {})).rejects.toMatchObject({ code: 'DEFECT_FILES_UNAVAILABLE' });
+      null, actor, work, async () => {})).resolves.toHaveProperty('duuid');
     expect(await defectFileStore.manifests('local')).toHaveLength(1);
   });
   it('rejects tampered metadata and stale records; saved external metadata cannot change under the same ID', async () => {

@@ -17,7 +17,6 @@ import { defects } from '@shared/schema';
 import { STALE_CLOSURE_MESSAGE } from '@shared/defectEvidence';
 import { isDeepStrictEqual } from 'node:util';
 import { withDefectFileSave } from './defectFileCommit';
-import { assertLocalC1UploadAvailable } from './defectFileReadiness';
 import type { DefectFileActor } from './defectFileAccess';
 import {
   apprvWorkflows, apprvWorkflowNodes, apprvNodeSlots,
@@ -715,15 +714,6 @@ export async function protectedEvidenceIds(current: any): Promise<Set<string>> {
 export async function assertDefectEvidenceRules(current: any, body: any): Promise<void> {
   if (body?.partCAttachments !== undefined && !Array.isArray(body.partCAttachments)) {
     throw Object.assign(new Error('Part C1 attachments must be a list.'), { statusCode: 400 });
-  }
-  if (Array.isArray(body?.partCAttachments)) {
-    // Preserve unchanged saved/sync-received data without requiring a peer.
-    // New or changed C1 metadata still requires operational local storage.
-    const saved = current.partCAttachments ?? [];
-    if (body.partCAttachments.some((file: any) =>
-      !saved.some((old: any) => isDeepStrictEqual(old, file)))) {
-      await assertLocalC1UploadAvailable();
-    }
   }
   if (Array.isArray(body?.closureFiles) && body.closureFiles.length > 0) {
     const allowed = new Set<string>([

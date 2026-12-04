@@ -17,7 +17,6 @@ export function componentSpareValues(
 ) {
   const values: Record<string, any> = {
     ...spare,
-    reserved: "",
     fleetEquipmentCode: component.fleetEquipmentCode ?? "",
     fleetEquipmentName: component.fleetEquipmentName ?? "",
     componentCode: component.componentCode,

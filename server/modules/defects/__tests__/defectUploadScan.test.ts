@@ -11,7 +11,6 @@ vi.mock('../services/defectFileAccess', () => ({
   fileError: (message: string, statusCode = 400, code = 'DEFECT_FILE_ERROR') =>
     Object.assign(new Error(message), { statusCode, code }),
 }));
-vi.mock('../services/defectFileReadiness', () => ({ assertLocalC1UploadAvailable: fake.ready }));
 vi.mock('../services/defectFileStorage', () => ({
   defectFileStore: { write: fake.write, remove: fake.remove, backend: fake.backend },
   fileHash: (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex'),
@@ -53,7 +52,7 @@ describe('Defects shore upload scan before staging (no DB or real storage)', () 
   it.each(DEFECT_SECTIONS)('%s saves the same bytes and manifest only after a clean result', async section => {
     fake.fetch.mockImplementation(async () => {
       expect(fake.access).toHaveBeenCalled();
-      expect(fake.ready).toHaveBeenCalled();
+      expect(fake.ready).not.toHaveBeenCalled();
       expect(fake.write).not.toHaveBeenCalled();
       return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
     });
@@ -110,13 +109,11 @@ describe('Defects shore upload scan before staging (no DB or real storage)', () 
       .rejects.toMatchObject({ statusCode: 503, code: 'FILE_SCAN_UNAVAILABLE', reason: 'SCANNER_TIMEOUT' });
     expect(fake.write).not.toHaveBeenCalled();
   });
-  it('keeps existing access, vessel, signature and readiness checks ahead of scanning', async () => {
+  it('keeps existing section access, vessel and signature checks ahead of scanning', async () => {
     fake.access.mockRejectedValueOnce(new Error('denied'));
     await expect(stageDefectFile(actor, input, pdf)).rejects.toThrow('denied');
     await expect(stageDefectFile(actor, input, pdf, { vesselId: 'other' })).rejects.toMatchObject({ statusCode: 403 });
     await expect(stageDefectFile(actor, input, { ...pdf, buffer: Buffer.from('invalid') })).rejects.toThrow('content');
-    fake.ready.mockRejectedValueOnce(new Error('not ready'));
-    await expect(stageDefectFile(actor, input, pdf)).rejects.toThrow('not ready');
     expect(fake.fetch).not.toHaveBeenCalled(); expect(fake.write).not.toHaveBeenCalled();
   });
   it('leaves ship uploads unchanged even without scanner configuration (installation, not user type)', async () => {

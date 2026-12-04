@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, CircleHelp, RefreshCw, ShieldCheck } from "lucide-react";
-import { defectFileHeaders } from "@/pages/defects/DefectAttachmentDialog";
+import { defectFileAdminHeaders } from "@/pages/defects/DefectAttachmentDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -76,7 +76,7 @@ export default function DefectFilePeerReports({ currentUser }: Props) {
     queryKey: ["/technical/api/defects/file-peer-reports", currentUser?.userUuid ?? null],
     queryFn: async () => {
       const response = await fetch("/technical/api/defects/file-peer-reports", {
-        headers: defectFileHeaders(currentUser ?? undefined),
+        headers: defectFileAdminHeaders(currentUser ?? undefined),
         credentials: "include",
       });
       if (!response.ok) {

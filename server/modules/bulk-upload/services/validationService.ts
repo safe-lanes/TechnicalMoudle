@@ -1,4 +1,5 @@
 import { storage } from '../../../storage';
+import { parseComponentImportDate, COMPONENT_LAST_UPDATED_GUIDE } from './componentImportDate';
 import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage'; // TEMP-TRACE
 import { getSFIName } from '../../../utils/sfiLookup';
 import {
@@ -133,7 +134,7 @@ export async function validateData(
   data: any[],
   mode: string,
   vesselId?: string,
-  options: { activeDepartmentKeys?: readonly string[] } = {},
+  options: { activeDepartmentKeys?: readonly string[]; date1904?: boolean } = {},
 ) {
   const results: {
     columns: string[];
@@ -815,7 +816,7 @@ export async function validateData(
       
       // Component Name validation:
       // 1. Mandatory — blank (or whitespace-only) is a blocking error; no auto-generation.
-      // 2. Allowed characters: letters, numbers, spaces, period, comma, hyphen, round brackets.
+      // 2. Allow English letters, numbers, spaces and the approved punctuation below.
       // 3. Unique within the import file (case-insensitive, trimmed).
       // 4. Trimmed before validation; trimmed value is what gets imported.
       // 5. Unique within the selected vessel (case-insensitive, trimmed).
@@ -824,8 +825,8 @@ export async function validateData(
         : String(row['Component Name']).trim();
       if (componentNameTrimmed === '') {
         errors.push(`Row ${rowNum}: Component Name is required and cannot be blank`);
-      } else if (!/^[A-Za-z0-9 .,()\-]+$/.test(componentNameTrimmed)) {
-        errors.push(`Row ${rowNum}: Component Name contains invalid characters. Only letters, numbers, spaces, periods (.), commas (,), hyphens (-), and brackets () are allowed.`);
+      } else if (!/^[A-Za-z0-9 .,()\/\\&_:;'"#+%\[\]{}-]+$/.test(componentNameTrimmed)) {
+        errors.push(`Row ${rowNum}: Component Name contains invalid characters. Only English letters, numbers, spaces and these special characters are allowed: . , - ( ) / \\ & _ : ; ' " # + % [ ] { }`);
       } else {
         normalized['Component Name'] = componentNameTrimmed;
         const nameUpperCase = componentNameTrimmed.toUpperCase();
@@ -947,7 +948,7 @@ export async function validateData(
       }
 
       // Validate date fields - strict DD-MM-YYYY only (no Excel serials, no letters/symbols)
-      ['Installation Date', 'Commissioned Date', 'Last Updated'].forEach(field => {
+      ['Installation Date', 'Commissioned Date'].forEach(field => {
         const { error, normalized: normDate } = validateDateDDMMYYYY(row[field], field, rowNum);
         if (error) {
           errors.push(error);
@@ -955,6 +956,13 @@ export async function validateData(
           normalized[field] = normDate;
         }
       });
+
+      try {
+        const date = parseComponentImportDate(row['Last Updated'], options.date1904);
+        if (date) normalized['Last Updated'] = date.text;
+      } catch {
+        errors.push(`Row ${rowNum}: Last Updated must be a valid calendar date. ${COMPONENT_LAST_UPDATED_GUIDE}`);
+      }
 
       // Validate Yes/No reference fields that were previously copied as free text.
       // Criticality is validated here for the plain 'Criticality' template header

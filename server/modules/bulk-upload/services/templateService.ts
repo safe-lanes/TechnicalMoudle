@@ -16,6 +16,7 @@ import {
 } from './helpers';
 import { getSparesExcelColumns } from '@shared/sparesTemplateFields';
 import { storage } from '../../../storage';
+import { configureSparesTemplate } from './sparesTemplateWorkbook';
 
 // =====================================================
 // COMPREHENSIVE FLEET MASTER DATA TEMPLATE GENERATOR
@@ -158,6 +159,8 @@ export async function generateFleetMasterTemplate(): Promise<Buffer> {
   
   // Headers only - no sample data
   vesselComponentSheet.getRow(1).font = { bold: true };
+  vesselComponentSheet.getCell('AB1').note =
+    'Last Updated accepts Excel dates or date text (14-07-2006, 14/07/2006, 2006-07-14, 14-Jul-2006, ISO datetime). Ambiguous numeric dates are day-first. Saved/displayed as DD-MM-YYYY.';
   
   // =====================================================
   // SHEET 6: Fleet_Job (21 columns - EXACT HEADERS with dual frequency)
@@ -256,7 +259,7 @@ export async function generateFleetMasterTemplate(): Promise<Buffer> {
   fleetSpareSheet.getRow(1).font = { bold: true };
   
   // =====================================================
-  // SHEET 9: Vessel_Spare (27 columns - EXACT HEADERS per specification)
+  // SHEET 9: Vessel_Spare (canonical business fields)
   // Uses shared definition from sparesTemplateFields.ts to ensure consistency
   // =====================================================
   const vesselSpareSheet = workbook.addWorksheet('Vessel_Spare');
@@ -485,33 +488,8 @@ export async function generateFleetMasterTemplate(): Promise<Buffer> {
     };
   }
   
-  // Vessel_Spare validations
-  for (let row = 2; row <= 1000; row++) {
-    // UOM (col 10)
-    vesselSpareSheet.getCell(row, 10).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ["'Master Data'!$E$2:$E$11"]
-    };
-    // Critical Yes/No (col 24)
-    vesselSpareSheet.getCell(row, 24).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ["'Master Data'!$G$2:$G$3"]
-    };
-    // Rotation Item Yes/No (col 28)
-    vesselSpareSheet.getCell(row, 28).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ["'Master Data'!$G$2:$G$3"]
-    };
-    // IS Active (col 25)
-    vesselSpareSheet.getCell(row, 25).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ["'Master Data'!$G$2:$G$3"]
-    };
-  }
+  // The Vessel_Spare consumer shares the same layout and validation rules as its dedicated download.
+  await configureSparesTemplate(workbook, vesselSpareSheet);
   
   // Vessel_Stores validations
   for (let row = 2; row <= 1000; row++) {
@@ -969,10 +947,10 @@ export async function generateSparesTemplate(vesselId: string): Promise<Buffer> 
   const validComponents = allComponents.filter(c => c.componentCode && c.componentCode.trim() !== '' && c.name && c.name.trim() !== '');
   console.log(`✅ ${validComponents.length} components have valid codes and names`);
   
-  // Create main "Spares" sheet with exact 27-column Vessel_Spare specification
+  // Create the main sheet from the canonical business fields.
   const sparesSheet = workbook.addWorksheet('Spares');
   
-  // Add headers - 27 columns matching Vessel_Spare specification exactly
+  // Add all business headers; version metadata is appended after the last field.
   // Uses shared definition from sparesTemplateFields.ts to ensure consistency
   sparesSheet.columns = getSparesExcelColumns();
   
@@ -981,11 +959,9 @@ export async function generateSparesTemplate(vesselId: string): Promise<Buffer> 
   
   // Pre-fill the Spares sheet with component data - one row per component
   // User just needs to fill in Part Code, Part Name, and other part-specific details
-  // Note: Includes 'reserved' column to match exact 27-column template specification (no Vessel Code)
   validComponents.forEach((component, index) => {
     sparesSheet.addRow({
       partCode: '',  // User fills this
-      reserved: '',  // Reserved empty column B
       fleetEquipmentCode: component.fleetEquipmentCode || '',
       fleetEquipmentName: component.fleetEquipmentName || '',
       componentCode: component.componentCode,
@@ -1042,66 +1018,7 @@ export async function generateSparesTemplate(vesselId: string): Promise<Buffer> 
   
   console.log(`📋 Added ${validComponents.length} components to reference sheet`);
   
-  // Create "Lists" sheet for dropdown values
-  const listsSheet = workbook.addWorksheet('Lists');
-  listsSheet.columns = [
-    { header: 'UOM', key: 'uom', width: 15 },
-    { header: 'Yes/No', key: 'yesNo', width: 15 }
-  ];
-  
-  // Add UOM values
-  UOM_LIST.forEach((uom, index) => {
-    listsSheet.getCell(index + 2, 1).value = uom.toUpperCase();
-  });
-  
-  // Add Yes/No values
-  listsSheet.getCell('B2').value = 'Yes';
-  listsSheet.getCell('B3').value = 'No';
-  
-  // Style header row
-  listsSheet.getRow(1).font = { bold: true };
-  
-  // Add data validations to Spares sheet for 1000 rows
-  // Column indices adjusted for 28-column format (with reserved Column B)
-  for (let row = 2; row <= 1000; row++) {
-    // Column I (UOM) - Column 9
-    sparesSheet.getCell(row, 9).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ['=Lists!$A$2:$A$11']
-    };
-    
-    // Column R (Criticality) - Column 18
-    sparesSheet.getCell(row, 18).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ['=Lists!$B$2:$B$3']
-    };
-    
-    // Column Y (Is Active) - Column 25
-    sparesSheet.getCell(row, 25).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ['=Lists!$B$2:$B$3']
-    };
-    
-    // Column Z (IHM) - Column 26
-    sparesSheet.getCell(row, 26).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ['=Lists!$B$2:$B$3']
-    };
-
-    // Column AB (Rotation Item) - Column 28
-    sparesSheet.getCell(row, 28).dataValidation = {
-      type: 'list',
-      allowBlank: true,
-      formulae: ['=Lists!$B$2:$B$3']
-    };
-  }
-  
-  // Spares template has 28 data columns (A through AB, including Rotation Item), version goes in column 29 (AC)
-  addVersionInfoToSheet(sparesSheet, 29);
+  await configureSparesTemplate(workbook, sparesSheet, 'Lists');
   
   // Write to buffer and return
   const buffer = await workbook.xlsx.writeBuffer();

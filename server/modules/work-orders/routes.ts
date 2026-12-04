@@ -4,6 +4,7 @@ import { asyncHandler } from '../shared/middleware';
 import { requireRole, requireApproverOrRole } from '../../middleware/auth';
 import * as woCtrl from './controllers/workOrderController';
 import * as woPaging from './controllers/workOrderPagingController';
+import { tableListPage } from './controllers/workOrderTableListController';
 import * as woDocCtrl from './controllers/woDocumentController';
 import * as jwiCtrl from '../jobs/controllers/jobWorkInstructionController';
 import { userUploadScan } from '../../services/uploadScanGate';
@@ -78,6 +79,7 @@ router.put('/approval-policy', asyncHandler(woCtrl.updateApprovalPolicy));
 // ── Core Work Order CRUD ──
 
 // Fixed paths must precede /work-orders/:id.
+router.get('/work-orders/list-page', asyncHandler(tableListPage));
 router.get('/work-orders/paged', asyncHandler(woPaging.page));
 router.get('/work-orders/review-queue', asyncHandler(woPaging.queue));
 router.get('/work-orders/component-jobs-availability', asyncHandler(woPaging.componentJobsAvailability));

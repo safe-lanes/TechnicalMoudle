@@ -5,7 +5,6 @@ import {
 } from '@shared/defectAttachments';
 import { defectFileStore, fileHash, type DefectFileStore } from './defectFileStorage';
 import { assertDefectFileAccess, fileError, type DefectFileActor } from './defectFileAccess';
-import { assertLocalC1UploadAvailable } from './defectFileReadiness';
 import { assertCleanUserUpload, type ScanSummary } from '../../../services/fileScanService';
 
 export type StagedDefectFile = {
@@ -39,7 +38,6 @@ export async function stageDefectFile(actor: DefectFileActor, input: {
   if (!UUID.test(input.sessionId) || !UUID.test(input.vesselUuid)) throw fileError('A valid vessel and upload session are required.');
   if (current && current.vesselId !== input.vesselUuid) throw fileError('The defect does not belong to this vessel.', 403);
   await assertDefectFileAccess(actor, input.vesselUuid, input.section, current);
-  await assertLocalC1UploadAvailable();
   const checked = validateDefectUpload(file);
   const scanResult = await assertCleanUserUpload({
     buffer: file.buffer, fileName: checked.name, mimeType: checked.type, signal: input.signal,
@@ -48,7 +46,9 @@ export async function stageDefectFile(actor: DefectFileActor, input: {
   input.onScanResult?.(scanResult);
   const token = randomUUID();
   const defectUuid = current?.duuid ?? draftDefectUuid(actor, input.sessionId, input.vesselUuid);
-  const backend = store.backend();
+  // New user attachments always use local private files. Recorded backends still
+  // select reads for legacy objects and uploads staged before this change.
+  const backend = 'local';
   const attachment: ExternalDefectAttachment = {
     storageVersion: 1, id: randomUUID(), name: checked.name, size: file.buffer.length, type: checked.type,
     uploadedAt: new Date().toISOString(), fileKey: '', backend, sha256: fileHash(file.buffer), uploadedByUuid: actor.userUuid,
@@ -68,7 +68,9 @@ export async function readStagedDefectFile(actor: DefectFileActor, token: string
   let manifest: StagedDefectFile;
   try { manifest = JSON.parse((await store.read(`${stagingNamespace(actor)}/${token}.json`, backend, true)).toString()); }
   catch { throw fileError('This upload is unavailable or expired. Please attach the file again.', 409); }
-  if (manifest.tenant !== actor.tenant || manifest.actorUuid !== actor.userUuid || manifest.token !== token) throw fileError('This upload belongs to another user.', 403);
+  const ownsStage = manifest.actorUuid === actor.userUuid ||
+    (actor.legacyVerifiedUserId !== undefined && manifest.actorUuid === actor.legacyVerifiedUserId);
+  if (manifest.tenant !== actor.tenant || !ownsStage || manifest.token !== token) throw fileError('This upload belongs to another user.', 403);
   if (manifest.expiresAt <= Date.now()) throw fileError('This upload expired after 7 days. Please attach the file again.', 409, 'UPLOAD_EXPIRED');
   return manifest;
 }

@@ -54,7 +54,7 @@ export const MACHINERY_COMPONENT_TEMPLATE_FIELDS: BulkImportTemplateField[] = [
   { header: 'RH Counter Type',               key: 'rhCounterType',           required: false, description: 'MASTER / INHERITED / NOT_RH_DRIVEN' },
   { header: 'RH Counter Source',             key: 'rhCounterSource',         required: false, description: 'Component code that is the running hours source' },
   { header: 'Running Hours',                  key: 'runningHours',            required: false, description: 'Numeric value, must be ≥ 0' },
-  { header: 'Last Updated',                   key: 'lastUpdated',             required: false, description: 'Timestamp text' },
+  { header: 'Last Updated',                   key: 'lastUpdated',             required: false, description: 'Excel date or common date text (14-07-2006, 14/07/2006, 2006-07-14, 14-Jul-2006, ISO datetime). Ambiguous dates are day-first; saved/displayed DD-MM-YYYY.' },
   { header: 'Rotational Item (Yes/No)',       key: 'rotationalItem',          required: false, description: 'Yes or No — defaults to No' },
   { header: 'Stamp',                          key: 'currentStamp',            required: false, description: 'Unique stamp ID — mandatory when Rotational Item is Yes' },
 ];

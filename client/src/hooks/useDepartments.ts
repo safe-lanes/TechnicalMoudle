@@ -102,14 +102,18 @@ export function useDepartmentOptions(enabled = true) {
   return { options, isLoading, error, departments };
 }
 
-export function useMasterList(listType: string) {
+export function useMasterList(
+  listType: string,
+  options: { refetchOnMount?: boolean | "always" } = {},
+) {
   return useQuery<MasterListItem[]>({
     queryKey: ['/technical/api/fleet/master-lists', { listType }],
     queryFn: async () => {
       const res = await fetch(`/technical/api/fleet/master-lists?listType=${listType}`);
       if (!res.ok) throw new Error(`Failed to fetch ${listType} list`);
       return res.json();
-    }
+    },
+    ...options,
   });
 }
 

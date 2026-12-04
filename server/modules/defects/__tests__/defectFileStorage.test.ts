@@ -3,10 +3,9 @@ import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { DEFECT_FILE_BYTES, defectFileKey } from '@shared/defectAttachments';
 import { DefectFileStore } from '../services/defectFileStorage';
-import { stageDefectFile, readStagedDefectFile, validateDefectUpload, draftDefectUuid } from '../services/defectFileStaging';
+import { stageDefectFile, readStagedDefectFile, validateDefectUpload, draftDefectUuid, stagingNamespace } from '../services/defectFileStaging';
 import { tenantStorage } from '../../../utils/asyncLocalStorage';
 const mock = vi.hoisted(() => ({ ready: vi.fn(), access: vi.fn() }));
-vi.mock('../services/defectFileReadiness', () => ({ getDefectFileReadiness: mock.ready }));
 vi.mock('../services/defectFileAccess', async original => ({ ...await original<any>(), assertDefectFileAccess: mock.access }));
 const root = `/tmp/defect-storage-${randomUUID()}`;
 const store = new DefectFileStore(root);
@@ -24,10 +23,13 @@ describe('private defect storage and staging', () => {
     expect(() => validateDefectUpload({ ...pdf, originalname: 'evidence.png' })).toThrow('does not match');
     expect(() => validateDefectUpload({ ...pdf, buffer: Buffer.from('<script>') })).toThrow('does not match');
   });
-  it('fails closed before writing when the peer pair is not ready', async () => {
-    mock.ready.mockResolvedValue({ externalStorage: false, c1Upload: false, reason: 'not ready' });
-    await expect(stageDefectFile(actor, input, pdf, undefined, store)).rejects.toMatchObject({ code: 'DEFECT_FILES_UNAVAILABLE' });
-    expect(await store.manifests('local')).toEqual([]);
+  it('writes new uploads locally even when the configured legacy backend is object storage', async () => {
+    vi.spyOn(store, 'backend').mockReturnValueOnce('object');
+    const staged = await stageDefectFile(actor, input, pdf, undefined, store);
+    expect(staged.backend).toBe('local');
+    const manifest = await readStagedDefectFile(actor, staged.stagedRef!, 'local', store);
+    expect(manifest.attachment.backend).toBe('local');
+    expect(await store.read(`${stagingNamespace(actor)}/${manifest.token}.bin`, 'local', true)).toEqual(pdf.buffer);
   });
   it('stages without a defect row, binds actor/session/vessel, and enforces seven-day expiry', async () => {
     mock.ready.mockResolvedValue({ externalStorage: true, c1Upload: true });

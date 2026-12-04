@@ -13,14 +13,16 @@ import { getPool } from '../../server/db';
 import { tenantStorage } from '../../server/utils/asyncLocalStorage';
 import { listWorkOrders } from '../../server/modules/work-orders/services/workOrderService';
 import { listJobs } from '../../server/modules/jobs/services/jobService';
-import { workOrderPageQuery } from '../../shared/workOrdersPagination';
+import { workOrderPageQuery, WORK_ORDER_SORT_FIELDS } from '../../shared/workOrdersPagination';
 import { WORK_ORDER_TABS, filterAndSortWorkOrders, computeWorkOrderTabCounts } from '../../shared/utils/workOrderFilters';
 import { parseWorkOrderDate } from '../../shared/workOrders/dateParse';
 import { buildCompanyGraceConfig, computeWorkOrderStatus } from '../../shared/workOrders/status';
-import { queryWorkOrderPage } from '../../server/modules/work-orders/repositories/workOrderPagingRepository';
+import { queryWorkOrderPage, workOrderFilterPredicate, workOrderOrdering } from '../../server/modules/work-orders/repositories/workOrderPagingRepository';
+import { compareWorkOrderListDefault, filterWorkOrderList, summarizeWorkOrderList, countWorkOrderListTiers } from '../../client/src/pages/pms/workOrdersList';
 import { workOrderProjection, workOrderSqlDate } from '../../server/modules/work-orders/repositories/workOrderPagingProjection';
 import { resolveWorkOrderReadScope } from '../../server/modules/work-orders/repositories/workOrderPagingScope';
 import { readWorkOrderQueue, readComponentJobsAvailability } from '../../server/modules/work-orders/services/workOrderPagingReadService';
+import { readWorkOrderTablePage } from '../../server/modules/work-orders/services/workOrderTableListService';
 import { createWorkOrderExport } from '../../server/modules/work-orders/services/workOrderPagingExportService';
 import { buildComponentJobsWorkbook } from '../../client/src/pages/pms/componentJobsExport';
 
@@ -146,7 +148,7 @@ try {
             // before the database call. Request timeZone must be authoritative.
             process.env.TZ = timeZone;
             const encoded = JSON.stringify(period);
-            const expected = filterAndSortWorkOrders(baseline, {
+            const expected = filterWorkOrderList(baseline, {
               activeTab: 'Unplanned', search: 'Browser timezone fixture', period: JSON.parse(encoded),
             });
             process.env.TZ = 'UTC';
@@ -155,6 +157,10 @@ try {
             const result = await queryWorkOrderPage(scope, q);
             assert.deepEqual(ids(result.items), ids(expected), `${timeZone}/${encoded}`);
             assert.equal(result.total, expected.length);
+            const tablePage = await readWorkOrderTablePage(q);
+            assert.deepEqual(tablePage.items.map(row => row.wouuid), expected.map(row => row.wouuid),
+              `table ${timeZone}/${encoded}`);
+            assert.equal(tablePage.total, expected.length);
             const queue = await readWorkOrderQueue(scope, q);
             assert.deepEqual([...queue.ids].sort(), expected.map(row => row.id).sort());
             if (period === periods[0]) {
@@ -243,16 +249,83 @@ try {
         assert.deepEqual(result.statusCounts, counts);
       }
     });
-    await check('trusted assignments, Office fleet, Ship restriction and empty scopes', async () => {
+    await check('selected client scope without assignment lookup, Office fleet and empty scopes', async () => {
       const office: any = { user: { userUuid: 'fixture-user' }, rbac: { role: 'Office', userType: 'Office', source: 'forwarded' } };
-      assert.deepEqual(await resolveWorkOrderReadScope(office, parse({ scope: 'my', vesselIds: 'fixture-A,fixture-B' })), scope);
+      // Assignment checks were explicitly removed before this task. Do not
+      // restore them to satisfy the historical expectations in this fixture.
+      assert.deepEqual(await resolveWorkOrderReadScope(office, parse({ scope: 'my', vesselIds: 'fixture-A,fixture-B' })),
+        { vesselIds: ['fixture-A', 'fixture-B'] });
       assert.deepEqual(await resolveWorkOrderReadScope(office, parse()), { vesselIds: null });
       assert.deepEqual(await resolveWorkOrderReadScope({ ...office, user: { userUuid: 'unassigned' } }, parse({ scope: 'my' })), { vesselIds: [] });
-      await assert.rejects(resolveWorkOrderReadScope({ ...office, rbac: { ...office.rbac, userType: 'Ship' } }, parse({ vesselId: 'fixture-B' })));
+      assert.deepEqual(await resolveWorkOrderReadScope({ ...office, rbac: { ...office.rbac, userType: 'Ship' } }, parse({ vesselId: 'fixture-B' })),
+        { vesselIds: ['fixture-B'] });
       const empty = await queryWorkOrderPage({ vesselIds: [] }, parse());
       assert.equal(empty.total, 0); assert.deepEqual(empty.items, []); assert.deepEqual(empty.rankOptions, []);
       assert.ok(Object.values(empty.statusCounts).every(count => count === 0));
       assert.equal((await readComponentJobsAvailability({ vesselIds: [] })).count, 0);
+    });
+    await check('restored browser list matches SQL membership and approved ordering for every tab/sort/direction', async () => {
+      const config = await storage.getCompanyStandardGraceSettings();
+      const projection = workOrderProjection(scope, new Date(), config, 'fixture-A');
+      // Freeze the projection once in this connection-local TEMP fixture so all
+      // comparisons use identical calculated values without repeating joins.
+      await db.execute(sql`CREATE TEMP TABLE wo_full_list_projection AS ${projection} SELECT * FROM projection`);
+      try {
+        for (const tab of WORK_ORDER_TABS) for (const sortBy of [undefined, ...WORK_ORDER_SORT_FIELDS])
+          for (const sortDir of ['asc', 'desc'] as const) {
+            const q = parse({ vesselId: 'fixture-A', status: tab, sortBy, sortDir });
+            const expected = filterWorkOrderList(baseline, { activeTab: tab, sortField: sortBy, sortDir });
+            const actual = await db.execute(sql`WITH projection AS (SELECT * FROM wo_full_list_projection)
+              SELECT wouuid FROM projection WHERE ${workOrderFilterPredicate(q)} ORDER BY ${workOrderOrdering(q)}`);
+            assert.deepEqual(expected.map(r => r.wouuid), actual.rows.map(r => r.wouuid), `${tab}/${sortBy}/${sortDir}`);
+          }
+        const pending = filterWorkOrderList(baseline, { activeTab: 'Pending Approval' });
+        const page = await queryWorkOrderPage(scope, parse({ vesselId: 'fixture-A', status: 'Pending Approval' }));
+        assert.deepEqual(summarizeWorkOrderList(baseline).statusCounts, page.statusCounts);
+        assert.deepEqual(summarizeWorkOrderList(baseline).rankOptions, page.rankOptions);
+        // fixture-A lock is OFF; stored locked tiers are displayed/counted as notifications.
+        assert.deepEqual(countWorkOrderListTiers(pending, row => row.approvalTier === 'superintendent_locked'
+          ? 'superintendent_notification' : row.approvalTier || 'standard'), page.approvalTierCounts);
+        const q = parse({ vesselId: 'fixture-A', status: 'Pending Approval', sortBy: 'dueDate', sortDir: 'desc' });
+        const expected = filterWorkOrderList(baseline, { activeTab: q.status, sortField: q.sortBy, sortDir: q.sortDir });
+        assert.deepEqual((await readWorkOrderQueue(scope, q)).ids, expected.map(row => row.id));
+        // Retained exports intentionally ignore tabs/toolbar/sort except for
+        // Postponed and Unplanned. Compare their EXISTING export scope/order,
+        // rather than silently changing exports to the current grid selection.
+        const exportExpected = [...baseline].sort(compareWorkOrderListDefault);
+        const file = await createWorkOrderExport(scope, q, 'wo-excel', { vesselName: 'Fixture A', generatedAtLabel: 'Fixture' });
+        try {
+          const workbook = new ExcelJS.Workbook();
+          await workbook.xlsx.readFile(file.filePath);
+          assert.equal(file.rowCount, exportExpected.length);
+          const sheet = workbook.worksheets[0];
+          // Compare exported identifiers in order, not just the row count.
+          const header = sheet.getRow(1).values as unknown[];
+          const numberColumn = header.findIndex(value => /work order.*no|wo.*no/i.test(String(value)));
+          assert.ok(numberColumn > 0, `Work Order number column: ${JSON.stringify(header)}`);
+          assert.deepEqual(Array.from({ length: exportExpected.length }, (_, i) => sheet.getRow(i + 2).getCell(numberColumn).text),
+            exportExpected.map(row => row.workOrderNo || row.templateCode || '-'));
+        } finally { await rm(file.directory, { recursive: true, force: true }); }
+      } finally { await client.query('DROP TABLE IF EXISTS pg_temp.wo_full_list_projection'); }
+    });
+    await check('isolated table paging reuses real enrichment and preserves every tab and selected scope', async () => {
+      for (const status of WORK_ORDER_TABS) {
+        const q = parse({ vesselId: 'fixture-A', status, pageSize: 7 });
+        const expected = filterWorkOrderList(baseline, { activeTab: status });
+        const first = await readWorkOrderTablePage(q);
+        assert.deepEqual(first.items, expected.slice(0, 7));
+        assert.equal(first.total, expected.length);
+        assert.deepEqual(first.statusCounts, counts);
+        assert.deepEqual(first.rankOptions, summarizeWorkOrderList(baseline).rankOptions);
+        const last = await readWorkOrderTablePage({ ...q, page: Math.max(first.totalPages, 1) });
+        assert.deepEqual(last.items, expected.slice((last.page - 1) * 7, last.page * 7));
+        assert.deepEqual((await readWorkOrderTablePage({ ...q, page: 9999 })).items, []);
+      }
+      const empty = await readWorkOrderTablePage(parse({ vesselId: 'all', scope: 'my', vesselIds: '' }));
+      assert.equal(empty.total, 0);
+      const mixed = await readWorkOrderTablePage(parse({ vesselId: 'all', vesselIds: 'fixture-A,fixture-B', pageSize: 200 }));
+      assert.ok(mixed.items.every(row => ['fixture-A', 'fixture-B'].includes(row.vesselId)));
+      assert.equal(mixed.total, filterWorkOrderList(await listWorkOrders('all', ['fixture-A', 'fixture-B']), {}).length);
     });
     await check('off-page ordered queue is complete across the 200-record batch boundary', async () => {
       const q = parse({ vesselId: 'fixture-A', status: 'Pending Approval', sortBy: 'workOrderNo', sortDir: 'desc' });

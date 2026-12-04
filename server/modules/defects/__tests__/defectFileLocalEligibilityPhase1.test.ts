@@ -1,85 +1,44 @@
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-const fake = vi.hoisted(() => ({
-  local: vi.fn(), peer: vi.fn(() => { throw new Error('No peer evaluation allowed'); }),
-  actor: vi.fn(), access: vi.fn(),
-}));
-vi.mock('../../sync/defectFileReadiness', () => ({
-  localDefectPrerequisites: fake.local, defectReadiness: fake.peer,
-}));
-vi.mock('../services/defectFileAccess', () => ({
-  defectFileActor: fake.actor, assertDefectFileAccess: fake.access,
-  fileError: (message: string, statusCode = 400, code = 'DEFECT_FILE_ERROR') =>
-    Object.assign(new Error(message), { statusCode, code }),
-}));
-vi.mock('../../../utils/asyncLocalStorage', () => ({ tenantStorage: {}, getCurrentTenantContext: () => undefined }));
-vi.mock('../services/defectFileStaging', () => ({}));
-vi.mock('../services/defectFileStorage', () => ({ defectFileStore: { backend: () => 'local' } }));
-vi.mock('../services/defectFileDownload', () => ({}));
-vi.mock('../repositories/defectsRepository', () => ({}));
-vi.mock('../services/defectPeerReports', () => ({}));
-vi.mock('../services/defectFileCommit', () => ({}));
-vi.mock('../../../middleware/permissions', () => ({}));
-import { readiness } from '../controllers/defectFileController';
-import { assertLocalC1UploadAvailable, getLocalC1Availability } from '../services/defectFileReadiness';
-const migrationReason = 'C1 attachments require database migration 191 on this installation. Contact your administrator.';
-const storageReason = 'Private file storage is not readable and writable on this installation. Contact your administrator.';
-beforeEach(() => {
-  vi.clearAllMocks();
-  fake.actor.mockResolvedValue({ userUuid: 'fixture-actor' });
-  fake.access.mockResolvedValue(undefined);
-});
-describe('local-only form availability contract', () => {
-  it.each([[true, true], [false, true], [true, false], [false, false]])(
-    'preserves every endpoint key with migration191=%s and capability=%s', async (migration191, capability) => {
-      const local = { instanceId: 'fixture', softwareVersion: 'fixture-version', migration191, capability, backend: 'local' };
-      fake.local.mockResolvedValue(local);
-      const req = { query: { vesselUuid: 'requested-vessel' } };
-      const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
-      await readiness(req as any, res as any, vi.fn());
-      const eligible = migration191 && capability;
-      const reason = !migration191 ? migrationReason : !capability ? storageReason : '';
-      expect(res.json).toHaveBeenCalledWith({
-        vesselUuid: 'requested-vessel', local, report: null, state: eligible ? 'ready' : 'lost',
-        ready: eligible, reason, externalStorage: eligible, c1Upload: eligible,
-        c1LocalUpload: eligible, c1LocalReason: reason, backend: 'local',
-      });
-      expect(Object.keys(res.json.mock.calls[0][0]).sort()).toEqual([
-        'vesselUuid', 'local', 'report', 'state', 'ready', 'reason', 'externalStorage',
-        'c1Upload', 'c1LocalUpload', 'c1LocalReason', 'backend',
-      ].sort());
-      expect(res.json.mock.calls[0][0].local).toBe(local);
-      expect(fake.actor).toHaveBeenCalledWith(req);
-      expect(fake.access).toHaveBeenCalledWith({ userUuid: 'fixture-actor' }, 'requested-vessel');
-      expect(fake.local).toHaveBeenCalledOnce();
-      expect(fake.peer).not.toHaveBeenCalled();
-      expect(await getLocalC1Availability()).toEqual({ c1LocalUpload: eligible, c1LocalReason: reason });
-      if (eligible) await expect(assertLocalC1UploadAvailable()).resolves.toBeUndefined();
-      else await expect(assertLocalC1UploadAvailable()).rejects.toMatchObject({ statusCode: 409, code: 'C1_LOCAL_UNAVAILABLE', message: reason });
-    },
-  );
-  it('does not probe local storage before authenticated vessel access succeeds', async () => {
-    fake.access.mockRejectedValueOnce(Object.assign(new Error('vessel forbidden'), { statusCode: 403 }));
-    const res = { json: vi.fn(), status: vi.fn().mockReturnThis() };
-    await readiness({ query: { vesselUuid: 'other-vessel' } } as any, res as any, vi.fn());
-    expect(res.status).toHaveBeenCalledWith(403);
-    expect(fake.local).not.toHaveBeenCalled(); expect(fake.peer).not.toHaveBeenCalled();
+import { describe, expect, it } from 'vitest';
+
+describe('defect forms have no readiness preflight', () => {
+  const read = (path: string) => readFileSync(path, 'utf8');
+  const form = read('client/src/pages/defects/DefectFormWizard.tsx');
+  it('removes the endpoint, request, unavailable defaults and retry controls', () => {
+    for (const source of [form, read('server/modules/defects/routes.ts'), read('server/modules/defects/controllers/defectFileController.ts')]) {
+      expect(source).not.toContain('file-readiness');
+      expect(source).not.toContain('fileReadiness');
+      expect(source).not.toContain('getDefectFileReadiness');
+    }
+    expect(form).not.toContain('attachmentAvailability');
+    expect(read('shared/defectEvidence.ts')).not.toContain('defectAttachmentAvailability');
   });
-  it('uses the same local signal for every form dialog, without importing the form startup graph', () => {
-    const form = readFileSync('client/src/pages/defects/DefectFormWizard.tsx', 'utf8');
+  it('keeps all section restrictions and includes session/version on last-file removal', () => {
     const dialogs = [...form.matchAll(/<DefectAttachmentDialog[\s\S]*?\/>/g)].map(match => match[0]);
     expect(dialogs).toHaveLength(3);
-    for (const dialog of dialogs) {
-      expect(dialog).toContain('!attachmentAvailability.c1LocalUpload');
-      expect(dialog).toContain('externalStorage={true}');
+    expect(dialogs[0]).toContain('readOnly={isViewMode}');
+    expect(dialogs[1]).toContain('readOnly={isViewMode || !isMasterRank || hasPendingExtensionRequest}');
+    expect(dialogs[2]).toContain('readOnly={partALocked}');
+    expect(form).toContain('currentDefect?.partAAttachments ?? [], currentDefect?.attachments ?? [], currentDefect?.partCAttachments ?? []');
+    expect(form).toContain('attachmentCommit: { sessionId: attachmentSessionId, expectedUpdatedAt:');
+  });
+  it('removes admission probes from every user file operation but keeps scanning and sync compatibility', () => {
+    for (const path of ['defectFileStaging', 'defectFileCommit', 'defectsService']) {
+      const source = read(`server/modules/defects/services/${path}.ts`);
+      expect(source).not.toContain('assertLocalC1UploadAvailable');
+      expect(source).not.toContain('localDefectPrerequisites');
     }
-    expect(form).not.toContain('attachmentAvailability.externalStorage');
-    expect(form.match(/fetch\(`\/technical\/api\/defects\/file-readiness/g)).toHaveLength(1);
-    for (const path of ['defectFileStaging', 'defectFileCommit']) {
-      const source = readFileSync(`server/modules/defects/services/${path}.ts`, 'utf8');
-      expect(source).toContain('await assertLocalC1UploadAvailable()');
-      expect(source).not.toContain('getDefectFileReadiness');
-      expect(source).not.toContain('defectReadiness');
-    }
+    expect(read('server/modules/defects/services/defectFileStaging.ts')).toContain('await assertCleanUserUpload(');
+    expect(read('server/modules/sync/defectFileReadiness.ts')).toContain('export async function defectReadiness(');
+    expect(read('server/modules/sync/defectFileController.ts')).toContain('await defectFileAdminActor(req)');
+    expect(read('server/modules/defects/controllers/defectFileController.ts')).toContain('await defectFileAdminActor(req)');
+  });
+  it('matches the pre-existing daily defect permission policy instead of enforcing a second screen gate', () => {
+    const routes = read('server/modules/defects/routes.ts');
+    expect(routes).not.toContain('authorizeCommit');
+    expect(routes).not.toContain('authorizeMutation');
+    const controller = read('server/modules/defects/controllers/defectFileController.ts');
+    expect(controller).not.toContain("requirePermission('defects-active'");
+    expect(controller).not.toContain('(req as any).rbac =');
   });
 });

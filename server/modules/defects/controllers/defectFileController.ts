@@ -2,15 +2,11 @@ import multer from 'multer';
 import type { RequestHandler, Request, Response } from 'express';
 import { DEFECT_FILE_BYTES, DEFECT_SECTIONS, type DefectFileSection } from '@shared/defectAttachments';
 import { tenantStorage, getCurrentTenantContext } from '../../../utils/asyncLocalStorage';
-import { defectFileActor, assertDefectFileAccess, fileError } from '../services/defectFileAccess';
-import { getDefectFileReadiness, assertLocalC1UploadAvailable } from '../services/defectFileReadiness';
+import { defectFileActor, defectFileAdminActor, assertDefectFileAccess, fileError } from '../services/defectFileAccess';
 import { stageDefectFile, readStagedDefectFile, stagingNamespace } from '../services/defectFileStaging';
 import { defectFileStore, fileHash } from '../services/defectFileStorage';
 import { defectFileContent } from '../services/defectFileDownload';
 import * as repo from '../repositories/defectsRepository';
-import { listDefectPeerReports } from '../services/defectPeerReports';
-import { hasExternalDefectFiles } from '../services/defectFileCommit';
-import { requirePermission } from '../../../middleware/permissions';
 import { FileScanError } from '../../../services/fileScanService';
 import { setFileScanHeaders } from '../../../services/fileScanHeaders';
 
@@ -21,19 +17,6 @@ export const fileHandler = (fn: (req: Request, res: Response) => Promise<void>):
 const multipart = multer({ storage: multer.memoryStorage(), limits: {
   fileSize: DEFECT_FILE_BYTES + 1, files: 1, fields: 2, fieldSize: 100, parts: 4,
 } }).single('file');
-export const authorizeMutation: RequestHandler = async (req, res, next) => {
-  try {
-    const actor = await defectFileActor(req);
-    (req as any).rbac = { role: actor.role, userType: actor.userType, source: 'forwarded' };
-    requirePermission('defects-active', req.params.defectId ? 'edit' : 'create', { enforce: true })(req, res, next);
-  } catch (error: any) { res.status(error.statusCode ?? 403).json({ error: error.message }); }
-};
-export const authorizeCommit: RequestHandler = (req, res, next) => {
-  if (!hasExternalDefectFiles(req.body) && !req.body?.attachmentCommit) return next();
-  // Do not change the permissions of the established inline write path.
-  if (req.params.id) req.params.defectId = req.params.id;
-  return authorizeMutation(req, res, next);
-};
 export const uploadBody: RequestHandler = (req, res, next) => {
   // Busboy callbacks may lose the tenant ALS; retain the original context.
   const tenant = getCurrentTenantContext();
@@ -48,8 +31,6 @@ export const uploadBody: RequestHandler = (req, res, next) => {
 export const stage = fileHandler(async (req, res) => {
   const actor = await defectFileActor(req);
   if (!DEFECT_SECTIONS.includes(req.params.section as DefectFileSection)) throw fileError('Invalid attachment section.');
-  // Detect a missing C1 column before a full existing-defect SELECT can fail.
-  if (req.params.section === 'part-c1') await assertLocalC1UploadAvailable();
   const current = req.params.defectId ? await repo.getDefect(req.params.defectId) : undefined;
   if (req.params.defectId && !current) throw fileError('Defect not found.', 404);
   const controller = new AbortController();
@@ -68,14 +49,8 @@ export const stage = fileHandler(async (req, res) => {
     res.status(error.statusCode).json({ error: error.message, code: error.code, scanRef: error.scan.scanRef });
   } finally { res.removeListener('close', cancel); }
 });
-export const readiness = fileHandler(async (req, res) => {
-  const actor = await defectFileActor(req);
-  const vessel = String(req.query.vesselUuid ?? '');
-  await assertDefectFileAccess(actor, vessel);
-  res.json({ ...await getDefectFileReadiness(vessel), backend: defectFileStore.backend() });
-});
 export const peerReports = fileHandler(async (req, res) => {
-  const actor = await defectFileActor(req);
+  const actor = await defectFileAdminActor(req);
   if (actor.userType !== 'Office' || !['sail admin', 'pms admin'].includes(actor.role.replaceAll('_', ' ').toLowerCase())) throw fileError('Office administrator access is required.', 403);
   res.json(await (await import('../../sync/defectFileReadiness')).defectStatusDashboard());
 });

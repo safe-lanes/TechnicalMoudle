@@ -32,6 +32,7 @@ function render(section = 'part-a', overrides: any = {}, shared = false) {
     if (name === '@/components/ui/button') return { Button: ({ children, variant, size, ...props }: any) => React.createElement('button', props, children) };
     if (name === '@/hooks/use-toast') return { useToast: () => ({ toast: vi.fn() }) };
     if (name === '@/hooks/useSyncInstanceInfo') return { useSyncInstanceInfo: () => ({ isShip: false }) };
+    if (name === '@/lib/uploadScanFeedback') return { beginUploadScanFeedback: vi.fn() };
     if (name === '@/lib/authToken') return { getAccessToken: () => null };
     if (name === '@shared/defectAttachments') return attachmentTypes;
     if (name === '@/components/FileAttachmentDialog') throw new Error('Defects must not delegate to inline upload');

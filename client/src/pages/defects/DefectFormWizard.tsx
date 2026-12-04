@@ -18,6 +18,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation, useParams } from "wouter";
 import { useQuery } from "@tanstack/react-query";
+import { v4 as uuidv4 } from "uuid";
 import ImmediateCauseModal from "@/components/ImmediateCauseModal";
 import RootCauseModal from "@/components/RootCauseModal";
 import AddActionModal from "@/components/AddActionModal";
@@ -25,7 +26,7 @@ import { DefectAttachmentDialog, defectFileHeaders } from "./DefectAttachmentDia
 import { type DefectAttachment, isExternalDefectAttachment } from "@shared/defectAttachments";
 import { prepareDefectPdfAttachments } from "./defectPdfAttachments";
 import { loadDefectPdfApprovalHistory, extensionSubmissionForPdf } from "./defectPdfApprovalHistory";
-import { defectAttachmentAvailability, resolveDefectEvidence, defectEvidenceLabel, type LegacyEvidenceFile } from "@shared/defectEvidence";
+import { resolveDefectEvidence, defectEvidenceLabel, type LegacyEvidenceFile } from "@shared/defectEvidence";
 import { DefectEvidenceList } from "./DefectEvidenceList";
 import { useVessels } from "@/hooks/useVessels";
 import { sireHardwareClasses, findHardwareClassById } from "@/data/sireHardwareClasses";
@@ -579,7 +580,9 @@ export default function DefectFormWizard({
   const [fileAttachments, setFileAttachments] = useState<DefectAttachment[]>([]);
   const [partCAttachments, setPartCAttachments] = useState<DefectAttachment[]>([]);
   const [isPartCAttachmentDialogOpen, setIsPartCAttachmentDialogOpen] = useState(false);
-  const [attachmentSessionId] = useState(() => crypto.randomUUID());
+  // randomUUID() is unavailable in insecure HTTP contexts used by offline ship installs.
+  // uuid v4 uses getRandomValues(), which remains available in those browsers.
+  const [attachmentSessionId] = useState(() => uuidv4());
   // QA round 2 (DF-09): ids of uploaded defect files chosen as C1 closure evidence.
   const [closureFiles, setClosureFiles] = useState<string[]>([]);
   const [isAttachmentDialogOpen, setIsAttachmentDialogOpen] = useState(false);
@@ -823,18 +826,6 @@ export default function DefectFormWizard({
   }, [currentExtension.newTargetDate, validDraftExtensionDate]);
 
   const attachmentVesselUuid = currentDefect?.vesselId ?? form.watch("vesselId");
-  const fileReadiness = useQuery<ReturnType<typeof defectAttachmentAvailability>>({
-    queryKey: ["defect-file-readiness", attachmentVesselUuid],
-    enabled: Boolean(attachmentVesselUuid),
-    queryFn: async () => {
-      const response = await fetch(`/technical/api/defects/file-readiness?vesselUuid=${encodeURIComponent(attachmentVesselUuid)}`, {
-        headers: defectFileHeaders(currentUser ?? undefined), credentials: "include",
-      });
-      if (!response.ok) throw new Error("Local attachment availability could not be checked.");
-      return response.json();
-    },
-  });
-  const attachmentAvailability = fileReadiness.data ?? defectAttachmentAvailability();
   const extensionPreview = useQuery<ApprovalWorkflowPreviewData>({
     queryKey: ["defect-approval-preview", approvalDefectId, debouncedExtensionDate],
     enabled: isDraftingExtension && Boolean(approvalDefectId) && Boolean(debouncedExtensionDate) && isExtensionDateSettled,
@@ -1081,7 +1072,9 @@ export default function DefectFormWizard({
         partAAttachments: partAAttachments,
         attachments: fileAttachments,
         partCAttachments,
-        ...(attachmentAvailability.c1LocalUpload || [partAAttachments, fileAttachments, partCAttachments].some(files => files.some(isExternalDefectAttachment))
+        ...([partAAttachments, fileAttachments, partCAttachments,
+          currentDefect?.partAAttachments ?? [], currentDefect?.attachments ?? [], currentDefect?.partCAttachments ?? [],
+        ].some(files => files.some(isExternalDefectAttachment))
           ? { attachmentCommit: { sessionId: attachmentSessionId, expectedUpdatedAt: currentDefect?.updatedAt ? new Date(currentDefect.updatedAt).toISOString() : null } } : {}),
         // Preserve saved legacy/unavailable IDs; the API validates new selections.
         closureFiles,
@@ -2860,7 +2853,6 @@ export default function DefectFormWizard({
                       <div className="flex items-center justify-between">
                         <label className="text-sm text-gray-600">Closure evidence</label>
                           <Button type="button" variant="outline" size="sm" className="border-gray-300"
-                            disabled={!attachmentAvailability.c1LocalUpload && partCAttachments.length === 0}
                             onClick={() => setIsPartCAttachmentDialogOpen(true)} data-testid="button-c1-attachments">
                             <Paperclip className="h-4 w-4 mr-2" />
                             Part C1 - Closure documents
@@ -2869,10 +2861,6 @@ export default function DefectFormWizard({
                             )}
                           </Button>
                       </div>
-                      {!attachmentAvailability.c1LocalUpload && <p className="text-sm text-amber-800">
-                        {fileReadiness.isError ? "Local C1 attachment availability could not be checked. Please retry." : attachmentAvailability.c1LocalReason}
-                        <button type="button" className="ml-2 underline" onClick={() => void fileReadiness.refetch()}>Retry</button>
-                      </p>}
                       {separateEvidence.isError && <p className="text-sm text-red-700">Legacy evidence could not be loaded. <button type="button" className="underline" onClick={() => void separateEvidence.refetch()}>Retry</button></p>}
                       {partCAttachments.length === 0 ? (
                         <p className="text-sm text-gray-500">No Part C1 documents uploaded.</p>
@@ -3012,7 +3000,7 @@ export default function DefectFormWizard({
         onOpenChange={setIsAttachmentDialogOpen}
         attachments={fileAttachments}
         onAttachmentsChange={setFileAttachments}
-        readOnly={isViewMode || !attachmentAvailability.c1LocalUpload}
+        readOnly={isViewMode}
         title="Part B - Rectification Documentation"
         itemName="Rectification"
         externalStorage={true} section="part-b" vesselUuid={attachmentVesselUuid}
@@ -3024,7 +3012,7 @@ export default function DefectFormWizard({
         onOpenChange={setIsPartCAttachmentDialogOpen}
         attachments={partCAttachments}
         onAttachmentsChange={setPartCAttachments}
-        readOnly={isViewMode || !isMasterRank || hasPendingExtensionRequest || !attachmentAvailability.c1LocalUpload}
+        readOnly={isViewMode || !isMasterRank || hasPendingExtensionRequest}
         title="Part C1 - Closure documents"
         itemName="Closure document"
         externalStorage={true} section="part-c1" vesselUuid={attachmentVesselUuid}
@@ -3036,7 +3024,7 @@ export default function DefectFormWizard({
         onOpenChange={setIsPartAAttachmentDialogOpen}
         attachments={partAAttachments}
         onAttachmentsChange={setPartAAttachments}
-        readOnly={partALocked || !attachmentAvailability.c1LocalUpload}
+        readOnly={partALocked}
         title="Part A Attachments - Defect Photos"
         itemName="Defect Photo"
         externalStorage={true} section="part-a" vesselUuid={attachmentVesselUuid}

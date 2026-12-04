@@ -53,14 +53,4 @@ export function defectEvidenceLabel(file: ResolvedDefectEvidence): string {
   return `${file.name}${file.source === 'legacy' ? ' — Legacy evidence' : file.source === 'unavailable' ? ' — Evidence unavailable' : ''}`;
 }
 
-export const C1_UNAVAILABLE_MESSAGE = "Part C1 will be available after this vessel's software update.";
 export const STALE_CLOSURE_MESSAGE = 'This form is out of date. Please refresh the page, then attach closure documents in Part C1.';
-
-/** Fail-closed UI defaults. Local C1 eligibility is distinct from peer sync readiness. */
-export function defectAttachmentAvailability(): {
-  c1Upload: boolean; externalStorage: boolean; reason: string;
-  c1LocalUpload: boolean; c1LocalReason: string;
-} {
-  return { c1Upload: false, externalStorage: false, reason: C1_UNAVAILABLE_MESSAGE,
-    c1LocalUpload: false, c1LocalReason: 'Checking local C1 attachment availability…' };
-}

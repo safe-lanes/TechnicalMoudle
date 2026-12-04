@@ -5,7 +5,7 @@ import { auditLog, syncFileQueue } from '@shared/schema';
 const fake = vi.hoisted(() => ({
   locked: null as any, manifest: null as any, intents: [] as any[], prepared: undefined as Buffer | undefined,
   bytes: Buffer.from('%PDF-fixture'), work: vi.fn(), access: vi.fn(), local: vi.fn(), readStage: vi.fn(),
-  lock: vi.fn(), revalidate: vi.fn(), failInsert: false,
+  lock: vi.fn(), revalidate: vi.fn(), failInsert: false, failWrite: false,
 }));
 vi.mock('../../../db', () => ({ getDb: async () => ({
   transaction: async (run: any) => {
@@ -27,10 +27,6 @@ vi.mock('../services/defectFileAccess', () => ({
   fileError: (message: string, statusCode = 400, code = 'DEFECT_FILE_ERROR') =>
     Object.assign(new Error(message), { statusCode, code }),
 }));
-vi.mock('../services/defectFileReadiness', () => ({
-  assertLocalC1UploadAvailable: fake.local,
-  getDefectFileReadiness: () => { throw new Error('Peer/form readiness is not a save gate'); },
-}));
 vi.mock('../services/defectFileStaging', () => ({
   readStagedDefectFile: fake.readStage, stagingNamespace: () => 'fixture-namespace',
 }));
@@ -39,6 +35,7 @@ vi.mock('../services/defectFileStorage', () => ({
   defectFileStore: {
     read: async (_key: string, _backend: string, staging = false) => staging ? fake.bytes : fake.prepared,
     write: async (_key: string, bytes: Buffer) => {
+      if (fake.failWrite) throw new Error('storage became unavailable');
       if (fake.prepared) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
       fake.prepared = Buffer.from(bytes);
     },
@@ -69,7 +66,7 @@ function save(body: any, row: any = current, who: any = actor) {
   return withDefectFileSave({ ...body, attachmentCommit: commit }, row, who, fake.work, fake.revalidate);
 }
 beforeEach(() => {
-  vi.clearAllMocks(); fake.locked = current; fake.intents = []; fake.prepared = undefined; fake.failInsert = false;
+  vi.clearAllMocks(); fake.locked = current; fake.intents = []; fake.prepared = undefined; fake.failInsert = false; fake.failWrite = false;
   fake.local.mockResolvedValue(undefined); fake.access.mockResolvedValue(undefined);
   fake.readStage.mockImplementation(async () => fake.manifest);
   fake.work.mockImplementation(async (body: any) => body);
@@ -124,15 +121,16 @@ describe('preservation at the authoritative locked-row boundary', () => {
     fake.readStage.mockRejectedValueOnce(Object.assign(new Error('another user'), { statusCode: 403 }));
     await expect(save({ attachments: [file] })).rejects.toMatchObject({ statusCode: 403 });
   });
-  it('preserves transaction context, queue/audit intent, retry bytes and final local gate', async () => {
+  it('preserves transaction context and retry after an actual storage-write failure', async () => {
     const file = staged('part-b');
     fake.work.mockImplementation(async (body: any) => {
       expect(defectFileCommitContext.getStore()).toMatchObject({ duuid, actorUuid: actor.userUuid, tx: expect.any(Object) });
       return body;
     });
-    fake.local.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('storage became unavailable'));
+    fake.failWrite = true;
     await expect(save({ attachments: [file] })).rejects.toThrow('storage became unavailable');
     expect(fake.intents).toEqual([]);
+    fake.failWrite = false;
     const body = await save({ attachments: [file] });
     expect(body.attachments[0]).not.toHaveProperty('stagedRef');
     expect(fake.intents[0]).toEqual({ table: syncFileQueue, value: expect.objectContaining({

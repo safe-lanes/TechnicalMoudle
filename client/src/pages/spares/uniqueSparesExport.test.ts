@@ -161,7 +161,7 @@ test("preserves saved master fields and zero values while normalizing template Y
   for (const key of ["Total ROB", "Location A - ROB", "Location B - ROB", "Minimum Stock", "Page Number"]) {
     assert.equal(values[key], 0);
   }
-  assert.equal(values["Reserved"], "");
+  assert.equal(Object.hasOwn(values, "Reserved"), false);
   assert.equal(values["Note"], "");
   assert.equal(values["Drawing Number"], "D-42");
   assert.equal(values["Criticality"], "No");
@@ -204,28 +204,30 @@ test("XLSX read-back matches the existing template and retains data and dropdown
     const sheet = workbook.getWorksheet(name)!;
     const expected = template.getWorksheet(name)!;
     if (name === "Spares") {
-      assert.deepEqual(sheet.getRow(1).values.slice(1, 29), expected.getRow(1).values.slice(1, 29));
+      assert.deepEqual(sheet.getRow(1).values.slice(1, SPARES_TEMPLATE_FIELDS.length + 1), SPARES_TEMPLATE_FIELDS.map(field => field.header));
       const headers = sheet.getRow(1).values.map(String);
       assert.ok(headers.includes("Spare Category"));
       assert.ok(headers.includes("Optimum Qty"));
     } else {
       assert.deepEqual(sheet.getRow(1).values, expected.getRow(1).values);
     }
-    for (let column = 1; column <= (name === "Spares" ? 28 : expected.columnCount); column++) {
-      assert.equal(sheet.getColumn(column).width, expected.getColumn(column).width);
-      assert.deepEqual(sheet.getCell(1, column).font, expected.getCell(1, column).font);
+    for (let column = 1; column <= (name === "Spares" ? SPARES_TEMPLATE_FIELDS.length : expected.columnCount); column++) {
+      assert.equal(sheet.getColumn(column).width, name === "Spares"
+        ? SPARES_TEMPLATE_FIELDS[column - 1].width : expected.getColumn(column).width);
+      assert.deepEqual(sheet.getCell(1, column).font, expected.getCell(1, name === "Spares" ? 1 : column).font);
     }
   }
   const sheet = workbook.getWorksheet("Spares")!;
   assert.equal(sheet.rowCount, 1002);
   assert.equal(sheet.getCell("A1002").value, "PT-1001");
   assert.equal(sheet.getCell(1, SPARES_TEMPLATE_FIELDS.length + 1).value, "_TEMPLATE_VERSION_2.0.0");
-  assert.equal(sheet.getCell("D2").value, "Fleet engine a");
-  assert.equal(sheet.getCell("S1002").value, 0);
-  for (const column of ["I", "R", "Y", "Z", "AB"]) {
-    assert.deepEqual(sheet.getCell(`${column}2`).dataValidation,
-      template.getWorksheet("Spares")!.getCell(`${column}2`).dataValidation);
-    assert.deepEqual(sheet.getCell(`${column}1002`).dataValidation, sheet.getCell(`${column}2`).dataValidation);
+  assert.equal(sheet.getCell("C2").value, "Fleet engine a");
+  assert.equal(sheet.getCell("R1002").value, 0);
+  for (const [key, oldColumn] of [["uom", "I"], ["criticality", "R"], ["isActive", "Y"], ["ihm", "Z"], ["isRotationItem", "AB"]]) {
+    const column = SPARES_TEMPLATE_FIELDS.findIndex(f => f.key === key) + 1;
+    assert.deepEqual(sheet.getCell(2, column).dataValidation,
+      template.getWorksheet("Spares")!.getCell(`${oldColumn}2`).dataValidation);
+    assert.deepEqual(sheet.getCell(1002, column).dataValidation, sheet.getCell(2, column).dataValidation);
   }
   for (let row = 1; row <= 11; row++) assert.deepEqual(workbook.getWorksheet("Lists")!.getRow(row).values,
     template.getWorksheet("Lists")!.getRow(row).values);
