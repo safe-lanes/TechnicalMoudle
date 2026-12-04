@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { v4 as uuidv4 } from "uuid";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import { sectionHRequest } from "@/lib/sectionHRequest";
@@ -218,7 +219,7 @@ export default function ClassRegulatoryAttachments({
   const onFileSelected = (file?: File) => {
     setLocalError("");
     setSelected(file || null);
-    setUploadUuid(file ? crypto.randomUUID() : "");
+    setUploadUuid(file ? uuidv4() : "");
     if (!file) return;
     const extension = file.name.split(".").pop()?.toLowerCase() || "";
     if (!Object.hasOwn(ALLOWED, extension) || file.type !== ALLOWED[extension]) {

@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from 'uuid';
+
 export type RhSubmissionStatus = 'Ready' | 'Saving' | 'Saved' | 'Failed' | 'Unknown';
 export interface RhSubmission {
   requestId: string;
@@ -9,7 +11,7 @@ export interface RhSubmission {
 export function operationForPayload(payload: Record<string, unknown>, previous?: RhSubmission): RhSubmission {
   if (previous?.status === 'Unknown') return previous;
   if (previous && previous.status !== 'Saved' && JSON.stringify(previous.payload) === JSON.stringify(payload)) return previous;
-  return { requestId: crypto.randomUUID(), payload: structuredClone(payload), status: 'Ready' };
+  return { requestId: uuidv4(), payload: structuredClone(payload), status: 'Ready' };
 }
 
 export function submissionFailure(error: unknown): Pick<RhSubmission, 'status' | 'message'> {
