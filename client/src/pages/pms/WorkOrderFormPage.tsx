@@ -6599,9 +6599,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 All qty/location/comments controls inside use disabled={isReadOnly},
                 and isReadOnly is false for Pending Approval — so we overlay a
                 pointer-events-none wrapper to prevent any interaction. */}
-            <div className={`space-y-3${isB3EditLocked ? ' pointer-events-none opacity-60 select-none' : ''}`}>
+            {/* 4-Dec-2026: also locked while the office reviews the work order (Pending Office Review). */}
+            <div className={`space-y-3${isB3EditLocked || currentWorkOrderStatus === 'Pending Office Review' ? ' pointer-events-none opacity-60 select-none' : ''}`}>
               <div className="flex justify-end">
-                {!isReadOnly && (
+                {!isReadOnly && currentWorkOrderStatus !== 'Pending Office Review' && (
                 <Button
                   variant="outline"
                   size="sm"
