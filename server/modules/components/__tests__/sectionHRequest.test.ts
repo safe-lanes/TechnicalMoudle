@@ -28,12 +28,23 @@ describe("Section H scoped request transport", () => {
     await sectionHRequest(user, "POST", url, { information: "test" });
     expect(state.api).toHaveBeenCalledWith("POST", url, { information: "test" });
   });
-  it("makes no request after logout or without a current user", async () => {
+  it("makes no request when AuthContext has cleared the user on logout", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     await expect(sectionHRequest(null, "GET", url)).rejects.toThrow("sign in");
-    state.loggedOut = true;
-    await expect(sectionHRequest(user, "POST", url)).rejects.toThrow("sign in");
     expect(fetcher).not.toHaveBeenCalled(); expect(state.api).not.toHaveBeenCalled();
+  });
+  it("does not independently reject a supplied Replit AuthContext user using a stale logout marker", async () => {
+    state.loggedOut = true;
+    const fetcher = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    await sectionHRequest(user, "GET", url);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+  it.each(["Office", "Ship"])("preserves real-server %s profile transport despite a stale marker", async (userType) => {
+    state.replit = false; state.loggedOut = true;
+    const profileUser = { ...user, userUuid: "profile-user", userType };
+    await sectionHRequest(profileUser, "POST", url, { information: "profile" });
+    expect(state.api).toHaveBeenCalledWith("POST", url, { information: "profile" });
   });
   it("does not apply default-user request headers to other endpoints", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
