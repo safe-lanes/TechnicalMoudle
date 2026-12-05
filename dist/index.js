@@ -32160,6 +32160,19 @@ async function createWorkOrder(body) {
   }
   return workOrder;
 }
+function sameStoredValue(stored, incoming) {
+  if (stored === incoming) return true;
+  if (stored == null || incoming == null) return stored == null && incoming == null;
+  if (stored instanceof Date || incoming instanceof Date) return new Date(stored).getTime() === new Date(incoming).getTime();
+  if (typeof stored === "object" || typeof incoming === "object") {
+    try {
+      return JSON.stringify(stored) === JSON.stringify(incoming);
+    } catch {
+      return false;
+    }
+  }
+  return String(stored) === String(incoming);
+}
 async function updateWorkOrder(id, body) {
   console.log("\u{1F4DD} PATCH work order request body keys:", Object.keys(body));
   let rhBackdatedApproval = false;
@@ -32191,6 +32204,17 @@ async function updateWorkOrder(id, body) {
           { code: "WO_FORMS_BEFORE_SUBMIT", forms: gate.submitBlockReasons }
         );
       }
+    }
+  }
+  if (existingWO.status === "Pending Office Review" && !body.partBOfficeEdit && !body.superintendentAck) {
+    const changesStatus = body.status !== void 0 && body.status !== existingWO.status;
+    const recordsWork = body.draftExecutionData != null || body.approvalAction != null;
+    const changedFields = Object.keys(body).filter((key) => PENDING_REVIEW_LOCKED_FIELDS.includes(key) && !sameStoredValue(existingWO[key], body[key]));
+    if (changesStatus || recordsWork || changedFields.length > 0) {
+      throw new ValidationError(
+        "The work order is in office review and cannot be changed until the office approves it or sends it back.",
+        { code: "WO_PENDING_OFFICE_REVIEW_LOCKED", disallowedFields: changedFields }
+      );
     }
   }
   if (existingWO.status === "Pending Approval" && body.approvalAction === "approved" && existingWO.wouuid) {
@@ -34354,7 +34378,7 @@ async function reopenCompletedWorkOrder(id, remarks, actorUserUuid, actorName) {
   }
   return updatedWO;
 }
-var WO_APPROVAL_CLASSIFICATION;
+var PENDING_REVIEW_LOCKED_FIELDS, WO_APPROVAL_CLASSIFICATION;
 var init_workOrderService2 = __esm({
   "server/modules/work-orders/services/workOrderService.ts"() {
     "use strict";
@@ -34382,6 +34406,35 @@ var init_workOrderService2 = __esm({
     init_completedWorkOrderDate();
     init_workOrderListHydration();
     init_workOrderPartADates();
+    PENDING_REVIEW_LOCKED_FIELDS = [
+      "riskAssessmentStatus",
+      "safetyChecklistsStatus",
+      "operationalFormsStatus",
+      "uploadedDocuments",
+      "startDateTime",
+      "completionDateTime",
+      "dateCompleted",
+      "dateOfCompletion",
+      "executionAssignedTo",
+      "performedBy",
+      "noOfPersons",
+      "totalTimeHours",
+      "manhours",
+      "workCarriedOut",
+      "jobExperienceNotes",
+      "remarks",
+      "completionRemarks",
+      "runningHours",
+      "previousReading",
+      "runningHoursDifference",
+      "readingDate",
+      "currentReadingDate",
+      "currentReading",
+      "completionRH",
+      "woCompletionRh",
+      "consumedSpareParts",
+      "woExecutionId"
+    ];
     WO_APPROVAL_CLASSIFICATION = {
       criticalEquipment: "Critical Equipment WO",
       critical: "Critical WO",
