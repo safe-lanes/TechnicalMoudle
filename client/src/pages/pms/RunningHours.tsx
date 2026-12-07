@@ -275,7 +275,9 @@ const RunningHours = () => {
   })) : [];
 
   const filteredRunningHoursData = runningHoursData.filter(item =>
-    !searchTerm || item.component.toLowerCase().includes(searchTerm.toLowerCase())
+    !searchTerm || item.component.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (item.sfiCode || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (item.componentCode || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const filteredHistoryComponents = runningHoursData.filter(item =>
