@@ -95,13 +95,9 @@ async (req: SectionHRequest, res: Response, next: NextFunction) => {
           const payload = jwt.verify(match[1], process.env.JWT_SECRET, { algorithms: ["HS256"] });
           if (typeof payload !== "object") throw new Error("Invalid token claims");
           req.verifiedUser = readVerifiedUser(payload);
-          // Resolve the signed id through the established local SAILERP mapping.
-          // No sub/email/default-user fallback and no browser-supplied role fallback.
+          // The signed claims are the identity source for this verified session.
+          // Do not require a duplicate local directory row or fill claims from browser headers.
           if (!req.verifiedUser.userId) return res.status(403).json({ error: "The verified session has no mapped user identity.", code: "IDENTITY_UNMAPPED" });
-          const mapped = await findMasterUserById(req.verifiedUser.userId);
-          if (!mapped) return res.status(403).json({ error: "This verified user is not registered in this installation.", code: "IDENTITY_UNMAPPED" });
-          req.verifiedUser.role ||= mapped.role;
-          req.verifiedUser.userType ||= mapped.userType;
         } catch (error: any) {
           if (error?.name === "TokenExpiredError") return res.status(401).json({ error: "Your session has expired. Please sign in again.", code: "SESSION_EXPIRED" });
           if (error?.name === "JsonWebTokenError" || error?.name === "NotBeforeError" || error?.message === "Invalid token claims")
@@ -120,11 +116,8 @@ async (req: SectionHRequest, res: Response, next: NextFunction) => {
         code: allowDevelopment ? "SESSION_UNVERIFIED" : "VERIFIED_WRITE_SESSION_REQUIRED",
       });
     }
-    if (req.verifiedUser.userId && (!req.verifiedUser.role || !req.verifiedUser.userType)) {
-      const mapped = await findMasterUserById(req.verifiedUser.userId);
-      req.verifiedUser.role ||= mapped?.role ?? null;
-      req.verifiedUser.userType ||= mapped?.userType ?? null;
-    }
+    // Verified sessions must carry all required claims. Never fill gaps from a
+    // local master-user row: replicated installations may not share that directory.
     req.sectionHActor = { ...verifiedSectionHActor(req), identityMode: "verified" };
     // Resource-local, verified-derived RBAC for the existing enforcing permission helpers.
     req.rbac = { source: "forwarded", role: req.sectionHActor.role, userType: req.sectionHActor.userType };

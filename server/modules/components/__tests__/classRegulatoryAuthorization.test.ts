@@ -87,9 +87,11 @@ describe("Section H actual route authorization (no production database)", () => 
   });
   it("accepts verified claims without optional browser identity headers", async () => {
     source = "none";
+    identity.mapped.mockResolvedValue(null);
     expect((await fetch(root + "/component")).status).toBe(200);
     expect((await fetch(root, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ componentId: "c" }) })).status).toBe(201);
     expect(service.createClassEntry.mock.calls[0][2]).toMatchObject({ userId: id, role: "Editor" });
+    expect(identity.mapped).not.toHaveBeenCalled();
   });
   it("allows every verified Office user even when Component view/edit flags are false", async () => {
     permissions.getRoleMenuPermissions.mockResolvedValue([{ menuMuid: "m", canView: false, canEdit: false }]);
@@ -130,36 +132,64 @@ describe("Section H actual route authorization (no production database)", () => 
     vi.stubEnv("NODE_ENV", "development"); vi.stubEnv("PMS_SECTION_H_DEV_READONLY", "true");
     expect((await fetch(root + "/component")).status).toBe(403);
   });
-  it("verifies standalone Bearer credentials and looks up the signed canonical user", async () => {
+  it("verifies standalone Bearer credentials without requiring a local user row", async () => {
     serverVerified = undefined; source = "none";
+    identity.mapped.mockResolvedValue(null);
     vi.stubEnv("JWT_SECRET", "fixture-only-section-h-signing-key");
     const token = jwt.sign({ id, role: "Editor", userType: "Office" }, "fixture-only-section-h-signing-key", { algorithm: "HS256", expiresIn: "1m" });
     const response = await fetch(root + "/component", { headers: { Authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200);
-    expect(identity.mapped).toHaveBeenCalledWith(id);
-    expect(service.listClassEntries.mock.calls[0][1]).toMatchObject({ userId: id, role: "Editor", identityMode: "verified" });
+    expect((await fetch(root + "/component/access", { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
+    for (const [method, suffix] of actions) {
+      const write = await fetch(root + suffix, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ componentId: "c" }),
+      });
+      expect(write.status).toBe(method === "POST" && suffix === "" ? 201 : 200);
+    }
+    expect(identity.mapped).not.toHaveBeenCalled();
+    expect(service.listClassEntries.mock.calls[0][1]).toMatchObject({
+      userId: id, role: "Editor", userType: "Office", identityMode: "verified",
+    });
+    expect(service.componentClassAccess.mock.calls[0][1]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+    expect(service.createClassEntry.mock.calls[0][2]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+    for (const call of service.mutateClassEntry.mock.calls) {
+      expect(call[3]).toMatchObject({ userId: id, role: "Editor", userType: "Office" });
+    }
   });
-  it("uses the established server master lookup for missing signed role claims", async () => {
-    serverVerified = { userId: id, role: null, userType: "Office", missing: ["role"] }; source = "none";
-    expect((await fetch(root + "/component")).status).toBe(200);
-    expect(identity.mapped).toHaveBeenCalledWith(id);
+  it("rejects incomplete or unsupported signed identity claims without database fallback", async () => {
+    serverVerified = undefined; source = "none";
+    vi.stubEnv("JWT_SECRET", "fixture-only-section-h-signing-key");
+    const incompleteClaims = [
+      { role: "Editor", userType: "Office" },
+      { id, userType: "Office" },
+      { id, role: "Editor" },
+      { id, role: "Editor", userType: "External" },
+    ];
+    for (const claims of incompleteClaims) {
+      const token = jwt.sign(claims, "fixture-only-section-h-signing-key", { algorithm: "HS256" });
+      expect((await fetch(root + "/component", { headers: { Authorization: `Bearer ${token}` } })).status).toBe(403);
+    }
+    expect(identity.mapped).not.toHaveBeenCalled();
+    expect(service.listClassEntries).not.toHaveBeenCalled();
   });
-  it("never falls back to development access after invalid, expired or unmapped credentials", async () => {
+  it("never falls back to development access after invalid, expired or incomplete credentials", async () => {
     serverVerified = undefined; source = "none";
     vi.stubEnv("NODE_ENV", "development"); vi.stubEnv("PMS_SECTION_H_DEV_READONLY", "true");
     vi.stubEnv("JWT_SECRET", "fixture-only-section-h-signing-key");
     const tokens = [
       ["garbage", "INVALID_SESSION"],
       [jwt.sign({ id, role: "Editor", userType: "Office" }, "fixture-only-section-h-signing-key", { expiresIn: -1 }), "SESSION_EXPIRED"],
+      [jwt.sign({ id, userType: "Office" }, "fixture-only-section-h-signing-key"), "SESSION_UNVERIFIED"],
     ];
     for (const [token, code] of tokens) {
       const response = await fetch(root + "/component", { headers: { authorization: `Bearer ${token}` } });
-      expect(response.status).toBe(401); expect(await response.json()).toMatchObject({ code });
+      expect(response.status).toBe(code === "SESSION_UNVERIFIED" ? 403 : 401);
+      expect(await response.json()).toMatchObject({ code });
     }
-    identity.mapped.mockResolvedValue(null);
-    const token = jwt.sign({ id, role: "Editor", userType: "Office" }, "fixture-only-section-h-signing-key");
-    expect((await fetch(root + "/component", { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
     expect(service.listClassEntries).not.toHaveBeenCalled();
+    expect(identity.mapped).not.toHaveBeenCalled();
   });
   it("no longer rejects a differing forwarded identity and keeps the verified actor", async () => {
     for (const overrides of [
@@ -223,12 +253,14 @@ describe("Section H actual route authorization (no production database)", () => 
     expect((await fetch(`${base}/33333333-3333-4333-8333-333333333333`, { method: "DELETE", headers: officeLooking })).status).toBe(403);
     expect(attachmentService.mutate).not.toHaveBeenCalled();
   });
-  it("treats lookup outages as infrastructure failures", async () => {
+  it("rejects incomplete upstream verified claims without a database fallback", async () => {
     serverVerified = { userId: id, role: null, userType: "Office", missing: ["role"] };
     identity.mapped.mockRejectedValue(new Error("database password must not be exposed"));
     const response = await fetch(root + "/component", { headers });
-    expect(response.status).toBe(503);
+    expect(response.status).toBe(403);
     expect(await response.text()).not.toContain("password");
+    expect(identity.mapped).not.toHaveBeenCalled();
+    expect(service.listClassEntries).not.toHaveBeenCalled();
   });
   it("returns 401 without an authenticated request user", async () => {
     loggedIn = false;
