@@ -666,7 +666,8 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       isSuperintendentLockEnabled(context?.workOrder?.vesselId || contextVesselId),
     ) !== 'superintendent_locked';
 
-  const isPartBReadOnly = isReadOnly || currentWorkOrderStatus === 'Completed' ||
+  // 4-Dec-2026: Pending Office Review is read-only for the crew too (the office is reviewing the work).
+  const isPartBReadOnly = isReadOnly || currentWorkOrderStatus === 'Completed' || currentWorkOrderStatus === 'Pending Office Review' ||
     (currentWorkOrderStatus === 'Pending Approval' && !isRejectedWO && !partBEditMode);
 
   // B3 Running Hours stays locked even while partBEditMode is active — these fields
@@ -6598,9 +6599,10 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 All qty/location/comments controls inside use disabled={isReadOnly},
                 and isReadOnly is false for Pending Approval — so we overlay a
                 pointer-events-none wrapper to prevent any interaction. */}
-            <div className={`space-y-3${isB3EditLocked ? ' pointer-events-none opacity-60 select-none' : ''}`}>
+            {/* 4-Dec-2026: also locked while the office reviews the work order (Pending Office Review). */}
+            <div className={`space-y-3${isB3EditLocked || currentWorkOrderStatus === 'Pending Office Review' ? ' pointer-events-none opacity-60 select-none' : ''}`}>
               <div className="flex justify-end">
-                {!isReadOnly && (
+                {!isReadOnly && currentWorkOrderStatus !== 'Pending Office Review' && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -7448,7 +7450,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
           {workOrderId && <WorkOrderApprovalProcessBlock workOrderId={workOrderId} />}
 
           {/* Save/Submit Button at Bottom - Hidden for Pending Approval (unless rejected), Completed work orders, and embedded mode */}
-          {!embedded && (currentWorkOrderStatus !== 'Pending Approval' || isRejectedWO) && currentWorkOrderStatus !== 'Completed' && (() => {
+          {!embedded && (currentWorkOrderStatus !== 'Pending Approval' || isRejectedWO) && currentWorkOrderStatus !== 'Completed' && currentWorkOrderStatus !== 'Pending Office Review' && (() => {
             const isRHBased = (workOrderContext as any)?.maintenanceBasis === 'Running Hours';
             // Task #245: no flat current-RH ceiling. MASTER advances the counter, INHERITED is governed
             // by timeline validation, and NOT_RH_DRIVEN never requires/blocks on running hours — so the

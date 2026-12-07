@@ -1038,6 +1038,25 @@ export async function createWorkOrder(body: any) {
 
 // ── Update Work Order (MASSIVE handler with approval/completion flow) ──
 
+/** Work done and submitted (Part B): locked while the work order waits in Pending Office Review. */
+const PENDING_REVIEW_LOCKED_FIELDS = [
+  'riskAssessmentStatus', 'safetyChecklistsStatus', 'operationalFormsStatus', 'uploadedDocuments',
+  'startDateTime', 'completionDateTime', 'dateCompleted', 'dateOfCompletion', 'executionAssignedTo', 'performedBy',
+  'noOfPersons', 'totalTimeHours', 'manhours', 'workCarriedOut', 'jobExperienceNotes', 'remarks', 'completionRemarks',
+  'runningHours', 'previousReading', 'runningHoursDifference', 'readingDate', 'currentReadingDate', 'currentReading',
+  'completionRH', 'woCompletionRh', 'consumedSpareParts', 'woExecutionId',
+];
+/** A client may echo stored values; an echo is not a change. */
+function sameStoredValue(stored: any, incoming: any): boolean {
+  if (stored === incoming) return true;
+  if (stored == null || incoming == null) return stored == null && incoming == null;
+  if (stored instanceof Date || incoming instanceof Date) return new Date(stored).getTime() === new Date(incoming).getTime();
+  if (typeof stored === 'object' || typeof incoming === 'object') {
+    try { return JSON.stringify(stored) === JSON.stringify(incoming); } catch { return false; }
+  }
+  return String(stored) === String(incoming);
+}
+
 export async function updateWorkOrder(id: string, body: any) {
   // Log incoming data for debugging
   console.log('📝 PATCH work order request body keys:', Object.keys(body));
@@ -1075,6 +1094,20 @@ export async function updateWorkOrder(id: string, body: any) {
         throw new ValidationError(`The work order cannot be submitted yet. ${gate.submitBlockReasons.join('; ')}.`,
           { code: 'WO_FORMS_BEFORE_SUBMIT', forms: gate.submitBlockReasons });
       }
+    }
+  }
+
+  // 4-Dec-2026: a work order waiting in Pending Office Review is locked for the crew. Only the office review
+  // decision (reviewer routes, which save through the repository, not this function), the office Part B
+  // correction and the Superintendent acknowledgment may change it. Without this, Save Draft / Submit on the
+  // vessel changed the work and put the work order back to Pending Approval while the office reviewed it.
+  if (existingWO.status === 'Pending Office Review' && !body.partBOfficeEdit && !body.superintendentAck) {
+    const changesStatus = body.status !== undefined && body.status !== existingWO.status;
+    const recordsWork = body.draftExecutionData != null || body.approvalAction != null;
+    const changedFields = Object.keys(body).filter((key) => PENDING_REVIEW_LOCKED_FIELDS.includes(key) && !sameStoredValue((existingWO as any)[key], body[key]));
+    if (changesStatus || recordsWork || changedFields.length > 0) {
+      throw new ValidationError('The work order is in office review and cannot be changed until the office approves it or sends it back.',
+        { code: 'WO_PENDING_OFFICE_REVIEW_LOCKED', disallowedFields: changedFields });
     }
   }
 
