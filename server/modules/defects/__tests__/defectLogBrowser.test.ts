@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 it('retains page/grid/export state and handles reset, races and errors in the running screen', async () => {
   const browser = await chromium.launch({ executablePath: '/repl/tools/bin/chromium', args: ['--no-sandbox'], headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-  const requests: { page: number; search: string; exporting: boolean }[] = [];
+  const requests: { page: number; pageSize: number; search: string; exporting: boolean }[] = [];
   const all = Array.from({ length: 237 }, (_, i) => ({
     id: `TEST-${String(i + 1).padStart(4, '0')}`, duuid: `uuid-${i}`,
     vesselId: 'fixture', vesselName: 'Fixture Vessel', issueDate: '2026-10-29',
@@ -27,15 +27,17 @@ it('retains page/grid/export state and handles reset, races and errors in the ru
     const match = JSON.parse(url.searchParams.get('match')!);
     const requestedPage = Number(url.searchParams.get('page'));
     const exporting = url.searchParams.get('export') === 'true';
-    requests.push({ page: requestedPage, search: match.search || '', exporting });
+    const pageSize = exporting ? 100 : Number(url.searchParams.get('pageSize') || 100);
+    requests.push({ page: requestedPage, pageSize, search: match.search || '', exporting });
+    if (exporting) expect(url.searchParams.has('pageSize')).toBe(false);
     if (match.search === 'slow') await new Promise(resolve => setTimeout(resolve, 350));
     if (fail) return route.fulfill({ status: 500, json: { error: 'Fixture error' } });
     const items = match.search ? all.filter(row => row.id.toLowerCase().includes(match.search.toLowerCase())) : all;
-    const totalPages = Math.max(1, Math.ceil(items.length / 100));
+    const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
     const pageNumber = Math.min(requestedPage, totalPages);
     await route.fulfill({ json: {
-      items: exporting ? items : items.slice((pageNumber - 1) * 100, pageNumber * 100),
-      total: items.length, page: pageNumber, pageSize: 100, totalPages,
+      items: exporting ? items : items.slice((pageNumber - 1) * pageSize, pageNumber * pageSize),
+      total: items.length, page: pageNumber, pageSize, totalPages,
     } });
   });
   await page.route('**/technical/api/defects/TEST-*', async route => {
@@ -54,6 +56,11 @@ it('retains page/grid/export state and handles reset, races and errors in the ru
     const info = page.getByTestId('text-defects-page-info');
     await next.waitFor({ timeout: 45_000 });
     await page.getByText('TEST-0001', { exact: true }).first().waitFor();
+    expect(requests[0].pageSize).toBe(10);
+    expect(await page.getByTestId('text-defects-pagination-info').textContent()).toContain('1-10 of 237');
+    await page.getByTestId('select-defects-page-size').click();
+    await page.getByRole('option', { name: '100', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="text-defects-pagination-info"]')?.textContent?.includes('1-100 of 237'));
     await next.click();
     await page.getByText('TEST-0101', { exact: true }).first().waitFor();
     expect(await info.textContent()).toContain('Page 2 of 3');

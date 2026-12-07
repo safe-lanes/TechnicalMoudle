@@ -21,20 +21,25 @@ it('exports more than 1000 matching records from page 2 and freezes scope/filter
     const url = new URL(route.request().url());
     const match = JSON.parse(url.searchParams.get('match')!);
     const exporting = url.searchParams.get('export') === 'true';
+    const pageSize = exporting ? 100 : Number(url.searchParams.get('pageSize') || 100);
+    if (exporting) expect(url.searchParams.has('pageSize')).toBe(false);
     const items = match.search ? all.filter(row => row.id.includes(match.search)) : all;
-    const totalPages = Math.max(1, Math.ceil(items.length/100));
+    const totalPages = Math.max(1, Math.ceil(items.length/pageSize));
     const current = Math.min(Number(url.searchParams.get('page')), totalPages);
     if (exporting && holdExport) {
       await new Promise<void>(resolve => { releaseExport = resolve; exportStarted?.(); });
     }
-    await route.fulfill({ json: { items: exporting ? items : items.slice((current-1)*100,current*100),
-      total: items.length, totalPages, page: current, pageSize: 100 } });
+    await route.fulfill({ json: { items: exporting ? items : items.slice((current-1)*pageSize,current*pageSize),
+      total: items.length, totalPages, page: current, pageSize } });
   });
   try {
     await page.goto(`https://${process.env.REPLIT_DEV_DOMAIN}/defects/active`);
     const next = page.getByTestId('button-defects-next-page');
     await next.waitFor({ timeout: 45_000 });
     await page.getByText('LARGE-0001', { exact: true }).first().waitFor();
+    await page.getByTestId('select-defects-page-size').click();
+    await page.getByRole('option', { name: '100', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="text-defects-pagination-info"]')?.textContent?.includes('1-100 of 1238'));
     await next.click();
     await page.getByText('LARGE-0101', { exact: true }).first().waitFor();
     const header = page.locator('.ag-header-cell[col-id="priority"]');

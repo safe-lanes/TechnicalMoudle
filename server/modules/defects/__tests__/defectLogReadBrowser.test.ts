@@ -32,11 +32,12 @@ it('renders malformed raw actions safely and retains vessel scope through HTTP/n
   await page.route('**/technical/api/defects/log-page?**', async route => {
     const params = new URL(route.request().url()).searchParams;
     const match = JSON.parse(params.get('match')!);
+    const pageSize = Number(params.get('pageSize') || 100);
     reads.push({ vessel: match.selectedVessel, page: Number(params.get('page')) });
     if (failure === 'network') return route.abort('failed');
     if (failure) return route.fulfill({ status: failure, body: 'Private server SQL/token details' });
     const items = all.filter(row => match.selectedVessel === 'all' || match.selectedVessel === row.vesselId);
-    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 100, totalPages: 1 } });
+    return route.fulfill({ json: { items: items.slice(0, pageSize), total: items.length, page: 1, pageSize, totalPages: Math.max(1, Math.ceil(items.length / pageSize)) } });
   });
   const chooseVessel = async (name: string) => {
     await page.getByTestId('select-vessel-log').click();

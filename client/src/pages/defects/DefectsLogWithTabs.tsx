@@ -59,7 +59,7 @@ import {
   makeDefectLogExportRow,
   stripDefectHtml,
 } from "./defectLogExport";
-import { fetchDefectLog, useDefectLogPage } from "./useDefectLogPage";
+import { DEFECT_LOG_PAGE_SIZES, type DefectLogPageSize, fetchDefectLog, useDefectLogPage } from "./useDefectLogPage";
 
 interface DefectsFilters {
   periodValue?: PeriodValue | null;
@@ -303,7 +303,7 @@ export default function DefectsLogWithTabs() {
     defectId: null 
   });
   const [showFilters, setShowFilters] = useState(true);
-  const pageSize = 100;
+  const [pageSize, setPageSize] = useState<DefectLogPageSize>(10);
   const exportPending = useRef(false);
   const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; defect: Defect | null }>({
     open: false,
@@ -336,7 +336,11 @@ export default function DefectsLogWithTabs() {
     fleet: filters.fleet,
     addGroup: filters.addGroup,
   };
-  const { data: defectPage, isFetching, isError, error, refetch, currentPage, setCurrentPage } = useDefectLogPage(scope);
+  const { data: defectPage, isFetching, isPlaceholderData, isError, error, refetch, currentPage, setCurrentPage } = useDefectLogPage(scope, pageSize);
+  const hasCurrentPage = !isError && !isPlaceholderData && !!defectPage;
+  const awaitingPage = !isError && !hasCurrentPage;
+  // Retain placeholder rowData internally so changing pages does not reset the
+  // grid's column state. Hide it until rows and response metadata match again.
   const paginatedDefects = isError ? [] : defectPage?.items || [];
   const totalDefects = isError ? 0 : defectPage?.total || 0;
   const totalPages = isError ? 1 : defectPage?.totalPages || 1;
@@ -789,7 +793,8 @@ export default function DefectsLogWithTabs() {
         )}
         {(
           <>
-            <div className={cn("flex-1 min-h-0", isFetching && "pointer-events-none")} aria-busy={isFetching} {...(isFetching ? { inert: '' } : {})}>
+            <div className="relative flex-1 min-h-0" aria-busy={isFetching}>
+            <div className={cn("h-full", isFetching && "pointer-events-none", awaitingPage && "invisible")} {...(isFetching ? { inert: '' } : {})}>
               <AgGridTable
                 rowData={paginatedDefects}
                 columnDefs={columnDefs}
@@ -815,14 +820,36 @@ export default function DefectsLogWithTabs() {
                 }}
               />
             </div>
+            {awaitingPage && <div className="absolute inset-0 flex items-center justify-center bg-white text-sm text-gray-600" role="status">Loading defects...</div>}
+            </div>
             
             <div className="bg-white border-t border-gray-200 px-4 py-3 flex justify-between items-center flex-shrink-0 flex-wrap gap-2" style={{ marginTop: '-1px' }}>
-              <div className="text-xs font-normal text-black" data-testid="text-defects-pagination-info">
-                {totalDefects > 0 ? (
-                  <>Showing {((currentPage - 1) * pageSize) + 1}-{Math.min(currentPage * pageSize, totalDefects)} of {totalDefects}</>
+              <div className="text-xs font-normal text-black" data-testid="text-defects-pagination-info" role="status" aria-live="polite">
+                {isError ? 'Unable to load defects' : !hasCurrentPage ? 'Loading defects...' : totalDefects > 0 ? (
+                  <>Showing {((defectPage.page - 1) * defectPage.pageSize) + 1}-{Math.min(defectPage.page * defectPage.pageSize, totalDefects)} of {totalDefects}</>
                 ) : (
                   <>Rows: 0</>
                 )}
+                {isFetching && hasCurrentPage && <span className="ml-2 text-gray-600">Refreshing...</span>}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label htmlFor="defects-log-page-size" className="text-xs text-gray-600">Rows per page</label>
+                <Select
+                  value={String(pageSize)}
+                  onValueChange={value => {
+                    const size = DEFECT_LOG_PAGE_SIZES.find(size => String(size) === value);
+                    if (size !== undefined) setPageSize(size);
+                  }}
+                  disabled={isFetching}
+                >
+                  <SelectTrigger id="defects-log-page-size" className="h-8 w-20" data-testid="select-defects-page-size">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {DEFECT_LOG_PAGE_SIZES.map(size => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}
+                  </SelectContent>
+                </Select>
               </div>
 
               {totalPages > 1 && (
@@ -831,19 +858,19 @@ export default function DefectsLogWithTabs() {
                     variant="outline"
                     size="sm"
                     onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                    disabled={isFetching || isError || currentPage === 1}
+                    disabled={isFetching || !hasCurrentPage || currentPage === 1}
                     data-testid="button-defects-prev-page"
                   >
                     Previous
                   </Button>
                   <span className="text-xs text-gray-600" data-testid="text-defects-page-info">
-                    Page {currentPage} of {totalPages}
+                    {hasCurrentPage ? <>Page {defectPage.page} of {totalPages}</> : 'Loading...'}
                   </span>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                    disabled={isFetching || isError || currentPage === totalPages}
+                    disabled={isFetching || !hasCurrentPage || currentPage === totalPages}
                     data-testid="button-defects-next-page"
                   >
                     Next

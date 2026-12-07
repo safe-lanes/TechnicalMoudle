@@ -13,11 +13,11 @@ const response = () => {
 beforeEach(() => vi.resetAllMocks());
 
 describe('Defect Log opt-in controller', () => {
-  it('bounds pages to 100 and forwards browser/vessel scope, not ignored filters', async () => {
+  it('defaults omitted size to 100 and forwards browser/vessel scope, not ignored filters', async () => {
     const res = response();
     vi.mocked(readDefectLog).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100, totalPages: 1 });
     await getDefectLogPage({ query: {
-      page: '2', pageSize: '999999', vesselId: 'a', vesselIds: 'b,c,',
+      page: '2', vesselId: 'a', vesselIds: 'b,c,',
       match: JSON.stringify({ ...match, search: 'valve', type: 'ignored', fleet: 'ignored' }),
     } } as any, res as any);
     expect(readDefectLog).toHaveBeenCalledWith({
@@ -25,6 +25,24 @@ describe('Defect Log opt-in controller', () => {
       signal: expect.any(AbortSignal),
     }, false);
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ total: 0 }));
+  });
+  it.each(['10', '25', '50', '100'])('forwards explicit ordinary size %s separately from matching', async pageSize => {
+    await getDefectLogPage({ query: { page: '3', pageSize, match: JSON.stringify(match) } } as any, response() as any);
+    expect(readDefectLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      page: 3, pageSize: Number(pageSize), match,
+    }), false);
+  });
+  it.each(['0', '-10', '10.5', '101', '20', '1', '999999', 'NaN', '', ' 10 ', '10.0', '010', '1e1',
+    ['10'], ['10', '25'], { size: '10' }, null])('rejects invalid ordinary size %j before reading', async pageSize => {
+    const res = response();
+    await getDefectLogPage({ query: { pageSize, match: JSON.stringify(match) } } as any, res as any);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid Defect Log paging request' });
+    expect(readDefectLog).not.toHaveBeenCalled();
+  });
+  it.each(['10', '25', '50', '100', '', 'invalid', ['10', '25']])('ignores supplied export size %j and keeps metadata at 100', async pageSize => {
+    await getDefectLogPage({ query: { pageSize, export: 'true', match: JSON.stringify(match) } } as any, response() as any);
+    expect(readDefectLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pageSize: 100 }), true);
   });
   it('requires explicit export=true and defaults ordinary navigation to page 1', async () => {
     for (const flag of [undefined, 'false', '1', 'true']) {

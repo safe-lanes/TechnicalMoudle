@@ -24,16 +24,20 @@ export async function getDefectLogPage(req: Request, res: Response) {
   res.once('close', onClose);
   try {
     const page = z.coerce.number().int().min(1).max(1_000_000).default(1).parse(req.query.page);
+    const exporting = req.query.export === 'true';
+    // Existing callers keep 100; explicit exports never inherit a table limit.
+    const pageSize = exporting || req.query.pageSize === undefined ? 100
+      : Number(z.enum(['10', '25', '50', '100']).parse(req.query.pageSize));
     const match = matchSchema.parse(JSON.parse(String(req.query.match ?? '{}')));
     // Reject unsupported browser contexts; never silently use server defaults.
     new Intl.DateTimeFormat(match.locale, { timeZone: match.timeZone }).format();
     const result = await readDefectLog({
-      page, pageSize: 100,
+      page, pageSize,
       vesselId: z.string().optional().parse(req.query.vesselId),
       vesselIds: z.string().optional().parse(req.query.vesselIds)?.split(',').filter(Boolean),
       match,
       signal: cancellation.signal,
-    }, req.query.export === 'true');
+    }, exporting);
     res.json(result);
   } catch (error) {
     if (cancellation.signal.aborted) return;

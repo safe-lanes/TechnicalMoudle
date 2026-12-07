@@ -70,6 +70,51 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
     expect(result.items.map(r => r.id)).toEqual(['fixture-0237']);
   });
 
+  it.each([10, 25, 50, 100])('pages all 159 full records at size %i on both read paths with stable totals/order', async pageSize => {
+    await client.query('SAVEPOINT size_fixture');
+    try {
+      await client.query("DELETE FROM defects WHERE id > 'fixture-0159'");
+      // Representative large legacy inline evidence, isolated in the rolled-back temp table.
+      await client.query("UPDATE defects SET part_a_attachments=$1::json", [
+        JSON.stringify([{ id: 'legacy', name: 'fixture.txt', data: `data:text/plain;base64,${'A'.repeat(196_608)}` }]),
+      ]);
+      const before = (await client.query('SELECT * FROM defects ORDER BY issue_date DESC,duuid ASC')).rows;
+      for (const options of [match, { ...match, search: 'pump' }]) {
+        const pages = [];
+        const started = performance.now();
+        for (let page = 1; page <= Math.ceil(159 / pageSize); page++) {
+          const queryStart = logs.length;
+          const result = await readDefectLog({ page, pageSize, match: options });
+          expect(result).toMatchObject({ total: 159, page, pageSize, totalPages: Math.ceil(159 / pageSize) });
+          expect(result.items.map(r => r.id)).toEqual(before.slice((page - 1) * pageSize, page * pageSize).map(r => r.id));
+          expect(result.items[0].partAAttachments).toEqual(before[0].part_a_attachments);
+          expect(result.items[0].actions).toEqual(before[0].actions);
+          expect(logs.slice(queryStart).every(q => /^\s*select\b/i.test(q.query))).toBe(true);
+          pages.push(result);
+        }
+        expect(new Set(pages.flatMap(p => p.items.map(r => r.id))).size).toBe(159);
+        const clamped = await readDefectLog({ page: 9999, pageSize, match: options });
+        expect(clamped).toEqual(pages.at(-1));
+        const empty = await readDefectLog({ page: 99, pageSize, match: { ...options, search: 'absent' } });
+        expect(empty).toMatchObject({ page: 1, pageSize, total: 0, totalPages: 1, items: [] });
+        const one = await readDefectLog({ page: 99, pageSize, match: { ...options, search: 'fixture-0001' } });
+        expect(one).toMatchObject({ page: 1, pageSize, total: 1, totalPages: 1 });
+        console.info('Page-size reader fixture (not HTTP)', JSON.stringify({ pageSize, matching: 'search' in options,
+          firstPageBytes: Buffer.byteLength(JSON.stringify(pages[0])), rows: 159,
+          elapsedAllPagesMs: Math.round(performance.now() - started) }));
+      }
+      expect((await client.query('SELECT * FROM defects ORDER BY issue_date DESC,duuid ASC')).rows).toEqual(before);
+      // Exact multiples and export reach do not change with the UI's smaller size.
+      await client.query("DELETE FROM defects WHERE id > 'fixture-0100'");
+      const exact = await readDefectLog({ page: 999, pageSize, match });
+      expect(exact).toMatchObject({ page: 100 / pageSize, total: 100, totalPages: 100 / pageSize });
+      expect(exact.items).toHaveLength(pageSize);
+      const exported = await readDefectLog({ page: 2, pageSize: 100, match }, true);
+      expect(exported.items).toHaveLength(100);
+      expect(exported.pageSize).toBe(100);
+    } finally { await client.query('ROLLBACK TO SAVEPOINT size_fixture'); }
+  }, 30_000);
+
   it('counts vessel intersections before paging and retains ID/name fallback', async () => {
     const a = await readDefectLog({ ...input, vesselIds: ['a'] });
     expect(a.total).toBe(118);
