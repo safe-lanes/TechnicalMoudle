@@ -31,9 +31,28 @@ export async function fetchDefectLog(
   });
   if (vesselId) params.set('vesselId', vesselId);
   if (exporting) params.set('export', 'true');
-  const response = await fetch(`/technical/api/defects/log-page?${params}`, { signal });
-  if (!response.ok) throw new Error(exporting ? 'Failed to fetch complete Defect Log export' : 'Failed to fetch defects');
-  const data = await response.json();
+  let response: Response;
+  try {
+    response = await fetch(`/technical/api/defects/log-page?${params}`, { signal });
+  } catch (error) {
+    if (exporting || signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+    throw new Error('Could not connect to load Defect Log records. Check your connection and retry.');
+  }
+  if (!response.ok) {
+    if (exporting) throw new Error('Failed to fetch complete Defect Log export');
+    // Never display arbitrary error bodies/statusText from a proxy or backend.
+    throw new Error(`Failed to fetch defects (HTTP ${response.status}). Please retry.`);
+  }
+  let data: DefectLogPage;
+  try {
+    data = await response.json();
+  } catch (error) {
+    if (exporting || signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+    throw new Error('Invalid Defect Log response');
+  }
+  if (!exporting && (data === null || typeof data !== 'object')) {
+    throw new Error('Invalid Defect Log response');
+  }
   if (!Array.isArray(data.items) || !Number.isInteger(data.total) || !Number.isInteger(data.page)) {
     throw new Error('Invalid Defect Log response');
   }

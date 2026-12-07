@@ -78,6 +78,19 @@ export function firstActionDescription(row: Defect): Defect {
   };
 }
 
+/** Ordinary table display only; preserve raw actions and legacy export behaviour. */
+export function listActionDescription(row: Defect): Defect {
+  const actions: unknown = row.actions;
+  const first: unknown = Array.isArray(actions) ? actions[0] : undefined;
+  const description = first !== null && typeof first === 'object' &&
+    !Array.isArray(first) && 'actionDescription' in first ? first.actionDescription : undefined;
+  return {
+    ...row,
+    actionTakenRequested: typeof description === 'string' && description
+      ? description : typeof row.actionTakenRequested === 'string' ? row.actionTakenRequested : '',
+  };
+}
+
 /** Explicit opt-in path; the existing storage.getDefects contract is untouched. */
 export async function readDefectLog(input: DefectLogRead, exporting = false) {
   if (!Number.isInteger(input.page) || input.page < 1 ||
@@ -104,7 +117,7 @@ export async function readDefectLog(input: DefectLogRead, exporting = false) {
       const rows = await tx.select(getTableColumns(defects)).from(defects)
         .innerJoin(selected, eq(defects.duuid, selected.duuid)).orderBy(...order);
       input.signal?.throwIfAborted();
-      return { items: rows.map(firstActionDescription), total, page, pageSize: input.pageSize, totalPages };
+      return { items: rows.map(listActionDescription), total, page, pageSize: input.pageSize, totalPages };
     }
 
     const matches = createDefectLogMatcher(input.match);
@@ -151,6 +164,6 @@ export async function readDefectLog(input: DefectLogRead, exporting = false) {
     const selectedIds = input.page > totalPages ? lastPageIds : pageIds;
     const rows = selectedIds.length ? await detail(selectedIds) : [];
     input.signal?.throwIfAborted();
-    return { items: rows.map(firstActionDescription), total, page, pageSize: input.pageSize, totalPages };
+    return { items: rows.map(listActionDescription), total, page, pageSize: input.pageSize, totalPages };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }

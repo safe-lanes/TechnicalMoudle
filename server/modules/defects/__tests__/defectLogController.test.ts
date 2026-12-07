@@ -1,4 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
+import type { Request, Response } from 'express';
 vi.mock('../paging/defectLogReader', () => ({ readDefectLog: vi.fn() }));
 import { readDefectLog } from '../paging/defectLogReader';
 import { getDefectLogPage } from '../paging/defectLogController';
@@ -56,6 +57,21 @@ describe('Defect Log opt-in controller', () => {
       await getDefectLogPage({ query: { export: 'true', match: JSON.stringify(match) } } as any, res as any);
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledExactlyOnceWith({ error: 'Failed to fetch Defect Log records' });
+    } finally { log.mockRestore(); }
+  });
+  it('keeps an ordinary database failure explicit and allows a later successful read', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      vi.mocked(readDefectLog).mockRejectedValueOnce(new Error('Private SQL failure'))
+        .mockResolvedValueOnce({ items: [], total: 0, page: 1, pageSize: 100, totalPages: 1 });
+      const failed = response();
+      const query = { match: JSON.stringify(match), vesselId: 'a' };
+      await getDefectLogPage({ query } as unknown as Request, failed as unknown as Response);
+      expect(failed.status).toHaveBeenCalledWith(500);
+      expect(failed.json).toHaveBeenCalledExactlyOnceWith({ error: 'Failed to fetch Defect Log records' });
+      const retried = response();
+      await getDefectLogPage({ query } as unknown as Request, retried as unknown as Response);
+      expect(retried.json).toHaveBeenCalledWith(expect.objectContaining({ total: 0, items: [] }));
     } finally { log.mockRestore(); }
   });
   it('cancels disconnected reads and removes the close listener without sending partial data', async () => {

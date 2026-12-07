@@ -242,10 +242,10 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
       await client.query('DELETE FROM defects');
       await client.query('ALTER TABLE defects ALTER COLUMN issue_date DROP NOT NULL');
       await client.query(`
-        INSERT INTO defects(id,duuid,vessel_id,vessel_name,issue_date,description,status,reported_by)
+        INSERT INTO defects(id,duuid,vessel_id,vessel_name,issue_date,category,description,status,reported_by)
         SELECT 'cursor-'||i, 'cursor-'||lpad(i::text,6,'0'),'a','Alpha Vessel',
           CASE WHEN i<=750 THEN NULL WHEN i%3=0 THEN '' WHEN i%2=0 THEN '2026-10-29' ELSE '2025-01-01' END,
-          'cursor-boundary','Open','fixture' FROM generate_series(1,5001) AS i
+          'Defect','cursor-boundary','Open','fixture' FROM generate_series(1,5001) AS i
       `);
       const expected = (await client.query('SELECT duuid FROM defects ORDER BY issue_date DESC,duuid ASC')).rows.map(r => r.duuid);
       for (const page of [1,2,8,51,9999]) {
@@ -275,6 +275,50 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
     expect(logs.every(q => !/defect_log_matches|CREATE EXTENSION|LANGUAGE plv8/i.test(q.query))).toBe(true);
     await expect(fs.access('migrations/187_defect_log_matching.sql')).rejects.toThrow();
     await expect(fs.access('scripts/generate-defect-log-helper.mjs')).rejects.toThrow();
+  });
+
+  it('retains mixed malformed-action records on both ordinary read paths without changing raw data or exports', async () => {
+    await client.query('SAVEPOINT resilience_fixture');
+    try {
+      const shapes = [null, [], [null], [false], [7], ['text'], {}, 'text',
+        [{}], [{ actionDescription: null }], [{ actionDescription: 42 }],
+        [{ actionDescription: {} }], [{ actionDescription: [] }],
+        [{ actionDescription: '' }], [{ actionDescription: 'Valid first' }],
+        [null, { actionDescription: 'Never select the later action' }]];
+      for (const [index, actions] of shapes.entries()) {
+        await client.query(`UPDATE defects SET actions=$1::json, action_taken_requested='Saved',
+          target_close_date=NULL WHERE id=$2`, [JSON.stringify(actions), `fixture-${String(index + 1).padStart(4, '0')}`]);
+      }
+      const rawBefore = (await client.query('SELECT * FROM defects ORDER BY issue_date DESC,duuid ASC')).rows;
+      const queryStart = logs.length;
+      const ordinary = await readDefectLog(input);
+      expect(ordinary.total).toBe(237);
+      expect(ordinary.items).toHaveLength(100);
+      expect(ordinary.items.map(r => r.id)).toEqual(rawBefore.slice(0, 100).map(r => r.id));
+      expect(logs.slice(queryStart).filter(q => q.query.includes('select'))).toHaveLength(2);
+      for (const [index, actions] of shapes.entries()) {
+        const item = ordinary.items[index];
+        expect(item.actions).toEqual(actions);
+        expect(item.actionTakenRequested).toBe(index === 14 ? 'Valid first' : 'Saved');
+        expect(item.targetCloseDate).toBeNull();
+      }
+      // Matching still runs on raw scalar fields, not normalized action data.
+      const filtered = await readDefectLog({
+        ...input, match: { ...match, selectedVessel: 'b', search: 'pump' },
+      });
+      expect(filtered.items.some(r => r.id === 'fixture-0003')).toBe(true);
+      expect(filtered.items.every(r => r.vesselId === 'b')).toBe(true);
+      const unaffected = await readDefectLog({ ...input, vesselId: 'does-not-exist' });
+      expect(unaffected).toMatchObject({ total: 0, items: [] });
+      const anotherVessel = await readDefectLog({ ...input, vesselId: 'a' });
+      expect(anotherVessel.total).toBe(118);
+      expect(anotherVessel.items.every(r => r.vesselId === 'a')).toBe(true);
+      // Export keeps its old malformed-first-action failure rather than silently
+      // changing the scope to harden table reads into an export behaviour change.
+      await expect(readDefectLog(input, true)).rejects.toThrow(TypeError);
+      expect((await client.query('SELECT * FROM defects ORDER BY issue_date DESC,duuid ASC')).rows).toEqual(rawBefore);
+      expect(logs.slice(queryStart).every(q => /^\s*select\b/i.test(q.query))).toBe(true);
+    } finally { await client.query('ROLLBACK TO SAVEPOINT resilience_fixture'); }
   });
 
   it('stops an already-cancelled request before opening a transaction', async () => {
