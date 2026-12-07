@@ -63263,18 +63263,6 @@ function verifiedSectionHActor(req) {
   if (req.rbac?.source === "mock" || !verified?.userId || !verified.role || !verified.userType) {
     throw new ForbiddenError("A verified integrated user session is required for Classification & Regulatory Data.");
   }
-  const header3 = (name2) => {
-    const raw3 = req.headers?.[name2];
-    if (typeof raw3 !== "string" || !raw3.trim()) return null;
-    try {
-      return decodeURIComponent(raw3).trim();
-    } catch {
-      return raw3.trim();
-    }
-  };
-  if (header3("x-user-id") && header3("x-user-id") !== verified.userId || header3("x-user-role") && header3("x-user-role") !== verified.role || header3("x-user-type") && header3("x-user-type") !== verified.userType || req.rbac?.source === "forwarded" && (req.rbac.role && req.rbac.role !== verified.role || req.rbac.userType && req.rbac.userType !== verified.userType)) {
-    throw new ForbiddenError("The forwarded identity does not match the verified session. Please sign in again.");
-  }
   return { userId: verified.userId, role: verified.role, userType: verified.userType, canEdit: false, identityMode: "verified" };
 }
 var DEVELOPMENT_READONLY_REASON = "Development preview \u2014 read-only. No verified Office session was received. Sign in through the integrated application to edit; the default preview user cannot authorize changes.";
@@ -63332,10 +63320,6 @@ var resolveIdentity = (allowDevelopment) => async (req, res, next) => {
           if (typeof payload !== "object") throw new Error("Invalid token claims");
           req.verifiedUser = readVerifiedUser(payload);
           if (!req.verifiedUser.userId) return res.status(403).json({ error: "The verified session has no mapped user identity.", code: "IDENTITY_UNMAPPED" });
-          const mapped = await findMasterUserById(req.verifiedUser.userId);
-          if (!mapped) return res.status(403).json({ error: "This verified user is not registered in this installation.", code: "IDENTITY_UNMAPPED" });
-          req.verifiedUser.role ||= mapped.role;
-          req.verifiedUser.userType ||= mapped.userType;
         } catch (error) {
           if (error?.name === "TokenExpiredError") return res.status(401).json({ error: "Your session has expired. Please sign in again.", code: "SESSION_EXPIRED" });
           if (error?.name === "JsonWebTokenError" || error?.name === "NotBeforeError" || error?.message === "Invalid token claims")
@@ -63355,11 +63339,6 @@ var resolveIdentity = (allowDevelopment) => async (req, res, next) => {
         error: allowDevelopment ? "A verified integrated user session is required. This standalone preview has no approved read-only access enabled." : "A verified Office session is required to change Classification & Regulatory Data. Mock/development identities cannot make changes.",
         code: allowDevelopment ? "SESSION_UNVERIFIED" : "VERIFIED_WRITE_SESSION_REQUIRED"
       });
-    }
-    if (req.verifiedUser.userId && (!req.verifiedUser.role || !req.verifiedUser.userType)) {
-      const mapped = await findMasterUserById(req.verifiedUser.userId);
-      req.verifiedUser.role ||= mapped?.role ?? null;
-      req.verifiedUser.userType ||= mapped?.userType ?? null;
     }
     req.sectionHActor = { ...verifiedSectionHActor(req), identityMode: "verified" };
     req.rbac = { source: "forwarded", role: req.sectionHActor.role, userType: req.sectionHActor.userType };
@@ -76006,6 +75985,15 @@ function firstActionDescription(row) {
     actionTakenRequested: row.actions && row.actions.length > 0 && row.actions[0].actionDescription ? row.actions[0].actionDescription : row.actionTakenRequested || ""
   };
 }
+function listActionDescription(row) {
+  const actions = row.actions;
+  const first = Array.isArray(actions) ? actions[0] : void 0;
+  const description = first !== null && typeof first === "object" && !Array.isArray(first) && "actionDescription" in first ? first.actionDescription : void 0;
+  return {
+    ...row,
+    actionTakenRequested: typeof description === "string" && description ? description : typeof row.actionTakenRequested === "string" ? row.actionTakenRequested : ""
+  };
+}
 async function readDefectLog(input, exporting = false) {
   if (!Number.isInteger(input.page) || input.page < 1 || !Number.isInteger(input.pageSize) || input.pageSize < 1 || input.pageSize > 100) {
     throw new RangeError("Invalid Defect Log page bounds");
@@ -76025,7 +76013,7 @@ async function readDefectLog(input, exporting = false) {
       const selected = tx.select({ duuid: defects.duuid }).from(defects).where(where).orderBy(...order).limit(input.pageSize).offset((page5 - 1) * input.pageSize).as("defect_log_page");
       const rows2 = await tx.select(getTableColumns4(defects)).from(defects).innerJoin(selected, eq37(defects.duuid, selected.duuid)).orderBy(...order);
       input.signal?.throwIfAborted();
-      return { items: rows2.map(firstActionDescription), total: total2, page: page5, pageSize: input.pageSize, totalPages: totalPages2 };
+      return { items: rows2.map(listActionDescription), total: total2, page: page5, pageSize: input.pageSize, totalPages: totalPages2 };
     }
     const matches = createDefectLogMatcher(input.match);
     let total = 0;
@@ -76069,7 +76057,7 @@ async function readDefectLog(input, exporting = false) {
     const selectedIds = input.page > totalPages ? lastPageIds : pageIds;
     const rows = selectedIds.length ? await detail(selectedIds) : [];
     input.signal?.throwIfAborted();
-    return { items: rows.map(firstActionDescription), total, page: page4, pageSize: input.pageSize, totalPages };
+    return { items: rows.map(listActionDescription), total, page: page4, pageSize: input.pageSize, totalPages };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -76098,16 +76086,18 @@ async function getDefectLogPage(req, res) {
   res.once("close", onClose);
   try {
     const page4 = z19.coerce.number().int().min(1).max(1e6).default(1).parse(req.query.page);
+    const exporting = req.query.export === "true";
+    const pageSize = exporting || req.query.pageSize === void 0 ? 100 : Number(z19.enum(["10", "25", "50", "100"]).parse(req.query.pageSize));
     const match = matchSchema.parse(JSON.parse(String(req.query.match ?? "{}")));
     new Intl.DateTimeFormat(match.locale, { timeZone: match.timeZone }).format();
     const result = await readDefectLog({
       page: page4,
-      pageSize: 100,
+      pageSize,
       vesselId: z19.string().optional().parse(req.query.vesselId),
       vesselIds: z19.string().optional().parse(req.query.vesselIds)?.split(",").filter(Boolean),
       match,
       signal: cancellation.signal
-    }, req.query.export === "true");
+    }, exporting);
     res.json(result);
   } catch (error) {
     if (cancellation.signal.aborted) return;
