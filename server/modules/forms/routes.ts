@@ -12,7 +12,7 @@ const router = Router();
 // ── Permission policy (requirePermission, resource 'admin-forms') ──
 // Seed and create-version use any-of ['create','edit']; schema PUT, publish,
 // discard, rollback → 'edit'. Runtime GET stays open. Sail/PMS Admin bypass;
-// unconfigured roles fail-open (see middleware).
+// unconfigured roles are denied when enforced (see middleware).
 // ══════════════════════════════════════════════════════════
 
 // ── Admin: Seed ──

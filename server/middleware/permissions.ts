@@ -21,10 +21,10 @@
  *     'pms-modify-pms', 'admin-masters', … — while the UI gates those screens by different
  *     resource names; switching this on for real roles would 403 crew CR creation and office
  *     CR approval. Flip the default once the permission rows are complete (see PHASE0-REPORT).
- *   • UNCONFIGURED = FAIL-OPEN by default (when enforcing): a role with no row in
- *     admn_role_master, or with ZERO adm_role_menu_access rows, is allowed through (the
- *     frontend shows everything for such roles today). `{ unconfigured: 'deny' }` closes that
- *     branch — an unconfigured (or absent) role is then refused with reason ROLE_UNCONFIGURED.
+ *   • UNCONFIGURED = FAIL-CLOSED by default (when enforcing): a role with no row in
+ *     admn_role_master, or with ZERO active (not soft-deleted) adm_role_menu_access rows, is
+ *     refused with reason ROLE_UNCONFIGURED — parity with the frontend, which shows such
+ *     roles no menus. `{ unconfigured: 'allow' }` is an explicit per-route opt-out (unused).
  *   • CONFIGURED = FAIL-CLOSED: once permission rows exist, the matching
  *     requested flag must be true; a missing menu row or missing
  *     permission row denies (403), exactly like the frontend's permission helpers.
@@ -38,7 +38,7 @@ export type PermissionAction = "view" | "create" | "edit" | "delete";
 export interface RequirePermissionOptions {
   /** false (default) = pass-through (pre-Phase-0 runtime behaviour); true = evaluate the forwarded role. */
   enforce?: boolean;
-  /** 'allow' (default) keeps parity with the frontend; 'deny' refuses unconfigured/absent roles. */
+  /** 'deny' (default) refuses unconfigured/absent roles (parity with the frontend); 'allow' opts out. */
   unconfigured?: "allow" | "deny";
 }
 
@@ -98,7 +98,7 @@ export function requirePermission(
   options: RequirePermissionOptions = {},
 ) {
   const actions = Array.isArray(action) ? action : [action];
-  const denyUnconfigured = options.unconfigured === "deny";
+  const denyUnconfigured = options.unconfigured !== "allow";
   const enforce = options.enforce === true;
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
@@ -111,7 +111,7 @@ export function requirePermission(
 
       const state = await getPermState(req);
       if (state.status === "unconfigured") {
-        if (!denyUnconfigured) return next(); // fail-open parity with frontend
+        if (!denyUnconfigured) return next(); // explicit per-route opt-out only
         return res.status(403).json({
           error: "Forbidden - Insufficient permissions",
           reason: "ROLE_UNCONFIGURED",

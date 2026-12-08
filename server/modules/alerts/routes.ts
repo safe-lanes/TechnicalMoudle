@@ -10,8 +10,8 @@ const router = Router();
 // ── Permission policy (requirePermission, resource 'admin-alerts') ──
 // 'admin-alerts' INTENTIONALLY has NO menu row yet, so under configured roles the
 // resource resolves to no-permission and these writes are DENIED — matching the
-// frontend, which hides the Alerts screen from configured roles. Unconfigured roles
-// (fail-open) and Sail/PMS Admin (bypass) are unaffected. Config/policy/scan/test
+// frontend, which hides the Alerts screen from configured roles. Unconfigured roles are
+// denied when enforced; Sail/PMS Admin (bypass) are unaffected. Config/policy/scan/test
 // writes → 'edit'. Event acknowledge is LEFT OPEN (operational daily-op).
 // ══════════════════════════════════════════════════════════
 

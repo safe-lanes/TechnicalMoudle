@@ -139,7 +139,7 @@ interface SelectedLeaf {
 }
 
 export default function ApprovalWorkflow() {
-  const { canViewMenu, canEdit: canEditMenu, isConfigured } = usePermissions();
+  const { canViewMenu, canEdit: canEditMenu, isEnforced } = usePermissions();
   const [expandedModules, setExpandedModules] = useState<Set<string>>(new Set(["pms"]));
   const [expandedSubModules, setExpandedSubModules] = useState<Set<string>>(new Set());
   const [activeModuleId, setActiveModuleId] = useState<string>("pms");
@@ -147,24 +147,24 @@ export default function ApprovalWorkflow() {
   const [searchQuery, setSearchQuery] = useState("");
   const { isShore } = useSyncInstanceInfo();
 
-  // Permission-filtered module list. When RBAC is not yet configured
-  // (isConfigured=false) all modules remain visible (no restriction).
+  // Permission-filtered module list. Only when checks are not enforced (permissions still
+  // loading, or an admin role with no configuration) do all modules remain visible.
   const visibleModules = useMemo(() => {
-    if (!isConfigured) return APPROVAL_MODULES;
+    if (!isEnforced) return APPROVAL_MODULES;
     return APPROVAL_MODULES.filter((m) => {
       if (m.id === "pms") return canViewMenu("approval-workflow-pms");
       if (m.id === "defects") return canViewMenu("approval-workflow-defects");
       return true;
     });
-  }, [isConfigured, canViewMenu]);
+  }, [isEnforced, canViewMenu]);
 
   // Whether the currently-active module allows edit operations.
   const canEditActiveModule = useMemo(() => {
-    if (!isConfigured) return true;
+    if (!isEnforced) return true;
     if (activeModuleId === "pms") return canEditMenu("approval-workflow-pms");
     if (activeModuleId === "defects") return canEditMenu("approval-workflow-defects");
     return false;
-  }, [isConfigured, canEditMenu, activeModuleId]);
+  }, [isEnforced, canEditMenu, activeModuleId]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;

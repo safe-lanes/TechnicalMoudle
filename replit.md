@@ -133,7 +133,9 @@ migrations/        — SQL migration files (auto-generated + hand-written)
 
 ## Access Control Pattern
 
-- **Backend**: route guards are `requireRole([...])`, `requirePMSAdmin`, and `requirePermission(resource, action)` from server/middleware/. There is NO `requireAuth` middleware — do not invent one. Note: `requirePermission` fails OPEN for roles with no configured row; prefer `requireRole` for admin-only writes.
+- **Backend**: route guards are `requireRole([...])`, `requirePMSAdmin`, and `requirePermission(resource, action)` from server/middleware/. There is NO `requireAuth` middleware — do not invent one. Note: when a route enforces (`{ enforce: true }`), `requirePermission` DENIES roles with no active permission rows or unknown roles (`ROLE_UNCONFIGURED`); only Sail Admin / PMS Admin bypass. The frontend matches: an unconfigured non-admin role sees nothing. Prefer `requireRole` for admin-only writes.
+- **Removed permissions** are soft-deleted (`is_deleted = true`, all flags false), never hard-deleted, so the removal syncs to ships. Readers ignore soft-deleted rows.
+- **View-only menus** (`purchasing`, `my-files`, listed in `shared/accessControlPolicy.ts`): Access Control offers and stores only View.
 - **Frontend**: `usePermissions()` hook provides `canCreate/canEdit/canDelete("pms-{resource}")` flags
 - **Database**: `adm_menumaster_ac` (menus), `admn_role_master` (roles), `adm_role_menu_access` (role-menu permissions with can_view/can_create/can_edit/can_delete)
 - **UIRole types**: `Sail_Admin | Client_Admin | Tech_Superintendent | Head_of_Dept | Vessel | External`

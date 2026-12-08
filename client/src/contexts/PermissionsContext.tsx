@@ -2,6 +2,11 @@ import { createContext, useContext, useState, useEffect, useCallback, ReactNode 
 import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "wouter";
 import { ShieldX } from "lucide-react";
+import {
+  isPermissionEnforced,
+  isUnconfiguredDenied,
+  NO_ACCESS_CONFIGURED_MESSAGE,
+} from "@shared/accessControlPolicy";
 
 interface MenuPermission {
   menuMuid: string;
@@ -27,6 +32,10 @@ interface PermissionsContextType {
   isLoading: boolean;
   isConfigured: boolean;
   status: PermissionStatus;
+  /** True when checks are evaluated against the role's rows (configured, error, or a non-admin role with no configuration = deny all). */
+  isEnforced: boolean;
+  /** True when a non-admin role is denied because no access has been configured for it. */
+  isUnconfiguredDenied: boolean;
   canViewRoute: (route: string) => boolean;
   canViewMenu: (menuName: string) => boolean;
   canCreate: (menuName: string) => boolean;
@@ -76,6 +85,13 @@ const MENU_NAME_MAP: Record<string, Record<string, string>> = {
     "shipskart-catalogue": "admin-shipskart-catalogue",
     "approval-workflow": "admin-approval-workflow",
   },
+  // View-only top-level menus (Access Control offers only the View option for these).
+  purchasing: {
+    "purchasing": "purchasing",
+  },
+  "my-files": {
+    "my-files": "my-files",
+  },
 };
 
 const PARENT_MODULE_MAP: Record<string, string> = {
@@ -114,6 +130,8 @@ const ROUTE_TO_MENU_NAME: Record<string, string> = {
   "/admin/sync-fleet": "admin-sync-fleet",
   "/admin/shipskart-catalogue": "admin-shipskart-catalogue",
   "/admin/approval-workflow": "admin-approval-workflow",
+  "/purchasing": "purchasing",
+  "/my-files": "my-files",
 };
 
 const CHILD_ROUTE_PATTERNS: Array<{ pattern: RegExp; parentMenuName: string }> = [
@@ -134,6 +152,8 @@ const CHILD_ROUTE_PATTERNS: Array<{ pattern: RegExp; parentMenuName: string }> =
   { pattern: /^\/admin\/masters\//, parentMenuName: "admin-masters" },
   { pattern: /^\/admin\/ships-certificates\//, parentMenuName: "admin-ships-certificates" },
   { pattern: /^\/admin\/ships-surveys\//, parentMenuName: "admin-ships-surveys" },
+  { pattern: /^\/purchasing\//, parentMenuName: "purchasing" },
+  { pattern: /^\/my-files\//, parentMenuName: "my-files" },
 ];
 
 const MODULE_ENTRY_ROUTES: Record<string, string> = {
@@ -263,7 +283,10 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
 
   const isLoading = status === "loading";
   const isConfigured = status === "configured";
-  const shouldDeny = status === "configured" || status === "error";
+  // A role with no configuration (no active rows, or role not found) gets NO access unless it
+  // is an admin bypass role (Sail Admin / PMS Admin), which keeps today's allow-all.
+  const shouldDeny = isPermissionEnforced(status, currentUser?.role);
+  const unconfiguredDenied = isUnconfiguredDenied(status, currentUser?.role);
 
   const getMenuMuidByName = useCallback(
     (menuName: string): string | null => {
@@ -382,6 +405,8 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     isLoading,
     isConfigured,
     status,
+    isEnforced: shouldDeny,
+    isUnconfiguredDenied: unconfiguredDenied,
     canViewRoute,
     canViewMenu,
     canCreate,
@@ -407,13 +432,13 @@ export function usePermissions() {
 
 export function ProtectedRoute({ children }: { children: ReactNode }) {
   const [location, setLocation] = useLocation();
-  const { canViewRoute, status } = usePermissions();
+  const { canViewRoute, status, isEnforced, isUnconfiguredDenied: noAccessConfigured } = usePermissions();
 
   if (status === "loading") {
     return null;
   }
 
-  if ((status === "configured" || status === "error") && !canViewRoute(location)) {
+  if (isEnforced && !canViewRoute(location)) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-gray-50" data-testid="access-denied-standalone">
         <div className="text-center">
@@ -422,7 +447,9 @@ export function ProtectedRoute({ children }: { children: ReactNode }) {
           <p className="text-gray-500 mb-4" data-testid="text-access-denied-description">
             {status === "error"
               ? "Unable to verify your permissions. Please try again later."
-              : "You do not have permission to access this page."}
+              : noAccessConfigured
+                ? NO_ACCESS_CONFIGURED_MESSAGE
+                : "You do not have permission to access this page."}
           </p>
           <button
             onClick={() => setLocation("/pms/dashboard")}

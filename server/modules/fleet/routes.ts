@@ -18,7 +18,7 @@ const router = Router();
 // [create,edit]. /fleet/master-list-types keeps requireSailAdmin only (NOT gated
 // here). /fleet-admin/* keeps requireOfficeOrAdmin (router-level) with
 // requirePermission layered after. GETs stay open. Sail/PMS Admin bypass;
-// unconfigured roles fail-open (see middleware).
+// unconfigured roles are denied when enforced (see middleware).
 
 // ══════════════════════════════════════════════════════════
 // Fleet Operations Routes (/fleet/*)

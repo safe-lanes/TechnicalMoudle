@@ -39,7 +39,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   selectedSubModule, 
   onSubModuleChange 
 }) => {
-  const { hasAnyChildAccess, isLoading: permissionsLoading } = usePermissions();
+  const { hasAnyChildAccess, canViewMenu, isLoading: permissionsLoading } = usePermissions();
   const { isSailAdmin } = useUIRole();
   const canViewMyFiles = useMyFilesAccess("Technical"); // exact sails auditmodules.shortname
 
@@ -71,13 +71,13 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
       icon: Shield,
     },
     // ====== PURCHASING NAV LINK (Shipskart SSO) — START ======
-    // Always visible to all logged-in users — not controlled by RBAC.
-    {
+    // Shown when the role has View on the view-only "purchasing" menu in Access Control.
+    ...(canViewMenu("purchasing") ? [{
       id: "purchasing",
       label: "Purchasing",
       icon: ShoppingCart,
       alwaysVisible: true,
-    },
+    }] : []),
     // ====== PURCHASING NAV LINK (Shipskart SSO) — END ======
     // ====== NOON REPORT MODULE NAV LINK — START (remove to disable) ======
     ...(NOON_MODULE_ENABLED && isSailAdmin ? [{
@@ -86,9 +86,9 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
       icon: Anchor,
     }] : []),
     // ====== NOON REPORT MODULE NAV LINK — END ======
-    // My Files: always the LAST entry, and shown only when the My Files server says this role may view it for
-    // Technical (modules_access, set in Access Control). No Technical RBAC row.
-    ...(canViewMyFiles ? [{
+    // My Files: always the LAST entry. Shown only when BOTH the My Files server says this role may view it for
+    // Technical (modules_access) AND the role has View on the view-only "my-files" menu in Access Control.
+    ...(canViewMyFiles && canViewMenu("my-files") ? [{
       id: "my-files",
       label: "My Files",
       icon: FolderOpen,

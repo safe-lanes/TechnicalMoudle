@@ -6,8 +6,8 @@
  *   - the forwarded role/type are resolved onto req.rbac
  *   - requireRole evaluates the forwarded identity (Office/Ship by user type, admins by name)
  *   - requirePermission is a pass-through unless a route opts in ({ enforce: true }); when enforcing it
- *     bypasses only real admins, reads permissions for the forwarded role name, and can be told to
- *     DENY unconfigured roles
+ *     bypasses only real admins, reads permissions for the forwarded role name, and DENIES
+ *     unconfigured roles by default (explicit unconfigured:'allow' opts out)
  *   - PMS_AUTH_MOCK_RBAC=1 restores the old mock (local/pilot only)
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -125,12 +125,27 @@ describe('P0.1/P0.4 requirePermission — opt-in enforcement on the forwarded ro
     const r = await withIdentity(ship('Vessel User'), guard);
     expect(r.res.statusCode).toBe(403);
   });
-  it('unconfigured role: default fail-open (parity with the frontend) …', async () => {
+  it('unknown role: DENIED by default (no configuration = no access, parity with the frontend)', async () => {
     vi.mocked(storage.getRoleByName).mockResolvedValue(undefined as any);
     const r = await withIdentity(office('External 1'), guard);
-    expect(r.nexted).toBe(true);
+    expect(r.res.statusCode).toBe(403); expect(r.res.body.reason).toBe('ROLE_UNCONFIGURED');
   });
-  it('… but DENIED when the route asks for unconfigured:"deny" (P0.4 approval surfaces)', async () => {
+  it('known role with zero active permission rows: DENIED by default', async () => {
+    vi.mocked(storage.getRoleByName).mockResolvedValue({ ruid: 'r-ext' } as any);
+    vi.mocked(storage.getRoleMenuPermissions).mockResolvedValue([] as any);
+    const r = await withIdentity(office('External 2'), guard);
+    expect(r.res.statusCode).toBe(403); expect(r.res.body.reason).toBe('ROLE_UNCONFIGURED');
+  });
+  it('explicit unconfigured:"allow" remains an opt-out', async () => {
+    vi.mocked(storage.getRoleByName).mockResolvedValue(undefined as any);
+    const optOut = requirePermission('change-requests', 'edit', { enforce: true, unconfigured: 'allow' });
+    expect((await withIdentity(office('External 1'), optOut)).nexted).toBe(true);
+  });
+  it('Sail Admin / PMS Admin still pass when unconfigured', async () => {
+    vi.mocked(storage.getRoleByName).mockResolvedValue(undefined as any);
+    for (const role of ['Sail Admin', 'PMS Admin']) expect((await withIdentity(office(role), guard)).nexted).toBe(true);
+  });
+  it('… and DENIED when the route asks for unconfigured:"deny" (P0.4 approval surfaces)', async () => {
     vi.mocked(storage.getRoleByName).mockResolvedValue(undefined as any);
     const r = await withIdentity(office('External 1'), strict);
     expect(r.res.statusCode).toBe(403); expect(r.res.body.reason).toBe('ROLE_UNCONFIGURED');
@@ -181,14 +196,14 @@ describe('Conflict Review view and edit grants', () => {
     vi.mocked(storage.getRoleMenuPermissions).mockResolvedValue([{ menuMuid: 'dashboard', canView: true }] as any);
     expect((await check(ship('Vessel User'), view)).res.statusCode).toBe(403);
   });
-  it('bypasses Sail/PMS Admin and retains unconfigured fail-open', async () => {
+  it('bypasses Sail/PMS Admin and denies unconfigured roles', async () => {
     for (const role of ['Sail Admin', 'PMS Admin']) {
       expect((await check(office(role), view)).nexted).toBe(true);
       expect((await check(office(role), edit)).nexted).toBe(true);
     }
     expect(storage.getRoleByName).not.toHaveBeenCalled();
     vi.mocked(storage.getRoleByName).mockResolvedValue(undefined as any);
-    expect((await check(ship('New Role'), view)).nexted).toBe(true);
-    expect((await check(ship('New Role'), edit)).nexted).toBe(true);
+    expect((await check(ship('New Role'), view)).res.statusCode).toBe(403);
+    expect((await check(ship('New Role'), edit)).res.statusCode).toBe(403);
   });
 });

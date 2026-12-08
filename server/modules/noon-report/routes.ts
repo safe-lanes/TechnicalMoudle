@@ -11,7 +11,7 @@ const router = Router();
 // Noon report & bunker writes gated by method: POST=create, PATCH/submit=edit,
 // DELETE=delete. /nr-reports/:id/email stays open; nr-alerts acknowledge keeps its
 // existing requireOfficeOrAdmin unchanged. GETs stay open. Sail/PMS Admin bypass;
-// unconfigured roles fail-open (see middleware).
+// unconfigured roles are denied when enforced (see middleware).
 
 // Feature flag — return 404 for all routes when module is disabled
 if (!NOON_MODULE_ENABLED) {

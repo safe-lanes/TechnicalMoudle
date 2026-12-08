@@ -25,7 +25,7 @@ router.get('/surveys/:id/files/:attachmentId', attachmentCtrl.content('survey'))
 // Operational certificate/survey writes → cert-certificates / cert-surveys-page.
 // Certificate admin writes → admin-ships-certificates. Survey admin writes →
 // admin-ships-surveys. Bulk upsert+delete saves use any-of [create,edit,delete].
-// GETs stay open. Sail/PMS Admin bypass; unconfigured roles fail-open (see middleware).
+// GETs stay open. Sail/PMS Admin bypass; unconfigured roles are denied when enforced (see middleware).
 
 // ══════════════════════════════════════════════════════════
 // Operational Certificates Routes

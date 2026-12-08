@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { storage } from '../../storage';
 import { requireAuth, requirePMSAdmin } from '../../middleware/auth';
+import { isViewOnlyMenuName, normalizeViewOnlyGrants } from '@shared/accessControlPolicy';
 import {
   getViewModesHandler,
   getRoleViewMappingsHandler,
@@ -82,6 +83,13 @@ router.put('/admin/access-control/:roleRuid', requirePMSAdmin, async (req: Reque
       return res.status(400).json({ error: 'permissions must be an array' });
     }
 
+    // View-only menus (Purchasing, My Files): only canView can be granted — create/edit/delete
+    // are forced false whatever the request sends.
+    const viewOnlyMuids = new Set(
+      (await storage.getActiveMenuItems()).filter((m) => isViewOnlyMenuName(m.name)).map((m) => m.muid),
+    );
+    const grants = normalizeViewOnlyGrants(permissions, viewOnlyMuids);
+
     // Audit Phase 2 — capture the BEFORE grants prior to the wipe-and-replace save.
     const normGrant = (p: any) => ({
       menuMuid: p.menuMuid,
@@ -95,13 +103,13 @@ router.put('/admin/access-control/:roleRuid', requirePMSAdmin, async (req: Reque
       beforeGrants = (await storage.getRoleMenuPermissions(roleRuid)).map(normGrant);
     } catch { /* best-effort — never block the save */ }
 
-    const result = await storage.saveRoleMenuPermissions(roleRuid, permissions);
+    const result = await storage.saveRoleMenuPermissions(roleRuid, grants);
 
     // Audit Phase 2 — role→menu permission change. Subject = the ROLE (PMS RBAC is role-based;
     // there is no per-user access state). Actor (who) is frozen by createAuditLog (Phase 0).
     // Records full before + after grant arrays AND a concise per-menu diff. No secrets exist here.
     try {
-      const afterGrants = permissions.map(normGrant);
+      const afterGrants = grants.map(normGrant);
       const beforeByMenu: Record<string, any> = {};
       beforeGrants.forEach((g) => { beforeByMenu[g.menuMuid] = g; });
       const afterByMenu: Record<string, any> = {};

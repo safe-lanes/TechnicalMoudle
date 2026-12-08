@@ -13,7 +13,7 @@ const router = Router();
 // ── Permission policy (requirePermission, resource 'pms-modify-pms') ──
 // Job writes gated by method: POST=create, PATCH=edit, DELETE=delete, inactivate=edit.
 // generate-wo is LEFT OPEN (work-order operational path, out of scope). GETs stay open.
-// Sail/PMS Admin bypass; unconfigured roles fail-open (see middleware).
+// Sail/PMS Admin bypass; unconfigured roles are denied when enforced (see middleware).
 
 // ── Core Job CRUD ──
 

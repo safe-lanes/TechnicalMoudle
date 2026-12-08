@@ -10,7 +10,7 @@ const router = Router();
 // (POST=create, PUT=edit, DELETE=delete). Vessel-location-names PUT is also an
 // admin-masters edit. PMS vessel settings + company-standard-grace settings →
 // 'pms-admin' (POST=[create,edit], PUT=edit, DELETE=delete). GETs stay open.
-// Sail/PMS Admin bypass; unconfigured roles fail-open (see middleware).
+// Sail/PMS Admin bypass; unconfigured roles are denied when enforced (see middleware).
 
 // ── Fleet Registry CRUD ──
 

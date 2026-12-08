@@ -20,7 +20,7 @@ router.get('/defects/:defectId/files/:section/:attachmentId/status', filesCtrl.s
 // actions & attachments CRUD, reports, recurring recalculate, e2e seed). Only
 // ADMIN-shaped writes are gated on 'admin-masters': defect-categories & defect-types
 // (POST=create, PATCH=edit, DELETE=delete), and defects-clear-all (delete). GETs open.
-// Sail/PMS Admin bypass; unconfigured roles fail-open (see middleware).
+// Sail/PMS Admin bypass; unconfigured roles are denied when enforced (see middleware).
 
 // ══════════════════════════════════════════════════════════
 // Defects Routes

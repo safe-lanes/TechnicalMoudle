@@ -10,6 +10,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
+import { isViewOnlyMenuName } from "@shared/accessControlPolicy";
 
 interface Role {
   id: number;
@@ -82,6 +83,12 @@ export default function AccessControl() {
       .map((parent) => ({ ...parent, children: buildChildren(parent.muid) }));
   }, [menuItemsQuery.data]);
 
+  // View-only menus (Purchasing, My Files): only the View permission can be granted.
+  const viewOnlyMuids = useMemo(
+    () => new Set((menuItemsQuery.data ?? []).filter((i) => isViewOnlyMenuName(i.name)).map((i) => i.muid)),
+    [menuItemsQuery.data]
+  );
+
   const loadPermissions = useCallback(
     (roleRuid: string) => {
       setSelectedRoleRuid(roleRuid);
@@ -130,13 +137,14 @@ export default function AccessControl() {
 
   const toggleSelectAll = (muid: string, checked: boolean, menuName?: string) => {
     const current = getPermission(muid);
+    const viewOnly = viewOnlyMuids.has(muid);
     const updated = {
       ...current,
       menuMuid: muid,
       canView: checked,
-      canCreate: checked,
-      canEdit: checked,
-      canDelete: checked,
+      canCreate: viewOnly ? false : checked,
+      canEdit: viewOnly ? false : checked,
+      canDelete: viewOnly ? false : checked,
     };
     const newPerms = { ...effectivePermissions, [muid]: updated };
     setPermissions(newPerms);
@@ -145,6 +153,7 @@ export default function AccessControl() {
 
   const isAllChecked = (muid: string): boolean => {
     const p = getPermission(muid);
+    if (viewOnlyMuids.has(muid)) return p.canView;
     return p.canView && p.canCreate && p.canEdit && p.canDelete;
   };
 
@@ -169,12 +178,13 @@ export default function AccessControl() {
   const toggleGlobalSelectAll = (checked: boolean) => {
     const newPerms = { ...effectivePermissions };
     for (const muid of allMenuMuids) {
+      const viewOnly = viewOnlyMuids.has(muid);
       newPerms[muid] = {
         menuMuid: muid,
         canView: checked,
-        canCreate: checked,
-        canEdit: checked,
-        canDelete: checked,
+        canCreate: viewOnly ? false : checked,
+        canEdit: viewOnly ? false : checked,
+        canDelete: viewOnly ? false : checked,
       };
     }
     setPermissions(newPerms);
@@ -189,11 +199,12 @@ export default function AccessControl() {
       const p = effectivePermissions[muid];
       if (!p) continue;
       if (p.canView || p.canCreate || p.canEdit || p.canDelete) anyChecked = true;
-      if (p.canView && p.canCreate && p.canEdit && p.canDelete) checkedCount++;
+      const full = viewOnlyMuids.has(muid) ? p.canView : p.canView && p.canCreate && p.canEdit && p.canDelete;
+      if (full) checkedCount++;
     }
     if (checkedCount === allMenuMuids.length) return true;
     return anyChecked ? "indeterminate" : false;
-  }, [allMenuMuids, effectivePermissions]);
+  }, [allMenuMuids, effectivePermissions, viewOnlyMuids]);
 
   const toggleExpand = (muid: string) => {
     setExpandedParents((prev) => {
@@ -207,9 +218,9 @@ export default function AccessControl() {
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!selectedRoleRuid) throw new Error("No role selected");
-      const permsArray = Object.values(effectivePermissions).filter(
-        (p) => p.canView || p.canCreate || p.canEdit || p.canDelete
-      );
+      const permsArray = Object.values(effectivePermissions)
+        .map((p) => (viewOnlyMuids.has(p.menuMuid) ? { ...p, canCreate: false, canEdit: false, canDelete: false } : p))
+        .filter((p) => p.canView || p.canCreate || p.canEdit || p.canDelete);
       const res = await apiRequest("PUT", `/technical/api/admin/access-control/${selectedRoleRuid}`, {
         permissions: permsArray,
       });
@@ -354,6 +365,10 @@ export default function AccessControl() {
                               />
                             </div>
                             {(["canView", "canCreate", "canEdit", "canDelete"] as const).map((field) => {
+                              if (field !== "canView" && viewOnlyMuids.has(node.muid)) {
+                                // View-only menu: Create/Edit/Delete are not controlled by Technical.
+                                return <div key={field} data-testid={`checkbox-${field}-${node.name}-na`} />;
+                              }
                               return (
                                 <div
                                   key={field}

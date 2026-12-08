@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import type { UserRole, PublicUser } from "@shared/schema";
+import { RBAC_BYPASS_ROLE_NAMES } from "@shared/accessControlPolicy";
 
 /**
  * Phase 0 / P0.1 — server-side RBAC identity.
@@ -34,7 +35,7 @@ export interface AuthenticatedRequest extends Request {
 
 const DEFAULT_MOCK_RANK_NAME = "Chief Engineer";
 /** Admin role names that always pass permission checks (parity with the frontend + viewModeService). */
-export const RBAC_BYPASS_ROLES: ReadonlySet<string> = new Set(["Sail Admin", "PMS Admin"]);
+export const RBAC_BYPASS_ROLES: ReadonlySet<string> = new Set<string>(RBAC_BYPASS_ROLE_NAMES);
 
 export function isMockRbacEnabled(): boolean {
   const v = (process.env.PMS_AUTH_MOCK_RBAC ?? "").trim().toLowerCase();

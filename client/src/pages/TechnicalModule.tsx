@@ -45,6 +45,7 @@ import SyncConflictReview from "./admin/SyncConflictReview";
 import SyncProvisioning from "./admin/SyncProvisioning";
 import SyncFleetOverview from "./admin/SyncFleetOverview";
 import ApprovalWorkflow from "./admin/ApprovalWorkflow";
+import { NO_ACCESS_CONFIGURED_MESSAGE } from "@shared/accessControlPolicy";
 // ====== NOON REPORT MODULE — START (remove to disable) ======
 import NoonEntryForm from "./noon-report/NoonEntryForm";
 import ReportHistory from "./noon-report/ReportHistory";
@@ -61,7 +62,7 @@ export const TechnicalModule = () => {
   const { isSailAdmin, isVessel } = useUIRole();
   const { currentUser } = useAuth();
   // F6 (Q2): the Approval Engine builder is ADMIN-only — same role set as the menu + API guard.
-  const { canViewSidebarItem, status: permissionStatus } = usePermissions();
+  const { canViewSidebarItem, status: permissionStatus, isEnforced: permissionsEnforced, isUnconfiguredDenied: noAccessConfigured } = usePermissions();
   
   // Derive state from URL
   const getStateFromUrl = () => {
@@ -208,7 +209,7 @@ export const TechnicalModule = () => {
           ref={mainContentRef}
           className={`flex-1 min-h-0 ${isComponentsPage ? "overflow-hidden" : "overflow-auto"} ${selectedMenuItem === "fleet-component-editor" ? "" : "p-6"}`}
         >
-          {((permissionStatus === "configured" || permissionStatus === "error") && !(["access-control", "audit-trail", "retention-settings"].includes(selectedMenuItem) && isSailAdmin) && selectedSubModule !== "purchasing" && selectedSubModule !== "my-files" && !(selectedSubModule === "pms" && selectedMenuItem === "forms-master") && !canViewSidebarItem(selectedSubModule, selectedMenuItem === "approval-engine" ? "approval-workflow" : selectedMenuItem)) ? (
+          {(permissionsEnforced && !(["access-control", "audit-trail", "retention-settings"].includes(selectedMenuItem) && isSailAdmin) && !(selectedSubModule === "pms" && selectedMenuItem === "forms-master") && !canViewSidebarItem(selectedSubModule, selectedMenuItem === "approval-engine" ? "approval-workflow" : selectedMenuItem)) ? (
             <div className="flex items-center justify-center h-full min-h-[400px]" data-testid="access-denied">
               <div className="text-center">
                 <ShieldX className="h-16 w-16 text-red-400 mx-auto mb-4" />
@@ -216,7 +217,9 @@ export const TechnicalModule = () => {
                 <p className="text-gray-500 mb-4" data-testid="text-access-denied-description">
                   {permissionStatus === "error"
                     ? "Unable to verify your permissions. Please try again later."
-                    : "You do not have permission to access this page."}
+                    : noAccessConfigured
+                      ? NO_ACCESS_CONFIGURED_MESSAGE
+                      : "You do not have permission to access this page."}
                 </p>
                 <button
                   onClick={() => {

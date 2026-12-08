@@ -12,7 +12,7 @@ router.use(classRegulatoryRoutes);
 // ── Permission policy (requirePermission, resource 'admin-masters') ──
 // All bulk write routes are create/update-shaped (import/upsert), so POST/PUT/PATCH
 // writes use any-of ['create','edit']; DELETE routes use 'delete'. GETs (templates,
-// history, exports) stay open. Sail/PMS Admin bypass; unconfigured roles fail-open.
+// history, exports) stay open. Sail/PMS Admin bypass; unconfigured roles are denied when enforced (see middleware).
 
 const upload = multer({
   storage: multer.memoryStorage(),

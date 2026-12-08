@@ -193,10 +193,13 @@ describe("dormant integrations stay outside startup, migration discovery and pro
       storage.indexOf("  async saveRoleMenuPermissions("),
       storage.indexOf("  async getApprovalWorkflowConfig("),
     );
-    expect(save).toContain("tx.insert(admRoleMenuAccess).values(rows)");
+    expect(save).toContain("tx.insert(admRoleMenuAccess).values(");
     expect(save).not.toMatch(/\bid\s*:|insertAdmRoleMenuAccessSchema/);
     for (const permission of ["canView", "canCreate", "canEdit", "canDelete"]) {
-      expect(save).toContain(`${permission}: p.${permission} ?? false`);
+      expect(save).toContain(`${permission}: g.${permission}`);
     }
+    // Removals must stay visible to shore→ship sync: soft-delete, never a hard delete.
+    expect(save).not.toContain("tx.delete(");
+    expect(save).toContain("isDeleted: true");
   });
 });

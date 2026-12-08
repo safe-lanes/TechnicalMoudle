@@ -7,7 +7,7 @@ const router = Router();
 
 // ── Permission policy (requirePermission, resource 'admin-ranks') ──
 // Available-ranks and vessel-org-chart writes gated by method → create/edit/delete.
-// GETs stay open. Sail/PMS Admin bypass; unconfigured roles fail-open (see middleware).
+// GETs stay open. Sail/PMS Admin bypass; unconfigured roles are denied when enforced (see middleware).
 
 router.get('/admin/available-ranks', asyncHandler(ctrl.getRanks));
 router.get('/admin/available-ranks/:rankId', asyncHandler(ctrl.getRankById));

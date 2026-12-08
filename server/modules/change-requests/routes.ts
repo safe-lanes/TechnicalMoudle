@@ -9,7 +9,7 @@ const router = Router();
 // ── Permission policy (requirePermission, resource 'change-requests') ──
 // POST /change-requests → create; status PATCH, comments/attachments POST, and
 // approve/reject PUT → edit. GETs stay open. Sail/PMS Admin bypass; unconfigured
-// roles fail-open (see middleware).
+// roles are denied when enforced (see middleware).
 
 // ══════════════════════════════════════════════════════════
 // Change Requests Routes (/change-requests/*)

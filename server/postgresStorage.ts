@@ -15,6 +15,7 @@ import {
 } from '../shared/officeReviewer';
 import { eq, and, desc, sql, inArray, or, ilike, asc, gte, lte, lt, gt, isNull, not, getTableColumns } from 'drizzle-orm';
 import { officeReviewConfigFromJob } from '@shared/officeReviewer';
+import { planRoleMenuPermissionSave } from '@shared/accessControlPolicy';
 import { masterUsers } from '@shared/schema'; // 28-Oct-2026: Work Instructions "who" names (getMasterUserNamesByIds)
 import { levelsMatch } from '@shared/approvals/level';
 import { getDb } from './db';
@@ -11671,7 +11672,12 @@ export class PostgresStorage {
     return db
       .select()
       .from(admRoleMenuAccess)
-      .where(eq(admRoleMenuAccess.roleRuid, roleRuid));
+      .where(and(
+        eq(admRoleMenuAccess.roleRuid, roleRuid),
+        // Removed permissions are kept as soft-deleted rows (so sync can carry the removal
+        // to ships); every reader sees active rows only. NULL counts as not deleted.
+        or(eq(admRoleMenuAccess.isDeleted, false), isNull(admRoleMenuAccess.isDeleted)),
+      ));
   }
 
   async saveRoleMenuPermissions(roleRuid: string, permissions: Array<{
@@ -11683,18 +11689,42 @@ export class PostgresStorage {
   }>): Promise<{ count: number }> {
     const db = await getDb();
     await db.transaction(async (tx) => {
-      await tx.delete(admRoleMenuAccess).where(eq(admRoleMenuAccess.roleRuid, roleRuid));
-      if (permissions.length > 0) {
-        const rows = permissions.map((p) => ({
+      // No hard delete: a deleted row would never reach ships (shore→ship sync only sends
+      // rows that still exist). Removed menus become soft-delete markers instead.
+      const existing = await tx
+        .select({
+          menuMuid: admRoleMenuAccess.menuMuid,
+          canView: admRoleMenuAccess.canView,
+          canCreate: admRoleMenuAccess.canCreate,
+          canEdit: admRoleMenuAccess.canEdit,
+          canDelete: admRoleMenuAccess.canDelete,
+          isDeleted: admRoleMenuAccess.isDeleted,
+        })
+        .from(admRoleMenuAccess)
+        .where(eq(admRoleMenuAccess.roleRuid, roleRuid));
+      const plan = planRoleMenuPermissionSave(existing, permissions);
+      const now = new Date();
+      if (plan.insert.length > 0) {
+        await tx.insert(admRoleMenuAccess).values(plan.insert.map((g) => ({
           roleRuid,
-          menuMuid: p.menuMuid,
-          canView: p.canView ?? false,
-          canCreate: p.canCreate ?? false,
-          canEdit: p.canEdit ?? false,
-          canDelete: p.canDelete ?? false,
-          updatedAt: new Date(),
-        }));
-        await tx.insert(admRoleMenuAccess).values(rows);
+          menuMuid: g.menuMuid,
+          canView: g.canView,
+          canCreate: g.canCreate,
+          canEdit: g.canEdit,
+          canDelete: g.canDelete,
+          isDeleted: false,
+          updatedAt: now,
+        })));
+      }
+      for (const g of plan.update) {
+        await tx.update(admRoleMenuAccess)
+          .set({ canView: g.canView, canCreate: g.canCreate, canEdit: g.canEdit, canDelete: g.canDelete, isDeleted: false, updatedAt: now })
+          .where(and(eq(admRoleMenuAccess.roleRuid, roleRuid), eq(admRoleMenuAccess.menuMuid, g.menuMuid)));
+      }
+      if (plan.softDelete.length > 0) {
+        await tx.update(admRoleMenuAccess)
+          .set({ canView: false, canCreate: false, canEdit: false, canDelete: false, isDeleted: true, updatedAt: now })
+          .where(and(eq(admRoleMenuAccess.roleRuid, roleRuid), inArray(admRoleMenuAccess.menuMuid, plan.softDelete)));
       }
     });
     return { count: permissions.length };
