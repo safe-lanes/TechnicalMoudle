@@ -728,7 +728,7 @@ const WorkOrders: React.FC = () => {
     cols.push({
       headerName: 'Status',
       field: 'status',
-      minWidth: 170,
+      minWidth: 250, // 8-Dec-2026: room for the form approval badge next to the status
       flex: 1,
       cellRenderer: (params: any) => {
         const wo = params.data;
