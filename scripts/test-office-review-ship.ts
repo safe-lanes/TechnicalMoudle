@@ -161,6 +161,10 @@ async function cleanupShore() {
   check('vessel: the Job has the two roles and rule All', [R1.ruid, R2.ruid].every((r) => shipJob.includes(r)) && shipJob.endsWith('|all'), shipJob);
 
   hr('S2. Work order generated on the vessel takes its own copy');
+  // S4b needs a Job whose last done date is in the past on both sides (earlier runs complete it today).
+  const jobDates = `coalesce(last_done_date::text,'-') || ' | ' || coalesce(next_due_date::text,'-')`;
+  await shoreSql(`UPDATE jobs SET last_done_date='2026-10-01', next_due_date='01-Nov-2026' WHERE juuid=$1`, [job.juuid]);
+  shipSql(`SET sync.bypass_trigger='true'; UPDATE jobs SET last_done_date='2026-10-01', next_due_date='01-Nov-2026' WHERE juuid='${job.juuid}';`);
   // The pilot's Jobs are overdue, and an overdue work order needs extra justification from the Chief
   // Engineer (existing rule, not under test): give the new work order a due date 5 days ahead.
   const gen = async (j: any) => {
@@ -231,6 +235,23 @@ async function cleanupShore() {
   console.log('   vessel review view after completion:', JSON.stringify({ reviewStatus: v4?.reviewStatus, roles: (v4?.roles ?? []).map((r: any) => `${r.roleName}:${r.state}`) }));
   check('vessel: review shown as completed, both roles approved with the reviewer names', v4?.reviewStatus === 'approved' && v4?.canAct === false
     && (v4?.roles ?? []).length === 2 && v4.roles.every((r: any) => r.state === 'approved' && !!r.byName && !!r.at), JSON.stringify(v4?.roles));
+
+  hr('S4b. The vessel moves its Job to the next cycle and can generate the next work order (8-Dec-2026)');
+  const officeJobDates = (await shoreSql(`SELECT ${jobDates} t FROM jobs WHERE juuid=$1`, [job.juuid]))[0]?.t;
+  const vesselJobDates = shipSql(`SELECT ${jobDates} FROM jobs WHERE juuid='${job.juuid}'`);
+  check('office: the Job moved to the next cycle on the office approval', !!officeJobDates && !officeJobDates.startsWith('2026-10-01'), officeJobDates);
+  check('vessel: the Job has the same last done / next due as the office after sync', vesselJobDates === officeJobDates, `vessel ${vesselJobDates} · office ${officeJobDates}`);
+  const gNext = await call(SHIP, 'POST', `/jobs/${job.id}/generate-wo`, { reason: 'Planning' }, CE);
+  check('vessel: the next work order of the same Job is generated', gNext.status === 201 && !!gNext.json?.wouuid, gNext.text.slice(0, 200));
+  if (gNext.json?.wouuid) {
+    woUuids.push(gNext.json.wouuid);
+    shipSql(`SET sync.bypass_trigger='true'; DELETE FROM sync_field_log WHERE row_uuid='${gNext.json.wouuid}'; DELETE FROM work_orders WHERE wouuid='${gNext.json.wouuid}';`);
+  }
+  // One-time catch-up: a Job left behind before this fix is moved forward on the next sync.
+  shipSql(`SET sync.bypass_trigger='true'; UPDATE jobs SET last_done_date='2026-10-01', next_due_date='01-Nov-2026' WHERE juuid='${job.juuid}'; DELETE FROM sync_settings WHERE setting_key='office_completion_job_catchup_v1';`);
+  await sync('S4b-catch-up');
+  check('vessel: a Job left behind earlier is moved forward by the one-time catch-up', shipSql(`SELECT ${jobDates} FROM jobs WHERE juuid='${job.juuid}'`) === officeJobDates, shipSql(`SELECT ${jobDates} FROM jobs WHERE juuid='${job.juuid}'`));
+  check('vessel: the catch-up is marked done', shipSql(`SELECT setting_value FROM sync_settings WHERE setting_key='office_completion_job_catchup_v1'`) === 'done');
 
   hr("S5. Job changed in the office after generation: the vessel's work order keeps its copy");
   const g2 = await gen(job2);

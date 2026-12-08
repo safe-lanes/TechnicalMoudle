@@ -542,3 +542,54 @@ export async function learnFromShipCompletions(client: PoolClient, wouuids: stri
   }
   return result;
 }
+
+// ── Vessel side: a work order completed by OFFICE REVIEW (8-Dec-2026) ────────────────────────────
+// A work order that needs office review is completed in the office (reviewer approve), so the
+// OFFICE advances its Job (last done / next due). The vessel receives only the work order's
+// "Completed" status by sync: its own Job kept the old cycle (the job tracking guard drops the
+// office's tracking values on purpose), the completed work order kept satisfying that cycle, and
+// the vessel never generated the next work order. The vessel now learns from the completed work
+// order exactly as the office learns from a vessel completion — same learner, advance-only.
+
+export const OFFICE_COMPLETION_CATCHUP_MARKER = 'office_completion_job_catchup_v1';
+
+/**
+ * Vessel, one time: Jobs left behind by office-reviewed completions that arrived BEFORE this fix.
+ * Candidates = completed work orders that went through office review. Advance-only, so a Job
+ * that is already ahead is not touched. Marker-guarded (sync_settings); a failure leaves the
+ * marker unset and the catch-up runs again on the next sync.
+ */
+export async function catchUpOfficeCompletedJobs(
+  pool: { connect: () => Promise<PoolClient> },
+): Promise<LearnResult | null> {
+  const client = await pool.connect();
+  try {
+    const marker = await client.query(
+      `SELECT setting_value FROM sync_settings WHERE setting_key = $1 LIMIT 1`, [OFFICE_COMPLETION_CATCHUP_MARKER]);
+    if (marker.rows[0]?.setting_value === 'done') return null;
+    await client.query('BEGIN');
+    await client.query(`SET LOCAL sync.bypass_trigger = 'true'`);
+    const candidates = await client.query(
+      `SELECT wouuid FROM work_orders
+        WHERE lower(trim(status)) = 'completed' AND COALESCE(is_deleted, false) = false
+          AND job_id IS NOT NULL
+          AND (office_review_config IS NOT NULL OR reviewed_by_uuid IS NOT NULL)
+        ORDER BY updated_at DESC NULLS LAST
+        LIMIT 5000`);
+    const learned = await learnFromShipCompletions(client, candidates.rows.map((r) => String(r.wouuid)));
+    const upd = await client.query(
+      `UPDATE sync_settings SET setting_value = 'done', updated_at = NOW() WHERE setting_key = $1`, [OFFICE_COMPLETION_CATCHUP_MARKER]);
+    if ((upd.rowCount ?? 0) === 0) {
+      await client.query(`INSERT INTO sync_settings (setting_key, setting_value) VALUES ($1, 'done')`, [OFFICE_COMPLETION_CATCHUP_MARKER]);
+    }
+    await client.query('COMMIT');
+    syncDiag(`OFFICE-COMPLETION CATCH-UP (one time): candidates=${learned.candidates} jobsAdvanced=${learned.jobsAdvanced} errors=${learned.errors}. Marker '${OFFICE_COMPLETION_CATCHUP_MARKER}' set.`);
+    return learned;
+  } catch (err: any) {
+    try { await client.query('ROLLBACK'); } catch { /* non-fatal */ }
+    syncDiag(`OFFICE-COMPLETION CATCH-UP failed (runs again on the next sync): ${String(err?.message || err).substring(0, 160)}`);
+    return null;
+  } finally {
+    client.release();
+  }
+}

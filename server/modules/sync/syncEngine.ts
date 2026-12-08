@@ -1183,6 +1183,20 @@ export class SyncEngine {
         }
         syncDiag(`PULL FIELD-LOG UPDATE: total=${insertResult.updateLogs.length}, applied=${updateApplied}, errors=${updateErrors}`);
 
+        // 8-Dec-2026 — VESSEL learns from a work order the OFFICE completed (office review):
+        // advance this vessel's Job (last done / next due) from the persisted completed work
+        // order, same learner and same transaction as the apply. Without it the vessel's Job
+        // stays on the old cycle and the next work order is never generated. Advance-only;
+        // a failed row is not acknowledged, so it is offered again on the next pull.
+        if (isShipInstanceId(this.instanceId)) {
+          const { collectCompletionWouuidsFromLogs, learnFromShipCompletions } = await import('./shipCompletionLearner');
+          const pulledWos = collectCompletionWouuidsFromLogs(pullData.fieldLogs as any).filter((w) => !failedRowUuids.has(w));
+          if (pulledWos.length > 0) {
+            const learned = await learnFromShipCompletions(client, pulledWos);
+            learned.errorWouuids.forEach((w) => failedRowUuids.add(w));
+          }
+        }
+
         // Ack set: every distinct row in this pull payload whose logs all applied cleanly.
         const seenRowUuids = new Set<string>();
         for (const l of pullData.fieldLogs) {
@@ -1200,6 +1214,17 @@ export class SyncEngine {
         throw txErr;
       } finally {
         client.release();
+      }
+    }
+
+    // C1b. One-time catch-up (vessel): Jobs left behind by office-reviewed completions that
+    //      arrived before the learning above existed. Marker-guarded; never fails the sync.
+    if (isShipInstanceId(this.instanceId)) {
+      try {
+        const { catchUpOfficeCompletedJobs } = await import('./shipCompletionLearner');
+        await catchUpOfficeCompletedJobs(await getPool());
+      } catch (catchUpErr: any) {
+        syncDiag(`OFFICE-COMPLETION CATCH-UP skipped: ${String(catchUpErr?.message || catchUpErr).substring(0, 150)}`);
       }
     }
 
