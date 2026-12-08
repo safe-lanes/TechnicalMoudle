@@ -14288,6 +14288,8 @@ var init_rhDueDateService = __esm({
 // server/modules/sync/shipCompletionLearner.ts
 var shipCompletionLearner_exports = {};
 __export(shipCompletionLearner_exports, {
+  OFFICE_COMPLETION_CATCHUP_MARKER: () => OFFICE_COMPLETION_CATCHUP_MARKER,
+  catchUpOfficeCompletedJobs: () => catchUpOfficeCompletedJobs,
   collectCompletionWouuidsFromFullRows: () => collectCompletionWouuidsFromFullRows,
   collectCompletionWouuidsFromLogs: () => collectCompletionWouuidsFromLogs,
   filterAdvanceOnly: () => filterAdvanceOnly,
@@ -14720,7 +14722,47 @@ async function learnFromShipCompletions(client2, wouuids) {
   }
   return result;
 }
-var COL_MAP;
+async function catchUpOfficeCompletedJobs(pool4) {
+  const client2 = await pool4.connect();
+  try {
+    const marker = await client2.query(
+      `SELECT setting_value FROM sync_settings WHERE setting_key = $1 LIMIT 1`,
+      [OFFICE_COMPLETION_CATCHUP_MARKER]
+    );
+    if (marker.rows[0]?.setting_value === "done") return null;
+    await client2.query("BEGIN");
+    await client2.query(`SET LOCAL sync.bypass_trigger = 'true'`);
+    const candidates = await client2.query(
+      `SELECT wouuid FROM work_orders
+        WHERE lower(trim(status)) = 'completed' AND COALESCE(is_deleted, false) = false
+          AND job_id IS NOT NULL
+          AND (office_review_config IS NOT NULL OR reviewed_by_uuid IS NOT NULL)
+        ORDER BY updated_at DESC NULLS LAST
+        LIMIT 5000`
+    );
+    const learned = await learnFromShipCompletions(client2, candidates.rows.map((r) => String(r.wouuid)));
+    const upd = await client2.query(
+      `UPDATE sync_settings SET setting_value = 'done', updated_at = NOW() WHERE setting_key = $1`,
+      [OFFICE_COMPLETION_CATCHUP_MARKER]
+    );
+    if ((upd.rowCount ?? 0) === 0) {
+      await client2.query(`INSERT INTO sync_settings (setting_key, setting_value) VALUES ($1, 'done')`, [OFFICE_COMPLETION_CATCHUP_MARKER]);
+    }
+    await client2.query("COMMIT");
+    syncDiag(`OFFICE-COMPLETION CATCH-UP (one time): candidates=${learned.candidates} jobsAdvanced=${learned.jobsAdvanced} errors=${learned.errors}. Marker '${OFFICE_COMPLETION_CATCHUP_MARKER}' set.`);
+    return learned;
+  } catch (err2) {
+    try {
+      await client2.query("ROLLBACK");
+    } catch {
+    }
+    syncDiag(`OFFICE-COMPLETION CATCH-UP failed (runs again on the next sync): ${String(err2?.message || err2).substring(0, 160)}`);
+    return null;
+  } finally {
+    client2.release();
+  }
+}
+var COL_MAP, OFFICE_COMPLETION_CATCHUP_MARKER;
 var init_shipCompletionLearner = __esm({
   "server/modules/sync/shipCompletionLearner.ts"() {
     "use strict";
@@ -14739,6 +14781,7 @@ var init_shipCompletionLearner = __esm({
       rhAveragePerDay: "rh_average_per_day",
       rhEstimateBasis: "rh_estimate_basis"
     };
+    OFFICE_COMPLETION_CATCHUP_MARKER = "office_completion_job_catchup_v1";
   }
 });
 
@@ -40986,6 +41029,14 @@ var init_syncEngine = __esm({
               }
             }
             syncDiag(`PULL FIELD-LOG UPDATE: total=${insertResult.updateLogs.length}, applied=${updateApplied}, errors=${updateErrors}`);
+            if (isShipInstanceId(this.instanceId)) {
+              const { collectCompletionWouuidsFromLogs: collectCompletionWouuidsFromLogs2, learnFromShipCompletions: learnFromShipCompletions2 } = await Promise.resolve().then(() => (init_shipCompletionLearner(), shipCompletionLearner_exports));
+              const pulledWos = collectCompletionWouuidsFromLogs2(pullData.fieldLogs).filter((w) => !failedRowUuids.has(w));
+              if (pulledWos.length > 0) {
+                const learned = await learnFromShipCompletions2(client2, pulledWos);
+                learned.errorWouuids.forEach((w) => failedRowUuids.add(w));
+              }
+            }
             const seenRowUuids = /* @__PURE__ */ new Set();
             for (const l of pullData.fieldLogs) {
               const ru = l.rowUuid;
@@ -41001,6 +41052,14 @@ var init_syncEngine = __esm({
             throw txErr;
           } finally {
             client2.release();
+          }
+        }
+        if (isShipInstanceId(this.instanceId)) {
+          try {
+            const { catchUpOfficeCompletedJobs: catchUpOfficeCompletedJobs2 } = await Promise.resolve().then(() => (init_shipCompletionLearner(), shipCompletionLearner_exports));
+            await catchUpOfficeCompletedJobs2(await getPool());
+          } catch (catchUpErr) {
+            syncDiag(`OFFICE-COMPLETION CATCH-UP skipped: ${String(catchUpErr?.message || catchUpErr).substring(0, 150)}`);
           }
         }
         if (pullSelfHealRequests.length > 0) {
