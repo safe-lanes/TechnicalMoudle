@@ -47,6 +47,7 @@ import AgGridTableActions from "@/components/AgGrid/AgGridTableActions";
 import { ICellRendererParams, GridReadyEvent, GridApi, ColDef } from "ag-grid-community";
 import { VesselFleetGroupFilter, VesselFleetGroupFilterValue, VesselFleetGroupFilterResult, createDefaultFilterValue } from "@/components/filters/VesselFleetGroupFilter";
 import { useUIRole } from "@/contexts/UIRoleContext";
+import { usePermissions } from "@/contexts/PermissionsContext";
 import { useVessels } from "@/hooks/useVessels";
 import { pdfReportGenerator } from "@/lib/pdfReportGenerator";
 import type { TableColumn } from "@/lib/pdfReportGenerator";
@@ -80,6 +81,7 @@ interface ActionsCellContext {
   canEdit: () => boolean;
   canLink: () => boolean;
   canVerify: () => boolean;
+  canDelete: () => boolean;
   isVerifying: boolean;
 }
 
@@ -178,7 +180,7 @@ const ActionsCellRenderer = (params: ICellRendererParams & { context: ActionsCel
   if (!params.colDef || !params.data) return null;
   
   const defect = params.data as Defect;
-  const { handleViewClick, handleEditClick, handleLinkClick, handleDeleteClick, handleVerifyClick, canEdit, canLink, canVerify, isVerifying } = params.context;
+  const { handleViewClick, handleEditClick, handleLinkClick, handleDeleteClick, handleVerifyClick, canEdit, canLink, canVerify, canDelete, isVerifying } = params.context;
   const isVerified = defect.verified === true;
   
   return (
@@ -260,15 +262,16 @@ const ActionsCellRenderer = (params: ICellRendererParams & { context: ActionsCel
             <Button 
               size="icon" 
               variant="ghost" 
-              className="h-6 w-6"
+              className={cn("h-6 w-6", !canDelete() && "opacity-50 cursor-not-allowed")}
               onClick={() => handleDeleteClick(defect)}
+              disabled={!canDelete()}
               data-testid={`button-delete-${defect.id}`}
             >
               <Trash2 className="h-4 w-4 text-gray-500" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            <p>Delete</p>
+            <p>{canDelete() ? "Delete" : "Delete (No Permission)"}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -281,6 +284,10 @@ export default function DefectsLogWithTabs() {
   const { currentUser } = useAuth();
   const { toast } = useToast();
   const { isSailAdmin, isClientAdmin, isTechSuperintendent, isHeadOfDept, isVessel, isExternal } = useUIRole();
+  const { canCreate: canCreatePerm, canEdit: canEditPerm, canDelete: canDeletePerm } = usePermissions();
+  const canCreateDefectLog = canCreatePerm("defects-active");
+  const canEditDefectLog = canEditPerm("defects-active");
+  const canDeleteDefectLog = canDeletePerm("defects-active");
   const [filters, setFilters] = useState<DefectsFilters>({});
   const [vesselFilterValue, setVesselFilterValue] = useState<VesselFleetGroupFilterValue>(createDefaultFilterValue());
   const [selectedVesselNames, setSelectedVesselNames] = useState<string[]>([]);
@@ -420,13 +427,16 @@ export default function DefectsLogWithTabs() {
     }
   };
 
+  // Access Control ("Defect Log" menu) is combined with the existing role rules: both must allow.
   const canEdit = () => {
-    return isSailAdmin || isClientAdmin || isTechSuperintendent || isHeadOfDept || isVessel;
+    return (isSailAdmin || isClientAdmin || isTechSuperintendent || isHeadOfDept || isVessel) && canEditDefectLog;
   };
   
   const canLink = () => {
-    return isSailAdmin || isClientAdmin || isTechSuperintendent || isHeadOfDept;
+    return (isSailAdmin || isClientAdmin || isTechSuperintendent || isHeadOfDept) && canEditDefectLog;
   };
+
+  const canDelete = () => canDeleteDefectLog;
   
   const handleViewClick = (defect: Defect) => {
     setViewModal({ open: true, defectId: defect.id });
@@ -443,6 +453,7 @@ export default function DefectsLogWithTabs() {
   };
   
   const handleDeleteClick = (defect: Defect) => {
+    if (!canDelete()) return;
     setDeleteDialog({ open: true, defect });
   };
   
@@ -468,12 +479,12 @@ export default function DefectsLogWithTabs() {
   });
   
   const handleConfirmDelete = () => {
-    if (!deleteDialog.defect) return;
+    if (!deleteDialog.defect || !canDelete()) return;
     deleteMutation.mutate(deleteDialog.defect.id);
   };
   
   const canVerify = () => {
-    return isSailAdmin || isClientAdmin || isTechSuperintendent;
+    return (isSailAdmin || isClientAdmin || isTechSuperintendent) && canEditDefectLog;
   };
   
   const verifyMutation = useMutation({
@@ -538,6 +549,13 @@ export default function DefectsLogWithTabs() {
       }
     });
   };
+
+  // Re-render the action buttons when Access Control permissions finish loading or change.
+  useEffect(() => {
+    if (gridApi && !gridApi.isDestroyed()) {
+      gridApi.refreshCells({ force: true });
+    }
+  }, [gridApi, canEditDefectLog, canDeleteDefectLog]);
 
   const onGridReady = useCallback((params: GridReadyEvent) => {
     setGridApi(params.api);
@@ -708,6 +726,7 @@ export default function DefectsLogWithTabs() {
               <Filter className="h-4 w-4" />
               Filters
             </Button>
+            {canCreateDefectLog && (
             <Button 
               className="bg-[#5dc86f] hover:bg-[#4db85f] text-white h-8" 
               size="sm" 
@@ -717,6 +736,7 @@ export default function DefectsLogWithTabs() {
               <Plus className="h-4 w-4 mr-1" />
               New Defect
             </Button>
+            )}
           </div>
         </div>
 
@@ -816,6 +836,7 @@ export default function DefectsLogWithTabs() {
                   canEdit,
                   canLink,
                   canVerify,
+                  canDelete,
                   isVerifying: verifyMutation.isPending
                 }}
               />

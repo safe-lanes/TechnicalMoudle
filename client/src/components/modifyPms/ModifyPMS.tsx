@@ -24,6 +24,7 @@ import ApproveRejectModal from '@/pages/change-requests/ApproveRejectModal';
 import { RejectionHistorySection } from '@/components/wo/RejectionHistorySection';
 import { useVessel } from '@/contexts/VesselContext';
 import { useUIRole } from '@/contexts/UIRoleContext';
+import { usePermissions } from '@/contexts/PermissionsContext';
 import { useVessels } from '@/hooks/useVessels';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLocalApprovers } from '@/hooks/useExternalMasterData';
@@ -107,6 +108,10 @@ export function ModifyPMS() {
   const [, setLocation] = useLocation();
   const { vesselId, setVesselId, applyVesselScope, pickerVessels, myVesselsEmpty, assignedVesselIds } = useVessel();
   const { isVessel, isHeadOfDept, isSailAdmin, isClientAdmin } = useUIRole();
+  // Access Control ("Modify PMS" menu) is combined with the existing role/workflow rules.
+  const { canCreate: canCreatePerm, canEdit: canEditPerm } = usePermissions();
+  const canCreateModifyPms = canCreatePerm('pms-modify-pms');
+  const canEditModifyPms = canEditPerm('pms-modify-pms');
   const { data: vessels = [] } = useVessels();
   const { currentUser } = useAuth();
   const { data: localApprovers = [], isError: approversError, isLoading: approversLoading } = useLocalApprovers();
@@ -293,7 +298,7 @@ export function ModifyPMS() {
       {/* Header with Title, Centered Tabs, and Button */}
       <div className="flex items-center justify-between relative">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Modify PMS - Change Requests</h1>
-        {!isVessel && (
+        {!isVessel && canCreateModifyPms && (
           <Button 
             className="bg-[#5dc86f] hover:bg-[#4db85f] text-white px-6"
             onClick={() => setIsNewRequestModalOpen(true)}
@@ -590,7 +595,7 @@ export function ModifyPMS() {
             <ApprovalChainProgress screenId={engineScreenId} subjectRef={(viewingRequest as any)?.cruuid ?? null} />
           )}
           <ApprovalNotStartedNote show={crAwaitingNoChain} isShip={!crIsShore} />
-          {viewingRequest && viewingRequest.status === 'submitted' && userCanAct && (
+          {viewingRequest && viewingRequest.status === 'submitted' && userCanAct && canEditModifyPms && (
             <>
               <Button
                 variant="outline"

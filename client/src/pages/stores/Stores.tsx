@@ -165,6 +165,13 @@ interface StoresApiItem {
   isActive?: boolean;
 }
 
+const STORES_TAB_MENU: Record<"stores" | "lubes" | "chemicals" | "others", string> = {
+  stores: "pms-stores-stores",
+  lubes: "pms-stores-lubes",
+  chemicals: "pms-stores-chemicals",
+  others: "pms-stores-others",
+};
+
 const Stores: React.FC = () => {
   const [, navigate] = useLocation();
   const { toast } = useToast();
@@ -176,10 +183,7 @@ const Stores: React.FC = () => {
   const { isVessel, isHeadOfDept, isSailAdmin, isClientAdmin } = useUIRole();
   const { isOfficeUser } = useAuth();
   const { resolvedUserName } = useResolvedUserName();
-  const { canCreate, canEdit, canDelete } = usePermissions();
-  const canCreateStore = canCreate("pms-stores");
-  const canEditStore = canEdit("pms-stores");
-  const canDeleteStore = canDelete("pms-stores");
+  const { canCreate, canEdit, canDelete, getPermission } = usePermissions();
   const { isChangeMode } = useChangeMode();
   const { data: vessels = [] } = useVessels();
   const {
@@ -210,6 +214,14 @@ const Stores: React.FC = () => {
     }
     return "stores";
   });
+  // Access Control: actions need the main Stores permission AND the active tab's sub-menu
+  // permission (Stores / Lubes / Chemicals / Others). If the role has no row for the
+  // sub-menu, only the main Stores permission applies (keeps older role setups unchanged).
+  const storesTabMenu = STORES_TAB_MENU[activeTab];
+  const tabRowMissing = getPermission(storesTabMenu) === null;
+  const canCreateStore = canCreate("pms-stores") && (tabRowMissing || canCreate(storesTabMenu));
+  const canEditStore = canEdit("pms-stores") && (tabRowMissing || canEdit(storesTabMenu));
+  const canDeleteStore = canDelete("pms-stores") && (tabRowMissing || canDelete(storesTabMenu));
   const [viewMode, setViewMode] = useState<"inventory" | "location" | "history">("inventory");
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
