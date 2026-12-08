@@ -384,6 +384,7 @@ const Spares: React.FC = () => {
   };
   
   const handleSaveLocation = async (spareId: number): Promise<boolean> => {
+    if (!canEditSpare) return false;
     const locations = editingLocations[spareId];
     const original = originalLocationValues[spareId];
     if (!locations) return false;
@@ -5699,6 +5700,8 @@ const Spares: React.FC = () => {
                       }))}
                       placeholder="Select location..."
                       allowClear
+                      disabled={!canEditSpare}
+                      allowCreate={canEditSpare}
                       data-testid="button-pick-location-a"
                     />
                   </div>
@@ -5714,6 +5717,7 @@ const Spares: React.FC = () => {
                       }))}
                       className="h-8 text-sm w-24"
                       placeholder="0"
+                      disabled={!canEditSpare}
                       data-testid={`input-dialog-locationA-${locationDialogSpare.id}`}
                     />
                   </div>
@@ -5731,6 +5735,8 @@ const Spares: React.FC = () => {
                       }))}
                       placeholder="Select location..."
                       allowClear
+                      disabled={!canEditSpare}
+                      allowCreate={canEditSpare}
                       data-testid="button-pick-location-b"
                     />
                   </div>
@@ -5746,6 +5752,7 @@ const Spares: React.FC = () => {
                       }))}
                       className="h-8 text-sm w-24"
                       placeholder="0"
+                      disabled={!canEditSpare}
                       data-testid={`input-dialog-locationB-${locationDialogSpare.id}`}
                     />
                   </div>
@@ -5768,11 +5775,11 @@ const Spares: React.FC = () => {
                   }}
                   data-testid="button-dialog-cancel"
                 >
-                  Cancel
+                  {canEditSpare ? 'Cancel' : 'Close'}
                 </Button>
+                {canEditSpare && (
                 <Button
                   className="bg-[#52baf3] hover:bg-[#3da8e0] text-white"
-                  disabled={!canEditSpare}
                   onClick={async () => {
                     const saved = await handleSaveLocation(locationDialogSpare.id);
                     if (saved) {
@@ -5784,6 +5791,7 @@ const Spares: React.FC = () => {
                 >
                   Save
                 </Button>
+                )}
               </DialogFooter>
             </div>
           )}

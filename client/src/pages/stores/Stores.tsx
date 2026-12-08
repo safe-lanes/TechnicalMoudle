@@ -565,6 +565,7 @@ const Stores: React.FC = () => {
   };
   
   const handleSaveLocation = async (itemId: number) => {
+    if (!canEditStore) return;
     const locations = editingLocations[itemId];
     if (!locations) return;
     
@@ -4648,6 +4649,7 @@ const Stores: React.FC = () => {
                     }))}
                     allowClear
                     allowCreate={canEditStore}
+                    disabled={!canEditStore}
                     triggerClassName="mb-2"
                     data-testid="dialog-location-a"
                   />
@@ -4663,6 +4665,7 @@ const Stores: React.FC = () => {
                       }))}
                       className="h-8 text-sm w-24"
                       placeholder="0"
+                      disabled={!canEditStore}
                       data-testid={`input-dialog-locationA-${locationDialogItem.id}`}
                     />
                   </div>
@@ -4679,6 +4682,7 @@ const Stores: React.FC = () => {
                     }))}
                     allowClear
                     allowCreate={canEditStore}
+                    disabled={!canEditStore}
                     triggerClassName="mb-2"
                     data-testid="dialog-location-b"
                   />
@@ -4694,6 +4698,7 @@ const Stores: React.FC = () => {
                       }))}
                       className="h-8 text-sm w-24"
                       placeholder="0"
+                      disabled={!canEditStore}
                       data-testid={`input-dialog-locationB-${locationDialogItem.id}`}
                     />
                   </div>
@@ -4713,19 +4718,20 @@ const Stores: React.FC = () => {
                   onClick={() => setLocationDialogItem(null)}
                   data-testid="button-dialog-cancel"
                 >
-                  Cancel
+                  {canEditStore ? 'Cancel' : 'Close'}
                 </Button>
+                {canEditStore && (
                 <Button
                   className="bg-[#52baf3] text-white"
                   onClick={() => {
                     handleSaveLocation(locationDialogItem.id);
                     setLocationDialogItem(null);
                   }}
-                  disabled={!canEditStore}
                   data-testid="button-dialog-save"
                 >
                   Save
                 </Button>
+                )}
               </DialogFooter>
             </div>
           )}
