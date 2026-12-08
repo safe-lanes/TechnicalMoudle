@@ -5,12 +5,15 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
-import { Button } from "@/components/ui/button";
+import { Eye } from "lucide-react";
 
 interface RunningFormApproval {
   wofuuid: string; workOrderId: string; formId: string; formName: string; vesselId: string;
   canAct: boolean; overridden: boolean; waitingSince: string | null;
+  workOrderNo?: string | null; component?: string | null; jobTitle?: string | null; dueDate?: string | null;
 }
+
+const dueText = (iso?: string | null) => { if (!iso) return "—"; const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).replace(/ /g, "-"); };
 
 function waited(since: string | null): { text: string; late: boolean } {
   if (!since) return { text: "—", late: false };
@@ -29,18 +32,27 @@ export default function FormApprovalsPending({ enabled = true }: { enabled?: boo
   });
   const mine = (data ?? []).filter((r) => r.canAct);
   if (mine.length === 0) return null;
+  const open = (r: RunningFormApproval) => setLocation(`/pms/work-order/${r.workOrderId}`);
+  // Same look as the Pending Approval grid below it (tester round 1, 8-Dec-2026): blue header, type badge, WO link.
   return <div className="border-b border-gray-200" data-testid="section-form-approvals-pending">
     <div className="px-4 py-2 text-[13px] font-medium text-[#212121]">{mine.length} form{mine.length === 1 ? "" : "s"} awaiting your approval</div>
-    <table className="w-full text-left text-xs">
-      <thead className="bg-gray-50 uppercase tracking-wide text-gray-500"><tr>
-        <th className="px-4 py-2">Type</th><th className="px-4 py-2">Form</th><th className="px-4 py-2">Waiting</th><th className="px-4 py-2">Action</th>
+    <table className="w-full text-left text-[13px]">
+      <thead style={{ backgroundColor: "#52baf3" }} className="text-white"><tr className="h-11">
+        <th className="px-4 font-semibold">Type</th><th className="px-4 font-semibold">WO No</th><th className="px-4 font-semibold">Component</th>
+        <th className="px-4 font-semibold">Job Title</th><th className="px-4 font-semibold">Form</th><th className="px-4 font-semibold">Due Date</th>
+        <th className="px-4 font-semibold">Waiting</th><th className="px-4 font-semibold">Actions</th>
       </tr></thead>
-      <tbody className="divide-y">
-        {mine.map((r) => { const w = waited(r.waitingSince); return <tr key={r.wofuuid} data-testid={`row-form-approval-${r.formId}`}>
-          <td className="px-4 py-2">Form Approval{r.overridden && <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-700">Overridden</span>}</td>
-          <td className="px-4 py-2">{r.formName} <span className="text-gray-500">{r.formId}</span></td>
-          <td className={`px-4 py-2 ${w.late ? "font-semibold text-amber-700" : ""}`}>{w.text}</td>
-          <td className="px-4 py-2"><Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setLocation(`/pms/work-order/${r.workOrderId}`)}>Open WO</Button></td>
+      <tbody className="divide-y bg-white">
+        {mine.map((r) => { const w = waited(r.waitingSince); return <tr key={r.wofuuid} className="h-12 hover:bg-gray-50" data-testid={`row-form-approval-${r.formId}`}>
+          <td className="px-4"><span className="inline-flex items-center rounded bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">Form Approval</span>
+            {r.overridden && <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-700">Overridden</span>}</td>
+          <td className="px-4"><button type="button" className="text-[#1976d2] hover:underline" onClick={() => open(r)} data-testid={`link-form-approval-wo-${r.formId}`}>{r.workOrderNo || "Open work order"}</button></td>
+          <td className="px-4">{r.component || "—"}</td>
+          <td className="px-4">{r.jobTitle || "—"}</td>
+          <td className="px-4">{r.formName} <span className="text-gray-500">{r.formId}</span></td>
+          <td className="px-4">{dueText(r.dueDate)}</td>
+          <td className={`px-4 ${w.late ? "font-semibold text-amber-700" : ""}`}>{w.text}</td>
+          <td className="px-4"><button type="button" title="Open work order to review the form" aria-label="Open work order" className="text-gray-600 hover:text-[#1976d2]" onClick={() => open(r)}><Eye className="h-4 w-4" /></button></td>
         </tr>; })}
       </tbody>
     </table>

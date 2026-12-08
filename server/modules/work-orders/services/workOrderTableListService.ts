@@ -47,5 +47,17 @@ export async function readWorkOrderTablePage(q: WorkOrderPageQuery) {
   const rows = await listWorkOrders(q.vesselId, ids);
   const settings = await findAllPmsVesselSettings();
   const locks = new Map(settings.map(setting => [setting.vesselId, setting.superintendentLockEnabled === true]));
-  return buildWorkOrderTablePage(rows, q, locks);
+  const page = buildWorkOrderTablePage(rows, q, locks);
+  // 8-Dec-2026: mark the rows of this page that have a form waiting for office approval (badge in the list).
+  // Never fails the list: without the forms module the rows simply carry no mark.
+  try {
+    const { workOrdersWithFormAwaitingApproval } = await import('../../form-library/services/workOrderFormApprovalService');
+    const waiting = await workOrdersWithFormAwaitingApproval();
+    if (waiting.size > 0) {
+      page.items = page.items.map((row: any) => (waiting.has(row.wouuid) || waiting.has(row.id) ? { ...row, formApprovalPending: true } : row));
+    }
+  } catch (error) {
+    console.error('[WorkOrders list] form approval mark skipped:', (error as Error)?.message || error);
+  }
+  return page;
 }

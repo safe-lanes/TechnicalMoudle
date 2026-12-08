@@ -748,6 +748,12 @@ const WorkOrders: React.FC = () => {
             <span className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 ${getStatusBadgeColor(getDisplayStatus(wo))}`}>
               {getDisplayStatus(wo) === 'Due (Grace P)' ? 'Grace P' : getDisplayStatus(wo)}
             </span>
+            {wo.formApprovalPending === true && (
+              <span className="px-3 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800 border border-indigo-300 shrink-0" data-testid={`badge-form-approval-${wo.id}`}
+                title="A form of this work order is completed and waiting for office approval">
+                {isVessel ? 'Awaiting Form Approval' : 'Form Approval Pending'}
+              </span>
+            )}
             {(wo.missedCycles ?? 0) >= 1 && (
               <span className="px-3 py-1 rounded-full text-xs font-medium bg-amber-500 text-white" data-testid={`badge-skipped-cycles-${wo.id}`}>
                 ⚠ {wo.missedCycles} Cycle{(wo.missedCycles ?? 0) > 1 ? 's' : ''} Skipped

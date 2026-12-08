@@ -205,8 +205,9 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
           <Trash2 className="mr-1 h-4 w-4" />Discard draft</Button>}
         {form.can.addCopy && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => post(`${base}/copies`), "A new blank copy was added")} data-testid="button-add-copy">
           <Copy className="mr-1 h-4 w-4" />Save as new copy</Button>}
-        {form.can.download && <Button type="button" variant="outline" disabled={!form.fileAvailable} onClick={download} data-testid="button-download-form">
-          <Download className="mr-1 h-4 w-4" />Download</Button>}
+        {form.can.download && <Button type="button" variant="outline" disabled={!form.fileAvailable} onClick={download} data-testid="button-download-form"
+          title={form.can.edit ? "Download the form file" : "Download the form to read it. Word and Excel open a downloaded file read-only (Protected View)."}>
+          <Download className="mr-1 h-4 w-4" />{form.can.edit ? "Download" : "View / Download"}</Button>}
         {form.can.upload && <Button type="button" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()} data-testid="button-upload-form">
           <Upload className="mr-1 h-4 w-4" />Upload filled form</Button>}
         {form.can.upload && <input ref={fileInput} type="file" accept={FORM_FILE_ACCEPT} className="hidden" onChange={(e) => upload(e.target.files?.[0] ?? null)} data-testid="input-form-upload" />}

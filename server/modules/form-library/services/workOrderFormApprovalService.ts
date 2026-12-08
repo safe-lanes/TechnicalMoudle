@@ -282,16 +282,29 @@ export async function approvalView(row: WorkOrderFormRow, actor: Actor, wo: { st
 }
 
 /** Operation Dashboard: the form approvals running through the workflow, with whether THIS user can act. */
+/**
+ * For the Work Orders list (tester round 1, 8-Dec-2026): the Work Orders that have a completed form waiting for
+ * office approval, so the list can show a badge without opening each Work Order. One read for the whole list.
+ */
+export async function workOrdersWithFormAwaitingApproval(): Promise<Set<string>> {
+  const waiting = await woRepo.listWorkOrderFormsByApproval(['awaiting']);
+  return new Set(waiting.filter((r) => r.whenNeeded === 'office_approval' && r.copyNo === 1 && r.state === 'completed').map((r) => r.workOrderId));
+}
+
 export async function listRunning(actor: Actor) {
   const gw = await gateway();
   if (!gw.isApprovalEngineAvailable()) return [];
   const scope = gw.techScope(FORM_APPROVAL_SCREEN_ID);
-  const out: Array<{ wofuuid: string; workOrderId: string; formId: string; formName: string; vesselId: string; canAct: boolean; overridden: boolean; waitingSince: string | null }> = [];
+  const out: Array<{ wofuuid: string; workOrderId: string; formId: string; formName: string; vesselId: string; canAct: boolean; overridden: boolean; waitingSince: string | null;
+    workOrderNo: string | null; component: string | null; jobTitle: string | null; dueDate: string | null }> = [];
   for (const r of (await gw.listPendingEngineRequests()).filter((x) => x.scope.moduleId === scope.moduleId && x.scope.screenId === scope.screenId)) {
     const row = await woRepo.getWorkOrderForm(r.subjectRef);
     if (!row) continue;
+    // 8-Dec-2026 (tester round 1): the dashboard row names the Work Order, like the other pending approvals.
+    const wo = await woRepo.getWorkOrder(row.workOrderId);
     out.push({ wofuuid: row.wofuuid, workOrderId: row.workOrderId, formId: row.formId, formName: row.formName, vesselId: row.vesselId,
-      canAct: gw.approvalActorCanDecide(r, actor.userUuid, actor.role).canDecide, overridden: !!row.overrideAt, waitingSince: r.submittedAt ?? null });
+      canAct: gw.approvalActorCanDecide(r, actor.userUuid, actor.role).canDecide, overridden: !!row.overrideAt, waitingSince: r.submittedAt ?? null,
+      workOrderNo: wo?.workOrderNo ?? null, component: wo?.component ?? null, jobTitle: wo?.jobTitle ?? null, dueDate: wo?.dueDate ?? null });
   }
   return out;
 }
