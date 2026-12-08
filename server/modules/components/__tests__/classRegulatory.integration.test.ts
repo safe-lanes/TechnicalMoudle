@@ -117,7 +117,6 @@ describe("Section H real PostgreSQL persistence (TEMP tables only)", () => {
   });
   it("enriches scoped read-only entries from their exact master key without rewriting snapshots or granting writes", async () => {
     const row = await createClassEntry(component, business, actor);
-    await conn.query("INSERT INTO pg_temp.master_user_vessels (user_uuid,vessel_id) VALUES ($1,$2)", [actor.userId, vessel]);
     const ship = { ...actor, userType: "Ship" as const, canEdit: false };
     await conn.query("UPDATE pg_temp.master_lists SET category='Class' WHERE list_type='surveyType' AND list_key='CLS-ANN'");
     expect((await listClassEntries(component, ship))[0]).toMatchObject({
@@ -149,11 +148,13 @@ describe("Section H real PostgreSQL persistence (TEMP tables only)", () => {
     await expect(mutateClassEntry(row.id, { componentId: "other" }, "update", actor)).rejects.toMatchObject({ statusCode: 400 });
     const ship = { ...actor, userType: "Ship" as const };
     await expect(mutateClassEntry(row.id, {}, "delete", ship)).rejects.toMatchObject({ statusCode: 403 });
-    await expect(listClassEntries(component, ship)).rejects.toMatchObject({ statusCode: 403 });
-    await conn.query("INSERT INTO pg_temp.master_user_vessels (user_uuid,vessel_id) VALUES ($1,$2)", [actor.userId, vessel]);
+    expect((await conn.query("SELECT count(*)::int AS n FROM pg_temp.master_user_vessels")).rows[0].n).toBe(0);
     expect(await listClassEntries(component, { ...ship, canEdit: false })).toHaveLength(1);
-    await conn.query("UPDATE pg_temp.master_user_vessels SET is_active=false");
+    await conn.query("UPDATE pg_temp.components SET is_active=false WHERE cuuid=$1", [component]);
+    await expect(listClassEntries(component, ship)).rejects.toMatchObject({ statusCode: 404 });
+    await conn.query("UPDATE pg_temp.components SET is_active=true, vessel_id=NULL WHERE cuuid=$1", [component]);
     await expect(listClassEntries(component, ship)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(listClassEntries(component, actor)).rejects.toMatchObject({ statusCode: 403 });
   });
   it("keeps legacy invalid dates on unrelated edits but rejects changed invalid dates", async () => {
     const row = await createClassEntry(component, business, actor);
@@ -235,7 +236,7 @@ describe("Section H real PostgreSQL persistence (TEMP tables only)", () => {
     expect((await conn.query("SELECT action_type FROM pg_temp.audit_log ORDER BY id")).rows.map((r: any) => r.action_type))
       .toEqual(["create", "update", "delete", "restore"]);
     const ship = { ...actor, userType: "Ship" as const };
-    await conn.query("INSERT INTO pg_temp.master_user_vessels (user_uuid,vessel_id) VALUES ($1,$2)", [ship.userId, vessel]);
+    expect((await conn.query("SELECT count(*)::int AS n FROM pg_temp.master_user_vessels")).rows[0].n).toBe(0);
     expect(await componentClassAccess(component, ship)).toMatchObject({ canView: true, canEdit: false, reasonCode: "VESSEL_READONLY" });
     await expect(createClassEntry(component, business, ship)).rejects.toMatchObject({ statusCode: 403 });
     for (const action of ["update", "delete", "restore"] as const) {

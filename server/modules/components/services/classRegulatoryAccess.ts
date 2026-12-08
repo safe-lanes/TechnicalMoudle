@@ -2,9 +2,6 @@ import type { NextFunction, Response } from "express";
 import type { AuthenticatedRequest } from "../../../middleware/auth";
 import type { VerifiedUser } from "../../../middleware/tenantMiddleware";
 import { ForbiddenError } from "../../shared/errors";
-import { and, eq } from "drizzle-orm";
-import { masterUserVessels } from "@shared/schema";
-import { getDb } from "../../../db";
 import jwt from "jsonwebtoken";
 import { readVerifiedUser } from "../../../middleware/tenantMiddleware";
 import { tenantConnectionManager } from "../../../utils/tenantConnectionManager";
@@ -157,13 +154,6 @@ export async function sectionHCanEdit(actor: SectionHActor): Promise<boolean> {
   return sectionHOfficeCanManage(actor);
 }
 
-export async function assertSectionHScope(actor: SectionHActor, vesselId: string | null) {
+export async function assertSectionHScope(_actor: SectionHActor, vesselId: string | null) {
   if (!vesselId) throw new ForbiddenError("This component has no valid vessel scope.");
-  // User-confirmed policy: authorized Office identities work across all vessels.
-  if (actor.userType === "Office") return;
-  const db = await getDb();
-  const assignments = await db.select({ id: masterUserVessels.id }).from(masterUserVessels)
-    .where(and(eq(masterUserVessels.userUuid, actor.userId),
-      eq(masterUserVessels.vesselId, vesselId), eq(masterUserVessels.isActive, true))).limit(1);
-  if (!assignments.length) throw new ForbiddenError("You do not have an active assignment to this vessel.");
 }

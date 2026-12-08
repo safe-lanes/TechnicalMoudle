@@ -142,13 +142,15 @@ describe("Section H attachment actual PostgreSQL transactions (session-local fix
       expect(fixture.bytes.size).toBe(0);
     } finally { await conn.query(`ALTER TABLE pg_temp.${target} DROP CONSTRAINT fixture_refusal`); }
   });
-  it("refuses Ship writes, unassigned Ship reads and cross-entry file URLs", async () => {
+  it("refuses Ship writes, allows Ship active reads without master_user_vessels, and blocks removed or cross-entry file reads", async () => {
     const uuid = randomUUID(); await attachments.upload(entry, uuid, pdf(), actor);
     const ship = { ...actor, userType: "Ship" as const };
     await expect(attachments.upload(entry, randomUUID(), pdf(), ship)).rejects.toMatchObject({ statusCode: 403 });
-    await expect(attachments.list(entry, ship, false)).rejects.toMatchObject({ statusCode: 403 });
-    await conn.query("INSERT INTO pg_temp.master_user_vessels(user_uuid,vessel_id) VALUES($1,$2)", [actor.userId, vessel]);
+    await expect(attachments.mutate(entry, uuid, false, ship)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(attachments.mutate(entry, uuid, true, ship)).rejects.toMatchObject({ statusCode: 403 });
+    expect((await conn.query("SELECT count(*)::int AS n FROM pg_temp.master_user_vessels")).rows[0].n).toBe(0);
     expect((await attachments.list(entry, ship, false)).activeCount).toBe(1);
+    expect((await attachments.download(entry, uuid, ship)).name).toBe("fixture.pdf");
     await expect(attachments.list(entry, ship, true)).rejects.toMatchObject({ statusCode: 403 });
     await expect(attachments.download(randomUUID(), uuid, actor)).rejects.toMatchObject({ statusCode: 404 });
   });
