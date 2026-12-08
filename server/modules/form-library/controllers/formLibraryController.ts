@@ -6,6 +6,7 @@ import * as svc from '../services/formLibraryService';
 import * as jobForms from '../services/jobFormService';
 import * as woForms from '../services/workOrderFormService';
 import * as helperSessions from '../services/formHelperSessionService';
+import * as helperViews from '../services/formHelperViewService';
 import * as formApprovals from '../services/workOrderFormApprovalService';
 import { captureTenantFromReq } from '../../../utils/tenantConnectionManager';
 import { formHelperInstallerTemplate, formHelperScript } from '../helper/helperAssets.generated';
@@ -237,6 +238,44 @@ export async function openWorkOrderFormSession(req: Request, res: Response) {
   const { token, fileName } = await helperSessions.openSession(req.params.wofuuid, woActor(req));
   const tenant = String((req as Request & { tenantDomain?: string }).tenantDomain || '');
   res.status(201).json({ launchUrl: `sailform://open?d=${base64url(`${origin}/technical/api|${token}|${tenant}`)}`, fileName });
+}
+// ── View (read-only) through the helper, 8-Dec-2026. The link carries a fourth part "view": the helper then fetches
+// the file once with the ticket and opens it read-only. A helper older than 1.1.0 does not know this part and shows
+// "The edit session is not valid": the user installs the helper again from SAIL.
+const tenantOfUser = (req: Request) => String((req as Request & { tenantDomain?: string }).tenantDomain || '');
+const tenantOfHelper = (req: Request) => { const v = req.headers['x-form-tenant']; return typeof v === 'string' ? v.trim() : ''; };
+async function viewLink(req: Request, res: Response, load: () => Promise<{ buffer: Buffer; fileName: string; contentType: string }>) {
+  const origin = originOf(req);
+  if (!origin) return res.status(400).json({ error: 'The address of this SAIL server could not be worked out.' });
+  const tenant = tenantOfUser(req);
+  const { token, fileName } = await helperViews.openViewTicket(tenant, load);
+  res.status(201).json({ launchUrl: `sailform://open?d=${base64url(`${origin}/technical/api|${token}|${tenant}|view`)}`, fileName });
+}
+// POST /work-order-forms/:wofuuid/view-sessions — View a Work Order form read-only
+export async function viewWorkOrderForm(req: Request, res: Response) {
+  const who = woActor(req); const id = req.params.wofuuid;
+  await viewLink(req, res, () => woForms.download(id, who));
+}
+// POST /form-library/revisions/:flruuid/view-sessions — View a Forms Master file read-only (office)
+export async function viewRevision(req: Request, res: Response) {
+  const id = req.params.flruuid;
+  await viewLink(req, res, () => svc.downloadRevision(id));
+}
+// POST /job-form-requirements/:jfruuid/view-sessions — View the Job's copy of a form read-only
+export async function viewJobForm(req: Request, res: Response) {
+  const who = actor(req); const id = req.params.jfruuid;
+  await viewLink(req, res, () => jobForms.download(id, who));
+}
+// GET /form-helper/view — what the helper is about to show
+export async function helperView(req: Request, res: Response) {
+  res.json(helperViews.describeView(sessionToken(req), tenantOfHelper(req)));
+}
+// GET /form-helper/view-file — the file to show
+export async function helperViewFile(req: Request, res: Response) {
+  const { buffer, contentType } = await captureTenantFromReq(req)(() => helperViews.fetchViewFile(sessionToken(req), tenantOfHelper(req)));
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buffer);
 }
 // GET /form-helper/session — what the helper is editing (also its sign of life)
 export async function helperSession(req: Request, res: Response) {

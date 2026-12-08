@@ -11,12 +11,12 @@ import {
 } from "@shared/pmsFormLibraryContracts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { CheckCircle2, Clock, Copy, Download, FileText, Info, Lock, RotateCcw, Trash2, Upload } from "lucide-react";
+import { CheckCircle2, Clock, Copy, Download, Eye, FileText, Info, Lock, RotateCcw, Trash2, Upload } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { downloadAuthedFile } from "@/lib/authedDownload";
 import { FORM_FILE_ACCEPT, formLibraryError, formatFileSize } from "@/lib/formLibraryApi";
 import { LevelChip } from "@/components/JobFormsSection";
-import { FORM_HELPER_INSTALL_URL, formHelperSupported, openFormInHelper } from "@/lib/formHelperLauncher";
+import { FORM_HELPER_INSTALL_URL, formHelperSupported, openFormInHelper, viewFormInHelper } from "@/lib/formHelperLauncher";
 
 const API = "/technical/api";
 const SECTIONS: Array<{ key: FormLibraryCategory; number: string; title: string }> = [
@@ -205,9 +205,11 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
           <Trash2 className="mr-1 h-4 w-4" />Discard draft</Button>}
         {form.can.addCopy && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => post(`${base}/copies`), "A new blank copy was added")} data-testid="button-add-copy">
           <Copy className="mr-1 h-4 w-4" />Save as new copy</Button>}
-        {form.can.download && <Button type="button" variant="outline" disabled={!form.fileAvailable} onClick={download} data-testid="button-download-form"
-          title={form.can.edit ? "Download the form file" : "Download the form to read it. Word and Excel open a downloaded file read-only (Protected View)."}>
-          <Download className="mr-1 h-4 w-4" />{form.can.edit ? "Download" : "View / Download"}</Button>}
+        {form.can.download && !form.can.edit && <Button type="button" disabled={busy || !form.fileAvailable} data-testid="button-view-form"
+          title="Open the form in Word or Excel for reading only" onClick={() => void viewFormInHelper(`${base}/view-sessions`, toast, download)}>
+          <Eye className="mr-1 h-4 w-4" />View</Button>}
+        {form.can.download && <Button type="button" variant="outline" disabled={!form.fileAvailable} onClick={download} data-testid="button-download-form">
+          <Download className="mr-1 h-4 w-4" />Download</Button>}
         {form.can.upload && <Button type="button" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()} data-testid="button-upload-form">
           <Upload className="mr-1 h-4 w-4" />Upload filled form</Button>}
         {form.can.upload && <input ref={fileInput} type="file" accept={FORM_FILE_ACCEPT} className="hidden" onChange={(e) => upload(e.target.files?.[0] ?? null)} data-testid="input-form-upload" />}
@@ -216,6 +218,7 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
           <Trash2 className="mr-1 h-4 w-4" />Remove this copy</Button>}
       </div>
       {form.can.upload && <p className="text-xs text-muted-foreground">Without Word or Excel on this PC: press Download, fill the form, then Upload filled form. An uploaded form is a draft until it is marked as completed.</p>}
+      {form.can.download && !form.can.edit && formHelperSupported() && <p className="text-xs text-muted-foreground">View opens the form read-only in Word or Excel through SAIL Form Helper (version 1.1.0 or later). First time on this PC, or an older helper? <a href={FORM_HELPER_INSTALL_URL} className="text-blue-700 underline" data-testid="link-install-helper-view">Install SAIL Form Helper</a> and run the downloaded file once.</p>}
       {form.state === "blank" && form.can.edit && <p className="text-xs text-muted-foreground">Open the form, fill it and press Save in Word or Excel. Then press Mark form as completed.</p>}
       {form.can.edit && formHelperSupported() && <p className="text-xs text-muted-foreground">First time on this PC? <a href={FORM_HELPER_INSTALL_URL} className="text-blue-700 underline" data-testid="link-install-helper">Install SAIL Form Helper</a>, run the downloaded file once, then press Open / Edit. Windows may show a warning for the installer; this is expected. Close any copy of this form already open in Word or Excel before pressing Open / Edit.</p>}
       {form.state === "draft" && form.can.complete && <p className="text-xs text-muted-foreground">The form is saved as a draft. It counts as attached only after Mark form as completed.</p>}

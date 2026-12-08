@@ -6,9 +6,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Download, FileText, Lock } from "lucide-react";
+import { Download, Eye, FileText, Lock } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
+import { viewFormInHelper } from "@/lib/formHelperLauncher";
 import { downloadAuthedFile } from "@/lib/authedDownload";
-import { FORM_FILE_ACCEPT, formatFileSize, formatRevisionDate, revisionDownloadUrl } from "@/lib/formLibraryApi";
+import { FORM_FILE_ACCEPT, FORM_LIBRARY_API, formatFileSize, formatRevisionDate, revisionDownloadUrl } from "@/lib/formLibraryApi";
 
 export interface FormLibraryFormValue {
   formId: string; formName: string; category: FormLibraryCategory; groupUuid: string | null; file: File | null;
@@ -29,6 +31,7 @@ const labelClass = "text-sm font-semibold";
 const selectClass = "mt-1 h-10 w-full rounded-md border bg-background px-3 text-sm font-normal disabled:opacity-70";
 
 export default function FormLibraryFormDialog({ open, mode, form, groups, busy, saveError, onClose, onSave }: Props) {
+  const { toast } = useToast();
   const [formId, setFormId] = useState("");
   const [formName, setFormName] = useState("");
   const [category, setCategory] = useState<FormLibraryCategory | "">("");
@@ -127,15 +130,19 @@ export default function FormLibraryFormDialog({ open, mode, form, groups, busy, 
             ? <p className="p-4 text-sm text-muted-foreground">No file yet. Use Attach in the list to upload the form's file.</p>
             : <table className="w-full text-left text-sm">
               <thead className="bg-muted/70 text-xs uppercase tracking-wide text-muted-foreground"><tr>
-                <th className="px-3 py-2">Revision</th><th className="px-3 py-2">File</th><th className="px-3 py-2">Revision Date</th><th className="px-3 py-2">Uploaded By</th><th className="px-3 py-2">Download</th>
+                <th className="px-3 py-2">Revision</th><th className="px-3 py-2">File</th><th className="px-3 py-2">Revision Date</th><th className="px-3 py-2">Uploaded By</th><th className="px-3 py-2">View / Download</th>
               </tr></thead>
               <tbody className="divide-y">{form.revisions.map((r) => <tr key={r.flruuid}>
                 <td className="px-3 py-2 whitespace-nowrap">Rev {r.revisionNo}{r.isCurrent && <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">Current</span>}</td>
                 <td className="px-3 py-2"><span className="inline-flex items-center gap-1"><FileText className="h-4 w-4 text-muted-foreground" />{r.fileName}</span> <span className="text-xs text-muted-foreground">{formatFileSize(r.fileSize)}</span></td>
                 <td className="px-3 py-2 whitespace-nowrap">{formatRevisionDate(r.revisionDate)}</td>
                 <td className="px-3 py-2">{r.uploadedByName || "—"}</td>
-                <td className="px-3 py-2"><Button size="icon" variant="ghost" aria-label={`Download Rev ${r.revisionNo}`}
-                  onClick={() => void downloadAuthedFile(revisionDownloadUrl(r.flruuid), r.fileName).catch(() => setError("The file could not be downloaded."))}><Download className="h-4 w-4" /></Button></td>
+                <td className="px-3 py-2 whitespace-nowrap">
+                  <Button size="icon" variant="ghost" aria-label={`View Rev ${r.revisionNo}`} title="View: open read-only in Word or Excel" data-testid={`button-view-revision-${r.revisionNo}`}
+                    onClick={() => void viewFormInHelper(`${FORM_LIBRARY_API}/revisions/${encodeURIComponent(r.flruuid)}/view-sessions`, toast,
+                      () => void downloadAuthedFile(revisionDownloadUrl(r.flruuid), r.fileName).catch(() => setError("The file could not be downloaded.")))}><Eye className="h-4 w-4" /></Button>
+                  <Button size="icon" variant="ghost" aria-label={`Download Rev ${r.revisionNo}`} title="Download"
+                    onClick={() => void downloadAuthedFile(revisionDownloadUrl(r.flruuid), r.fileName).catch(() => setError("The file could not be downloaded."))}><Download className="h-4 w-4" /></Button></td>
               </tr>)}</tbody>
             </table>}
         </section>}

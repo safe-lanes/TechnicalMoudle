@@ -35,6 +35,7 @@ router.put('/form-library/groups/:flguuid', canEdit, asyncHandler(ctrl.renameGro
 router.delete('/form-library/groups/:flguuid', canDelete, asyncHandler(ctrl.deleteGroup));
 
 router.get('/form-library/revisions/:flruuid/download', asyncHandler(ctrl.downloadRevision));
+router.post('/form-library/revisions/:flruuid/view-sessions', asyncHandler(ctrl.viewRevision));
 
 router.get('/form-library/forms', asyncHandler(ctrl.listForms));
 router.post('/form-library/forms', canCreate, formFile, asyncHandler(ctrl.createForm));
@@ -52,12 +53,14 @@ router.post('/jobs/:id/form-requirements', jobFormWrite, asyncHandler(ctrl.addJo
 router.put('/jobs/:id/form-requirements/:jfruuid', jobFormWrite, asyncHandler(ctrl.configureJobForm));
 router.delete('/jobs/:id/form-requirements/:jfruuid', jobFormWrite, asyncHandler(ctrl.removeJobForm));
 router.get('/job-form-requirements/:jfruuid/download', asyncHandler(ctrl.downloadJobForm));
+router.post('/job-form-requirements/:jfruuid/view-sessions', asyncHandler(ctrl.viewJobForm));
 
 // ── Forms on the Work Order (Work Order section B1, mig 200). Who may write is decided in the service: the
 // installation where the Work Order is worked, and not after submission or approval. Distinct path prefixes:
 // /work-orders/:workOrderId/forms (list) and /work-order-forms/:wofuuid/... (one form), so nothing is shadowed.
 router.get('/work-orders/:workOrderId/forms', asyncHandler(ctrl.listWorkOrderForms));
 router.get('/work-order-forms/:wofuuid/download', asyncHandler(ctrl.downloadWorkOrderForm));
+router.post('/work-order-forms/:wofuuid/view-sessions', asyncHandler(ctrl.viewWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/upload', formFile, asyncHandler(ctrl.uploadWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/complete', asyncHandler(ctrl.completeWorkOrderForm));
 router.post('/work-order-forms/:wofuuid/reopen', asyncHandler(ctrl.reopenWorkOrderForm));
@@ -80,6 +83,8 @@ const helperBody = express.raw({ type: 'application/octet-stream', limit: FORM_L
 router.get('/form-helper/installer', formHelperTenantGuard, asyncHandler(ctrl.helperInstaller));
 router.get('/form-helper/script', formHelperTenantGuard, asyncHandler(ctrl.helperScript));
 router.get('/form-helper/session', formHelperTenantGuard, asyncHandler(ctrl.helperSession));
+router.get('/form-helper/view', formHelperTenantGuard, asyncHandler(ctrl.helperView));
+router.get('/form-helper/view-file', formHelperTenantGuard, asyncHandler(ctrl.helperViewFile));
 router.get('/form-helper/file', formHelperTenantGuard, asyncHandler(ctrl.helperFile));
 router.post('/form-helper/save', formHelperTenantGuard, helperBody, asyncHandler(ctrl.helperSave));
 router.post('/form-helper/finish', formHelperTenantGuard, asyncHandler(ctrl.helperFinish));

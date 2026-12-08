@@ -14,7 +14,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { Download, Info, Plus, Settings2, Trash2 } from "lucide-react";
+import { Download, Eye, Info, Plus, Settings2, Trash2 } from "lucide-react";
+import { viewFormInHelper } from "@/lib/formHelperLauncher";
 import { useToast } from "@/hooks/use-toast";
 import { downloadAuthedFile } from "@/lib/authedDownload";
 import { formLibraryError, formLibraryListUrl, revisionDownloadUrl } from "@/lib/formLibraryApi";
@@ -108,6 +109,9 @@ export default function JobFormsSection({ jobId, isEditMode }: Props) {
                     <div className="mt-1 text-xs opacity-80">{row.formId} · Rev {row.sourceRevisionNo}</div>
                   </TooltipContent>
                 </Tooltip>
+                <Button type="button" size="icon" variant="ghost" className="h-7 w-7" title={row.fileAvailable ? "View: open read-only in Word or Excel" : "The form file has not arrived yet"}
+                  aria-label={`View ${row.formName}`} disabled={!row.fileAvailable} data-testid={`button-view-job-form-${row.formId}`}
+                  onClick={() => void viewFormInHelper(`${API}/job-form-requirements/${row.jfruuid}/view-sessions`, toast, () => download(row))}><Eye className="h-4 w-4" /></Button>
                 <Button type="button" size="icon" variant="ghost" className="h-7 w-7" title={row.fileAvailable ? "Download the form" : "The form file has not arrived yet"}
                   aria-label={`Download ${row.formName}`} disabled={!row.fileAvailable} onClick={() => download(row)}><Download className="h-4 w-4" /></Button>
                 {canEdit && <>

@@ -1,10 +1,11 @@
 # SAIL Form Helper
 # Opens one Work Order form from SAIL in Word or Excel on this PC and sends every Save back to SAIL.
 #   - started by the "Open / Edit" button in SAIL through the link type  sailform:
+#   - "View" in SAIL starts it in view-only mode: the file is fetched once and opened READ-ONLY; nothing is sent back
 #   - keeps a copy of the form in the user's own folder only while the form is open, and removes it afterwards
 #   - changes no Windows or Office setting; needs no internet, only the SAIL server
 # Written for Windows PowerShell 2.0 and later (part of Windows). Version line is read by the installer:
-# HelperVersion: 1.0.3
+# HelperVersion: 1.1.0
 param(
   [string]$Link = '',
   [switch]$NoOpen,                # automated check: do not start Word or Excel
@@ -100,6 +101,36 @@ try {
     throw 'This link does not come from the SAIL server this helper was installed from. Install SAIL Form Helper from this SAIL server first.'
   }
   $script:tenant = ''; if ($parts.Length -ge 3) { $script:tenant = $parts[2] }
+
+  # View only (fourth part of the link is "view"): fetch the file once, open it read-only, send nothing back.
+  if ($parts.Length -ge 4 -and $parts[3] -eq 'view') {
+    $viewRoot = Join-Path $root 'view'
+    # Copies shown earlier are removed after 12 hours (a copy still open in Word or Excel is left for next time).
+    if (Test-Path -LiteralPath $viewRoot) {
+      $limit = (Get-Date).AddHours(-12)
+      foreach ($old in @(Get-ChildItem -LiteralPath $viewRoot -Force | Where-Object { $_.LastWriteTime -lt $limit })) {
+        try {
+          foreach ($f in @(Get-ChildItem -LiteralPath $old.FullName -Force)) { try { $f.IsReadOnly = $false } catch { } }
+          Remove-Item -LiteralPath $old.FullName -Recurse -Force
+        } catch { }
+      }
+    }
+    $info = Call 'GET' '/form-helper/view' $null $null $null
+    if ($info -notmatch '"fileName"\s*:\s*"([^"]+)"') { throw 'SAIL did not say which form to show.' }
+    $name = $matches[1]
+    if ($name -notmatch '^[A-Za-z0-9 ._()\-]+\.(docx|xlsx)$') { throw 'SAIL sent a file name that cannot be used.' }
+    $work = Join-Path $viewRoot $script:session.Substring(0, 12)
+    if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Force $work | Out-Null }
+    $file = Join-Path $work $name
+    if (Test-Path -LiteralPath $file) { try { (Get-Item -LiteralPath $file).IsReadOnly = $false } catch { } }
+    Say ("fetching for view " + $name)
+    [void](Call 'GET' '/form-helper/view-file' $null $file $null)
+    (Get-Item -LiteralPath $file).IsReadOnly = $true
+    Say ("view copy: " + $file + " (" + (Get-Item -LiteralPath $file).Length + " bytes, read-only)")
+    if (-not $NoOpen) { Start-Process -FilePath $file; Say 'opened read-only' }
+    Say 'done (view only: nothing is sent to SAIL)'
+    exit 0
+  }
 
   $info = Call 'GET' '/form-helper/session' $null $null $null
   if ($info -notmatch '"fileName"\s*:\s*"([^"]+)"') { throw 'SAIL did not say which form to open.' }

@@ -60,3 +60,39 @@ export async function openFormInHelper(wofuuid: string, toast: Toast, onDone?: (
   const onFocus = () => { window.removeEventListener("focus", onFocus); void onDone?.(); };
   window.addEventListener("focus", onFocus);
 }
+
+/**
+ * "View": opens a file read-only in Word or Excel through the helper (8-Dec-2026). `sessionUrl` is the server
+ * route that makes the view ticket for this file. Needs helper 1.1.0 or later; without the helper, or on a PC that
+ * is not Windows, the file is downloaded instead (`fallback`).
+ */
+export async function viewFormInHelper(sessionUrl: string, toast: Toast, fallback: () => unknown): Promise<void> {
+  if (!formHelperSupported()) { void fallback(); return; }
+  let launch: { launchUrl: string };
+  try {
+    const res = await fetch(sessionUrl, { method: "POST", credentials: "include" });
+    if (!res.ok) throw new Error(await formLibraryError(res));
+    launch = await res.json();
+  } catch (e) {
+    toast({ title: "The form could not be opened", description: e instanceof Error ? e.message : undefined, variant: "destructive" });
+    return;
+  }
+  let left = false;
+  const onBlur = () => { left = true; };
+  window.addEventListener("blur", onBlur, { once: true });
+  const frame = document.createElement("iframe");
+  frame.style.display = "none";
+  frame.src = launch.launchUrl;
+  document.body.appendChild(frame);
+  toast({ title: "Opening the form read-only in Word or Excel…", description: "The form opens for reading only. Nothing you change there is saved to SAIL." });
+  window.setTimeout(() => {
+    window.removeEventListener("blur", onBlur);
+    frame.remove();
+    if (!left) {
+      toast({
+        title: "Word or Excel did not open?",
+        description: "If the browser is asking to open SAIL Form Helper, choose Open. View needs SAIL Form Helper 1.1.0 or later on this PC: install it again from SAIL if the helper says the link is not valid. You can also use Download.",
+      });
+    }
+  }, 8000);
+}
