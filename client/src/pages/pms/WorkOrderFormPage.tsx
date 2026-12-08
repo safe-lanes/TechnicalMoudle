@@ -538,6 +538,9 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const [uploadingDocType, setUploadingDocType] = useState<string | null>(null);
   // Migration 200: forms configured on the work order replace the B1.2 / B1.3 Yes / No / NA rows of their section.
   const [woFormCounts, setWoFormCounts] = useState({ safety: 0, operational: 0 });
+  // 8-Dec-2026: while the before-work forms still lock the work, the save is refused by the server with the reason;
+  // the "Overdue Completion" notice must not appear before that refusal (tester finding).
+  const [woFormGate, setWoFormGate] = useState<{ workAllowed: boolean; workLockReason: string | null }>({ workAllowed: true, workLockReason: null });
   const [woDocuments, setWoDocuments] = useState<Array<{id: string, workOrderId: string, documentType: string, fileName: string, fileKey: string, fileType: string, fileSize: number, uploadedBy: string, uploadedAt: string}>>([]);
   const [previewDoc, setPreviewDoc] = useState<{id: string, fileName: string, fileType: string, fileSize?: number, fetchUrl?: string} | null>(null);
   // Pending attachments (Unplanned WO create): files queued BEFORE a WO id exists, then flushed at
@@ -3064,7 +3067,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
             nextDueDateObj.setHours(0, 0, 0, 0);
             const completionCheckObj = new Date(completionDate);
             completionCheckObj.setHours(0, 0, 0, 0);
-            if (!isNaN(nextDueDateObj.getTime()) && completionCheckObj > nextDueDateObj) {
+            if (woFormGate.workAllowed && !isNaN(nextDueDateObj.getTime()) && completionCheckObj > nextDueDateObj) {
               toast({
                 title: "Overdue Completion",
                 description: workOrderOverdueCompletionMessage(templateData.nextDueDate),
@@ -5783,7 +5786,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               </div>
 
               {/* B1.2 Safety Checklists (hidden when the work order has safety forms: they replace the Yes / No / NA) */}
-              <WorkOrderFormsSection workOrderId={workOrderId} part="safety" onCounts={setWoFormCounts} />
+              <WorkOrderFormsSection workOrderId={workOrderId} part="safety" onCounts={setWoFormCounts} onGate={setWoFormGate} />
               {woFormCounts.safety === 0 && (
               <div className="flex items-center justify-between py-3 border-b border-gray-100" data-testid="WOF.B1.10"><Marker id="WOF.B1.10" />
                 <Label className="text-sm text-gray-700" data-testid="WOF.B1.11"><Marker id="WOF.B1.11" />B1.2 Safety Checklists Completed (As applicable): <span className="text-red-500">*</span></Label>

@@ -198,6 +198,16 @@ let job: any = null; let hidden: string[] = [];
   check('filled and completed again: version 2', done2.status === 200 && shipSql(`SELECT max(version_no) FROM work_order_form_versions WHERE work_order_form_uuid='${pId}'`) === '2');
   const copy = await call(SHIP, 'POST', `/work-order-forms/${gId}/copies`, {}, THIRD);
   check('Save as new copy: a second Blank copy of the optional form', copy.status === 201 && byId(copy.json, G, 2)?.state === 'blank' && byId(copy.json, G, 2)?.required === false, copy.json?.operational);
+  // 8-Dec-2026 (tester round 1): a copy can be removed again; the first form of the Job cannot.
+  const copy3 = await call(SHIP, 'POST', `/work-order-forms/${gId}/copies`, {}, THIRD);
+  const c3 = byId(copy3.json, G, 3);
+  check('a third copy is added and offers "Remove this copy"; the first form does not', copy3.status === 201 && c3?.can?.removeCopy === true && byId(copy3.json, G, 1)?.can?.removeCopy === false, [c3?.can, byId(copy3.json, G, 1)?.can]);
+  const rmFirst = await call(SHIP, 'POST', `/work-order-forms/${gId}/remove-copy`, {}, THIRD);
+  check('removing the first form of the Job is refused', rmFirst.status === 409 && (rmFirst.json?.details?.code ?? rmFirst.json?.code) === 'WO_FORM_NOT_A_COPY', rmFirst.json);
+  const rmCopy = await call(SHIP, 'POST', `/work-order-forms/${c3?.wofuuid}/remove-copy`, {}, THIRD);
+  check('the third copy is removed; copy 2 stays', rmCopy.status === 200 && !byId(rmCopy.json, G, 3) && !!byId(rmCopy.json, G, 2), rmCopy.json?.operational);
+  check('the removed copy is kept as removed with its history', shipSql(`SELECT is_deleted::text || '|' || (SELECT count(*) FROM work_order_form_events e WHERE e.work_order_form_uuid=f.wofuuid AND e.event='copy_removed') FROM work_order_forms f WHERE wofuuid='${c3?.wofuuid}'`) === 'true|1');
+  check('a filled form shows who edited it last', typeof byId(rmCopy.json, P)?.lastSaved?.byName === 'string' && !!byId(rmCopy.json, P)?.lastSaved?.at, byId(rmCopy.json, P)?.lastSaved);
 
   hr('6. the office');
   const checkDraft = wordLike(`${TAG} checklist draft`);

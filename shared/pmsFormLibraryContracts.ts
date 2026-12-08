@@ -167,9 +167,11 @@ export interface WorkOrderFormView {
   /** false while the file to show has not reached this installation yet (it arrives by sync). */
   fileAvailable: boolean;
   completedAt: string | null; completedByName: string | null;
+  /** Last save of the current file on this installation (who and when); null for a Blank form or when not known here. */
+  lastSaved: { at: string; byName: string | null } | null;
   override: { at: string; byName: string | null; reason: string | null } | null;
   /** What the signed-in user may do with this form here and now. */
-  can: { edit: boolean; upload: boolean; complete: boolean; reopen: boolean; discard: boolean; addCopy: boolean; download: boolean };
+  can: { edit: boolean; upload: boolean; complete: boolean; reopen: boolean; discard: boolean; addCopy: boolean; download: boolean; removeCopy: boolean };
   /** Why the form cannot be edited, in plain words; null when it can. */
   lockedReason: string | null;
   history: WorkOrderFormEventView[];

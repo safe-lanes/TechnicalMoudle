@@ -1803,7 +1803,7 @@ const JobsFormPage: React.FC = () => {
                 </div>
                 
                 <div>
-                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.7"><Marker id="JF.A4.7" />A3.4 Other Safety Procedures: Other Safety Requirements:</h3>
+                  <h3 className="text-sm font-semibold text-gray-700 mb-1.5" data-testid="JF.A4.7"><Marker id="JF.A4.7" />A3.5 Other Safety Procedures: Other Safety Requirements:</h3>
                   {(templateData.safetyRequirements?.otherRequirements || []).length > 0 ? (
                     <ul className="space-y-0.5 text-sm text-gray-700 ml-4" data-testid="JF.A4.8">
                       <Marker id="JF.A4.8" />

@@ -160,6 +160,7 @@ async function cleanupApproval() {
   f = done1.json?.safety?.[0];
   check('completed: the form is awaiting office approval; the work stays locked', done1.status === 200 && f?.approvalStatus === 'awaiting' && /awaiting office approval/i.test(f.statusLine)
     && done1.json.gate.workAllowed === false, [f?.statusLine, done1.json?.gate]);
+  check('the lock reason tells the crew to wait for office approval (not to complete a form)', /^Form approval is pending \(.+\)\. Please wait for office approval/.test(done1.json.gate.workLockReason ?? ''), done1.json?.gate?.workLockReason);
   check('the vessel shows that approval happens in the office', f?.approval?.mode === 'office' && /office/i.test(f.approval.note ?? '') && f.approval.canDecide === false, f?.approval);
   const shipApprove = await call(SHIP, 'POST', `${W}/approve`, {}, CE);
   check('nobody can approve on the vessel (403)', shipApprove.status === 403 && codeOf(shipApprove) === 'FORM_APPROVAL_OFFICE_ONLY', shipApprove.json);

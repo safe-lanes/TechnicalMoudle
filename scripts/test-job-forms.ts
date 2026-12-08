@@ -134,7 +134,7 @@ const FILES_DIR = process.env.AE_TEST_FORM_FILES_DIR || path.resolve(process.cwd
   check('the safety form is in the safety section, the operational form in the operational section, each numbered 1',
     add.json?.safety?.length === 1 && add.json?.operational?.length === 1 && s1?.formId === `${TAG}-HWP` && o1?.formId === `${TAG}-GAS` && s1?.position === 1 && o1?.position === 1, add.json);
   check('the level and its label are stored', s1?.whenNeeded === 'attach_before_start' && s1?.whenNeededLabel === 'Attach Before Starting Work' && o1?.whenNeeded === 'optional');
-  check('the Job copy is named <Job ID>_<Form ID> and comes from Rev 0', s1?.fileName === `${job.job_no}_${TAG}-HWP.docx`.replace(/[^A-Za-z0-9.\-_]/g, '_') && s1?.sourceRevisionNo === 0 && o1?.fileName.endsWith('.xlsx'), [s1?.fileName, o1?.fileName]);
+  check('the Job copy is named <Job ID>_<Form Name> and comes from Rev 0', s1?.fileName === `${job.job_no}_${TAG} Hot Work Permit.docx`.replace(/[^A-Za-z0-9.\-_]/g, '_') && s1?.sourceRevisionNo === 0 && o1?.fileName.endsWith('.xlsx'), [s1?.fileName, o1?.fileName]);
   const d1 = await bytes(`/job-form-requirements/${s1.jfruuid}/download`);
   check('the Job copy downloads with the same content as the Forms Master file', d1.status === 200 && sha(d1.buffer) === sha(word0) && s1.fileAvailable === true);
   const rows1 = await sql(`SELECT r.file_key, r.sha256, r.vessel_id, v.file_key lib_key FROM job_form_requirements r

@@ -89,7 +89,8 @@ async function copyRevisionForJob(job: { juuid: string; jobNo: string; vesselId:
   revision: PmsFormLibraryRevision, jfruuid: string) {
   const buffer = await readFormFile(revision.fileKey, revision.storageBackend);
   if (!buffer) throw new ConflictError(`The file of form "${form.formId}" is not available on this server.`, { code: 'FORM_FILE_MISSING' });
-  const fileName = `${keySegment(job.jobNo)}_${keySegment(form.formId)}${extensionOf(revision.fileName)}`;
+  // Jeevan, 8-Dec-2026: <Job ID>_<Form Name> (was <Job ID>_<Form ID>).
+  const fileName = `${keySegment(job.jobNo)}_${keySegment(form.formName)}${extensionOf(revision.fileName)}`;
   const fileKey = `jobs/${keySegment(job.vesselId)}/${keySegment(job.juuid)}/${keySegment(jfruuid)}_rev${revision.revisionNo}_${Date.now()}_${fileName}`;
   const storageBackend = await saveFormFile(fileKey, buffer, revision.contentType);
   return {

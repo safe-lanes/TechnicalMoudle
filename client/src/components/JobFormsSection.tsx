@@ -133,6 +133,12 @@ export default function JobFormsSection({ jobId, isEditMode }: Props) {
   </TooltipProvider>;
 }
 
+/** Why "Office Approval Before Starting Work" cannot be chosen: always shown, so the greyed option is explained. */
+function BlockedNotice({ reason }: { reason: string }) {
+  return <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="office-approval-blocked-notice">
+    <Info className="mt-0.5 h-4 w-4 shrink-0" /><span>"Office Approval Before Starting Work" is not available: {reason}</span></p>;
+}
+
 function ReviewerError({ reason }: { reason: string | null }) {
   if (!reason) return null;
   return <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive" data-testid="office-reviewer-error">{reason}</p>;
@@ -180,7 +186,7 @@ function AddFormsDialog({ section, existing, blockedReason, busy, error, onClose
           </div>;
         })}
       </div>
-      {blockedReason && picked.length > 0 && <p className="flex items-start gap-1 text-xs text-muted-foreground"><Info className="mt-0.5 h-3 w-3 shrink-0" />{blockedReason}</p>}
+      {blockedReason && <BlockedNotice reason={blockedReason} />}
       {wantsApproval && <ReviewerError reason={blockedReason} />}
       {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p>}
       <DialogFooter>
@@ -213,7 +219,7 @@ function ConfigureDialog({ row, blockedReason, busy, error, onClose, onSave }: {
         <div className="mt-1 text-muted-foreground">{info.description}</div>
         <div className="mt-1 text-xs text-muted-foreground">{info.steps}</div>
       </div>}
-      {blockedReason && <p className="flex items-start gap-1 text-xs text-muted-foreground"><Info className="mt-0.5 h-3 w-3 shrink-0" />{blockedReason}</p>}
+      {blockedReason && <BlockedNotice reason={blockedReason} />}
       {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p>}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>

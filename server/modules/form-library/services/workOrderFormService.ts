@@ -54,7 +54,7 @@ const EVENT_LABELS: Record<string, string> = {
   completed: 'Marked as completed', reopened: 'Reopened for editing', discarded: 'Draft discarded', copy_added: 'New copy added',
   approval_requested: 'Sent for office approval', approved: 'Approved', rejected: 'Rejected', withdrawn: 'Approval request withdrawn',
   revoked: 'Approval revoked', overridden: 'Overridden by Master', role_approved: 'Approved by reviewer', role_rejected: 'Rejected by reviewer',
-  approval_started: 'Approval request started in the office',
+  approval_started: 'Approval request started in the office', copy_removed: 'Copy removed',
 };
 
 // ── who may edit, and where ───────────────────────────────────────────────────────────────────────
@@ -89,6 +89,18 @@ function isSatisfied(row: WorkOrderFormRow): boolean {
 }
 const isRequired = (row: WorkOrderFormRow) => row.copyNo === 1 && row.whenNeeded !== 'optional';
 
+/**
+ * Why the work cannot be recorded yet. When every open before-work form is already completed and only the office
+ * approval is missing, the crew is told to wait for the office instead of being told to complete a form.
+ */
+function workLockReasonOf(open: WorkOrderFormRow[]): string {
+  const waiting = open.filter((r) => r.whenNeeded === 'office_approval' && r.state === 'completed' && r.approvalStatus === 'awaiting');
+  if (waiting.length === open.length) {
+    return `Form approval is pending (${waiting.map((r) => r.formName).join(', ')}). Please wait for office approval before recording or submitting the work.`;
+  }
+  return 'Complete the before-work forms to record the work.';
+}
+
 export function gateOf(rows: WorkOrderFormRow[]): WorkOrderFormGate {
   const required = rows.filter(isRequired);
   const beforeWork = required.filter((r) => r.whenNeeded === 'office_approval' || r.whenNeeded === 'attach_before_start');
@@ -106,7 +118,7 @@ export function gateOf(rows: WorkOrderFormRow[]): WorkOrderFormGate {
       : `${r.formName}: unlocked by Master override; the office has not approved the form yet.`);
   return {
     workAllowed: openBeforeWork.length === 0,
-    workLockReason: openBeforeWork.length === 0 ? null : 'Complete the before-work forms to record the work.',
+    workLockReason: openBeforeWork.length === 0 ? null : workLockReasonOf(openBeforeWork),
     submitAllowed: submitBlockReasons.length === 0, submitBlockReasons, overrideWarnings,
   };
 }
@@ -149,6 +161,14 @@ async function fileToShow(row: WorkOrderFormRow) {
   return { fileKey: template.fileKey, backend: template.storageBackend, fileName: null, fileSize: template.fileSize, revisionNo: template.sourceRevisionNo };
 }
 
+/** Who saved the current draft last, from the saves kept on this installation (saves are not sent to the other side). */
+async function lastSavedOf(row: WorkOrderFormRow): Promise<{ at: string; byName: string | null } | null> {
+  if (row.state === 'blank') return null;
+  const saves = (await woRepo.listWorkOrderFormSaves(row.wofuuid)).filter((s) => !s.discardedAt);
+  const last = saves.reduce<typeof saves[number] | null>((best, s) => (!best || s.saveNo > best.saveNo ? s : best), null);
+  return last ? { at: new Date(last.savedAt).toISOString(), byName: last.savedByName ?? null } : null;
+}
+
 async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, editableHere: boolean, events: WorkOrderFormEvent[], actor: Actor): Promise<WorkOrderFormView> {
   const level = row.whenNeeded as FormLevel;
   const state = row.state as WorkOrderFormState;
@@ -164,11 +184,13 @@ async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, edit
     revisionNo: file?.revisionNo ?? null, fileName: row.state === 'blank' ? null : row.fileName, fileSize: file?.fileSize ?? null,
     fileAvailable: !!file && formFileIsHere(file.fileKey, file.backend),
     completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : null, completedByName: row.completedByName ?? null,
+    lastSaved: await lastSavedOf(row),
     override: row.overrideAt ? { at: new Date(row.overrideAt).toISOString(), byName: row.overrideByName ?? null, reason: row.overrideReason ?? null } : null,
     can: {
       edit: open && state !== 'completed', upload: open && state !== 'completed',
       complete: open && state === 'draft', reopen: open && state === 'completed', discard: open && state === 'draft',
       addCopy: open && row.copyNo === 1, download: !!file,
+      removeCopy: open && row.copyNo > 1 && state !== 'completed',
     },
     lockedReason: locked,
     history: events.filter((e) => e.workOrderFormUuid === row.wofuuid).map(eventView),
@@ -366,6 +388,22 @@ export async function addCopy(wofuuid: string, actor: Actor): Promise<WorkOrderF
   });
   await addEvent(copy, 'copy_added', actor);
   return copy;
+}
+
+/**
+ * Remove a copy made by "Save as new copy". Only an extra copy (never the first form of the Job) and only while it
+ * is Blank or a Draft; a completed copy is reopened first. The row is kept as removed, with its history.
+ */
+export async function removeCopy(wofuuid: string, actor: Actor): Promise<WorkOrderFormRow> {
+  const { row } = await loadForWrite(wofuuid, actor);
+  if (row.copyNo <= 1) throw new ConflictError('The first form of the Job cannot be removed. Only an added copy can be removed.', { code: 'WO_FORM_NOT_A_COPY' });
+  if (row.state === 'completed') throw new ConflictError('A completed copy cannot be removed. Reopen it for editing first.', { code: 'WO_FORM_COPY_COMPLETED' });
+  const updated = await woRepo.updateWorkOrderForm(row.wofuuid, { isDeleted: true }, actor.userUuid, ['blank', 'draft']);
+  if (!updated) throw frozen();
+  await woRepo.closeWorkOrderFormSessions(row.wofuuid, 'discarded');
+  if (row.state === 'draft') await woRepo.discardWorkOrderFormSaves(row.wofuuid, 'Copy removed');
+  await addEvent(updated, 'copy_removed', actor);
+  return updated;
 }
 
 /**

@@ -53,7 +53,7 @@ export async function startFormApproval(row: WorkOrderFormRow, actorUuid: string
     const gw = await gateway();
     const outcome = await gw.engineSubmitOutcome(gw.techScope(FORM_APPROVAL_SCREEN_ID), row.wofuuid, subjectOf(row), row.vesselId, actorUuid);
     // Remember that this round has its request, so the sweep never starts a second one for the same round.
-    if (outcome === 'STARTED') await addEvent(row, 'approval_started', { uuid: null, name: null, position: 'Office' });
+    if (outcome === 'STARTED') await addEvent(row, 'approval_started', { uuid: null, name: 'System', position: 'Office' });
     return outcome === 'STARTED' || outcome === 'ALREADY_PENDING';
   } catch (e) {
     console.error(`[form-approval] could not start the approval of form ${row.wofuuid}:`, e);

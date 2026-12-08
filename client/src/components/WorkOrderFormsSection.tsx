@@ -11,7 +11,7 @@ import {
 } from "@shared/pmsFormLibraryContracts";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { CheckCircle2, Copy, Download, FileText, Info, Lock, RotateCcw, Trash2, Upload } from "lucide-react";
+import { CheckCircle2, Clock, Copy, Download, FileText, Info, Lock, RotateCcw, Trash2, Upload } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { downloadAuthedFile } from "@/lib/authedDownload";
 import { FORM_FILE_ACCEPT, formLibraryError, formatFileSize } from "@/lib/formLibraryApi";
@@ -33,6 +33,8 @@ async function post<T>(url: string, body?: FormData | Record<string, unknown>): 
 }
 const when = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
 
+const awaitingApproval = (form: WorkOrderFormView) => form.state === "completed" && form.approvalStatus === "awaiting";
+
 function statusClass(form: WorkOrderFormView): string {
   if (form.approvalStatus === "approved" || (form.state === "completed" && form.approvalStatus !== "rejected")) return "text-emerald-700";
   if (form.approvalStatus === "rejected" || form.approvalStatus === "revoked") return "text-red-600";
@@ -49,9 +51,11 @@ interface Props {
    * at B1.3, and the lock notes after both. Without it everything is drawn together.
    */
   part?: "safety" | "operational" | "notes";
+  /** Tells the page whether the forms still lock the work, so it does not show completion messages too early. */
+  onGate?: (gate: { workAllowed: boolean; workLockReason: string | null }) => void;
 }
 
-export default function WorkOrderFormsSection({ workOrderId, onCounts, part }: Props) {
+export default function WorkOrderFormsSection({ workOrderId, onCounts, part, onGate }: Props) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const listUrl = workOrderId ? `${API}/work-orders/${encodeURIComponent(workOrderId)}/forms` : null;
@@ -60,6 +64,8 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts, part }: P
   const data = list.data;
   const safety = data?.safety.length ?? 0; const operational = data?.operational.length ?? 0;
   useEffect(() => { onCounts?.({ safety, operational }); }, [safety, operational]); // eslint-disable-line react-hooks/exhaustive-deps
+  const workAllowed = data?.gate.workAllowed ?? true; const workLockReason = data?.gate.workLockReason ?? null;
+  useEffect(() => { onGate?.({ workAllowed, workLockReason }); }, [workAllowed, workLockReason]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!workOrderId || !data || safety + operational === 0) return null;
   if (part === "safety" && safety === 0) return null;
@@ -81,10 +87,12 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts, part }: P
               {form.formName}{form.required && <span className="text-red-500"> *</span>}{form.copyNo > 1 && <span className="ml-1 text-xs text-gray-500">copy {form.copyNo}</span>}
             </span>
             <LevelChip level={form.whenNeeded} />
-            <span className={`text-xs font-medium ${statusClass(form)}`} data-testid={`wo-form-status-${form.formId}-${form.copyNo}`}>{form.statusLine}</span>
+            <span className={awaitingApproval(form) ? "rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900" : `text-xs font-medium ${statusClass(form)}`}
+              data-testid={`wo-form-status-${form.formId}-${form.copyNo}`}>{awaitingApproval(form) && <Clock className="mr-1 inline h-3 w-3" />}{form.statusLine}</span>
             {form.can.edit && <Button type="button" size="sm" onClick={() => void openFormInHelper(form.wofuuid, toast, refresh)} data-testid={`button-open-edit-${form.formId}-${form.copyNo}`}>
               <FileText className="mr-1 h-4 w-4" />Open / Edit</Button>}
-            <Button type="button" size="sm" variant="outline" onClick={() => setOpenId(form.wofuuid)} data-testid={`button-form-details-${form.formId}-${form.copyNo}`}>
+            <Button type="button" size="sm" variant={form.approval.canDecide ? "default" : "outline"} onClick={() => setOpenId(form.wofuuid)} data-testid={`button-form-details-${form.formId}-${form.copyNo}`}
+              className={form.approval.canDecide ? "bg-amber-600 text-white hover:bg-amber-700" : undefined} title={form.approval.canDecide ? "This form is waiting for your approval" : undefined}>
               {form.approval.canDecide ? "Review" : form.can.edit || form.can.complete || form.can.reopen ? "Form" : "View"}</Button>
           </div>)}
         </div>
@@ -106,7 +114,6 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts, part }: P
 function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormView; onClose: () => void; onChanged: () => Promise<unknown>; toast: ReturnType<typeof useToast>["toast"] }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [showFallback, setShowFallback] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [reason, setReason] = useState("");
   // One action at a time needs a written reason: reject, revoke approval, Master override.
@@ -149,6 +156,7 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
           {form.revisionNo != null && <span className="text-xs text-muted-foreground">{form.formId} · Rev {form.revisionNo}</span>}
         </div>
         {form.fileName && <div className="mt-1 text-xs text-muted-foreground">{form.fileName}{form.fileSize != null ? ` · ${formatFileSize(form.fileSize)}` : ""}</div>}
+        {form.lastSaved && <div className="mt-1 text-xs text-muted-foreground" data-testid="wo-form-last-saved">Last edited by {form.lastSaved.byName || "—"} on {when(form.lastSaved.at)}</div>}
         {form.completedAt && form.state === "completed" && <div className="mt-1 text-xs text-muted-foreground">Completed by {form.completedByName || "—"} on {when(form.completedAt)}</div>}
         {form.override && <div className="mt-1 text-xs text-red-700">Overridden by Master · {form.override.byName || "—"} · {when(form.override.at)} · {form.override.reason}</div>}
         {form.lockedReason && <div className="mt-2 flex items-center gap-1 text-xs text-gray-600"><Lock className="h-3 w-3" />{form.lockedReason}</div>}
@@ -197,9 +205,16 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
           <Trash2 className="mr-1 h-4 w-4" />Discard draft</Button>}
         {form.can.addCopy && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => post(`${base}/copies`), "A new blank copy was added")} data-testid="button-add-copy">
           <Copy className="mr-1 h-4 w-4" />Save as new copy</Button>}
-        {form.can.download && !form.can.edit && <Button type="button" variant="outline" disabled={!form.fileAvailable} onClick={download} data-testid="button-download-form">
+        {form.can.download && <Button type="button" variant="outline" disabled={!form.fileAvailable} onClick={download} data-testid="button-download-form">
           <Download className="mr-1 h-4 w-4" />Download</Button>}
+        {form.can.upload && <Button type="button" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()} data-testid="button-upload-form">
+          <Upload className="mr-1 h-4 w-4" />Upload filled form</Button>}
+        {form.can.upload && <input ref={fileInput} type="file" accept={FORM_FILE_ACCEPT} className="hidden" onChange={(e) => upload(e.target.files?.[0] ?? null)} data-testid="input-form-upload" />}
+        {form.can.removeCopy && <Button type="button" variant="outline" disabled={busy} className="text-destructive" data-testid="button-remove-copy"
+          onClick={() => { if (window.confirm(`Remove copy ${form.copyNo} of ${form.formName}?${form.state === "draft" ? " Its draft is discarded." : ""}`)) void run(() => post(`${base}/remove-copy`), "Copy removed").then((ok) => ok && onClose()); }}>
+          <Trash2 className="mr-1 h-4 w-4" />Remove this copy</Button>}
       </div>
+      {form.can.upload && <p className="text-xs text-muted-foreground">Without Word or Excel on this PC: press Download, fill the form, then Upload filled form. An uploaded form is a draft until it is marked as completed.</p>}
       {form.state === "blank" && form.can.edit && <p className="text-xs text-muted-foreground">Open the form, fill it and press Save in Word or Excel. Then press Mark form as completed.</p>}
       {form.can.edit && formHelperSupported() && <p className="text-xs text-muted-foreground">First time on this PC? <a href={FORM_HELPER_INSTALL_URL} className="text-blue-700 underline" data-testid="link-install-helper">Install SAIL Form Helper</a>, run the downloaded file once, then press Open / Edit. Windows may show a warning for the installer; this is expected. Close any copy of this form already open in Word or Excel before pressing Open / Edit.</p>}
       {form.state === "draft" && form.can.complete && <p className="text-xs text-muted-foreground">The form is saved as a draft. It counts as attached only after Mark form as completed.</p>}
@@ -215,18 +230,6 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
         </div>
       </div>}
 
-      {form.can.upload && <div className="text-sm">
-        {!showFallback
-          ? <button type="button" className="text-xs text-blue-700 underline" onClick={() => setShowFallback(true)} data-testid="link-cannot-open">Cannot open in Word?</button>
-          : <div className="rounded-md border border-dashed p-3">
-            <div className="mb-2 text-xs text-muted-foreground">For a PC without Word or Excel: download the form, fill it, and upload it back. The uploaded form is a draft until it is marked as completed.</div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={!form.fileAvailable} onClick={download} data-testid="button-fallback-download"><Download className="mr-1 h-4 w-4" />Download</Button>
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => fileInput.current?.click()} data-testid="button-fallback-upload"><Upload className="mr-1 h-4 w-4" />Upload</Button>
-              <input ref={fileInput} type="file" accept={FORM_FILE_ACCEPT} className="hidden" onChange={(e) => upload(e.target.files?.[0] ?? null)} data-testid="input-form-upload" />
-            </div>
-          </div>}
-      </div>}
 
       {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{error}</p>}
 
@@ -234,7 +237,7 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
         <h3 className="border-b px-3 py-2 text-sm font-semibold" style={{ color: "#1E3A5F" }}>History</h3>
         <ul className="divide-y text-xs">
           {form.history.map((h, i) => <li key={i} className="px-3 py-2">
-            <span className="font-medium">{h.label}</span> — {h.actorName || "—"}{h.actorPosition ? ` (${h.actorPosition})` : ""} on {when(h.occurredAt)}
+            <span className="font-medium">{h.label}</span>{h.actorName ? ` — ${h.actorName}${h.actorPosition ? ` (${h.actorPosition})` : ""}` : h.actorPosition ? ` — ${h.actorPosition}` : ""} on {when(h.occurredAt)}
             {h.remarks && <div className="text-muted-foreground">Reason: {h.remarks}</div>}
           </li>)}
         </ul>

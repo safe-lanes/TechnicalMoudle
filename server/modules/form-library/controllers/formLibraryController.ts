@@ -179,6 +179,10 @@ export async function discardWorkOrderForm(req: Request, res: Response) {
 export async function addWorkOrderFormCopy(req: Request, res: Response) {
   res.status(201).json(await formsOf(req, (await woForms.addCopy(req.params.wofuuid, woActor(req))).workOrderId));
 }
+// POST /work-order-forms/:wofuuid/remove-copy — remove a copy made by Save as new copy
+export async function removeWorkOrderFormCopy(req: Request, res: Response) {
+  res.json(await formsOf(req, (await woForms.removeCopy(req.params.wofuuid, woActor(req))).workOrderId));
+}
 
 // ── Form approval (Stage 5) ──
 
