@@ -186,6 +186,26 @@ let job: any = null; let hidden: string[] = []; let tmp = '';
   check('the installer is a download named Install-SAIL-Form-Helper.cmd', inst.status === 200 && /attachment; filename="Install-SAIL-Form-Helper\.cmd"/.test(inst.headers.get('content-disposition') ?? ''));
   check('it carries this server address, not the one given in the link', text.includes(`set "SERVER=${SHIP}"`) && !text.includes('evil.example'), text.split('\n').find((l) => l.includes('SERVER=')));
   check('it registers the link type for the user only and records the server it came from', text.includes('HKCU\\Software\\Classes\\sailform') && !text.includes('HKLM') && text.includes('servers.txt'));
+
+  hr('5. View: read-only through the helper (8-Dec-2026)');
+  const view = await call(SHIP, 'POST', `/work-order-forms/${wof}/view-sessions`, {}, CE);
+  const vd = /[?&]d=([A-Za-z0-9_-]+)/.exec(view.json?.launchUrl ?? '')?.[1] ?? '';
+  const vparts = Buffer.from(vd.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8').split('|');
+  check('View gives a link marked view-only, with its own code', view.status === 201 && vparts[0] === SHIP && /^[0-9a-f]{64}$/.test(vparts[1] ?? '') && vparts[3] === 'view', [view.status, vparts[0], vparts[3]]);
+  const before = await currentSha(wof);
+  const trySave = await fetch(`${SHIP}/form-helper/save`, { method: 'POST', headers: { 'X-Form-Session': vparts[1], 'X-Form-File-Name': 'x.docx', 'Content-Type': 'application/octet-stream' }, body: wordLike(`${TAG} via view ticket`) });
+  check('a view code cannot save anything', trySave.status === 403 && (await currentSha(wof)) === before, trySave.status);
+  const wrong = await fetch(`${SHIP}/form-helper/view-file`, { headers: { 'X-Form-Session': 'f'.repeat(64) } });
+  check('an unknown view code gets no file', wrong.status === 403, wrong.status);
+  const vrun = runHelper(scriptPath, appData, view.json.launchUrl, 10);
+  const vexit = await vrun.done;
+  const viewDir = path.join(helperDir, 'view', (vparts[1] ?? '').slice(0, 12));
+  const shown = fs.existsSync(viewDir) ? fs.readdirSync(viewDir).map((f) => path.join(viewDir, f)).find((f) => /\.(docx|xlsx)$/.test(f)) ?? '' : '';
+  let writable = true; try { fs.accessSync(shown, fs.constants.W_OK); } catch { writable = false; }
+  check('the helper fetched the form for viewing: same content, read-only copy, nothing sent back', vexit === 0 && !!shown && sha(fs.readFileSync(shown)) === before && !writable
+    && /view only: nothing is sent to SAIL/.test(vrun.output()) && (await currentSha(wof)) === before, { vexit, shown, writable, tail: vrun.output().slice(-250) });
+  const noForm = await call(SHIP, 'POST', `/work-order-forms/00000000-0000-4000-8000-000000000000/view-sessions`, {}, CE);
+  check('View of a form that does not exist is refused', noForm.status === 404, noForm.status);
 })()
   .catch((e) => { console.error('ERROR', e); fails++; })
   .finally(async () => {
