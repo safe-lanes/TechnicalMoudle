@@ -2,15 +2,25 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { Loader2, Save, ChevronRight, ChevronDown, ShieldCheck, ShoppingCart, MonitorCog, Lock } from "lucide-react";
+import { Loader2, Save, ChevronRight, ChevronDown, ShieldCheck, ShoppingCart, MonitorCog, Lock, Search, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 import { isViewOnlyMenuName } from "@shared/accessControlPolicy";
+import {
+  applyPermissionFlagToSubtree,
+  applySelectAllToSubtree,
+  buildSubtreeMuidMap,
+  filterMenuTree,
+  getSubtreeFieldState,
+  getSubtreeSelectAllState,
+  type PermissionFlag,
+} from "./accessControlTreeUtils";
 
 interface Role {
   id: number;
@@ -48,6 +58,8 @@ export default function AccessControl() {
   const [selectedRoleRuid, setSelectedRoleRuid] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<Record<string, Permission>>({});
   const [expandedParents, setExpandedParents] = useState<Set<string>>(new Set());
+  const [menuSearch, setMenuSearch] = useState("");
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(new Set());
   const [isDirty, setIsDirty] = useState(false);
   const { toast } = useToast();
 
@@ -83,6 +95,15 @@ export default function AccessControl() {
       .map((parent) => ({ ...parent, children: buildChildren(parent.muid) }));
   }, [menuItemsQuery.data]);
 
+  // Map each menu muid to [self, ...all nested descendant muids] on the full tree.
+  const subtreeMuidsByMuid = useMemo(() => buildSubtreeMuidMap(menuTree), [menuTree]);
+
+  const isSearching = menuSearch.trim().length > 0;
+  const { filteredTree: displayedMenuTree, autoExpandMuids } = useMemo(
+    () => filterMenuTree(menuTree, menuSearch),
+    [menuTree, menuSearch],
+  );
+
   // View-only menus (Purchasing, My Files): only the View permission can be granted.
   const viewOnlyMuids = useMemo(
     () => new Set((menuItemsQuery.data ?? []).filter((i) => isViewOnlyMenuName(i.name)).map((i) => i.muid)),
@@ -96,6 +117,11 @@ export default function AccessControl() {
     },
     []
   );
+
+  const handleMenuSearchChange = (value: string) => {
+    setMenuSearch(value);
+    setSearchCollapsed(new Set());
+  };
 
   const prevPermissionsData = useMemo(() => {
     if (!permissionsQuery.data || !selectedRoleRuid) return null;
@@ -127,26 +153,27 @@ export default function AccessControl() {
     };
   };
 
-  const updatePermission = (muid: string, field: keyof Permission, value: boolean, menuName?: string) => {
-    const current = getPermission(muid);
-    const updated = { ...current, menuMuid: muid, [field]: value };
-    const newPerms = { ...effectivePermissions, [muid]: updated };
+  const updatePermission = (muid: string, field: PermissionFlag, value: boolean, _menuName?: string) => {
+    const targetMuids = subtreeMuidsByMuid.get(muid) ?? [muid];
+    const newPerms = applyPermissionFlagToSubtree(
+      effectivePermissions,
+      targetMuids,
+      field,
+      value,
+      viewOnlyMuids,
+    );
     setPermissions(newPerms);
     setIsDirty(true);
   };
 
-  const toggleSelectAll = (muid: string, checked: boolean, menuName?: string) => {
-    const current = getPermission(muid);
-    const viewOnly = viewOnlyMuids.has(muid);
-    const updated = {
-      ...current,
-      menuMuid: muid,
-      canView: checked,
-      canCreate: viewOnly ? false : checked,
-      canEdit: viewOnly ? false : checked,
-      canDelete: viewOnly ? false : checked,
-    };
-    const newPerms = { ...effectivePermissions, [muid]: updated };
+  const toggleSelectAll = (muid: string, checked: boolean, _menuName?: string) => {
+    const targetMuids = subtreeMuidsByMuid.get(muid) ?? [muid];
+    const newPerms = applySelectAllToSubtree(
+      effectivePermissions,
+      targetMuids,
+      checked,
+      viewOnlyMuids,
+    );
     setPermissions(newPerms);
     setIsDirty(true);
   };
@@ -157,9 +184,19 @@ export default function AccessControl() {
     return p.canView && p.canCreate && p.canEdit && p.canDelete;
   };
 
-  const isSomeChecked = (muid: string): boolean => {
-    const p = getPermission(muid);
-    return (p.canView || p.canCreate || p.canEdit || p.canDelete) && !isAllChecked(muid);
+  const getRowSelectAllState = (muid: string): boolean | "indeterminate" => {
+    const targetMuids = subtreeMuidsByMuid.get(muid) ?? [muid];
+    if (targetMuids.length === 1) {
+      if (isAllChecked(muid)) return true;
+      const p = getPermission(muid);
+      return p.canView || p.canCreate || p.canEdit || p.canDelete ? "indeterminate" : false;
+    }
+    return getSubtreeSelectAllState(targetMuids, effectivePermissions, viewOnlyMuids);
+  };
+
+  const getRowFieldState = (muid: string, field: PermissionFlag): boolean | "indeterminate" => {
+    const targetMuids = subtreeMuidsByMuid.get(muid) ?? [muid];
+    return getSubtreeFieldState(targetMuids, field, effectivePermissions, viewOnlyMuids);
   };
 
   // All menu ids in the tree (parents + all nested descendants).
@@ -207,6 +244,15 @@ export default function AccessControl() {
   }, [allMenuMuids, effectivePermissions, viewOnlyMuids]);
 
   const toggleExpand = (muid: string) => {
+    if (isSearching && autoExpandMuids.has(muid)) {
+      setSearchCollapsed((prev) => {
+        const next = new Set(prev);
+        if (next.has(muid)) next.delete(muid);
+        else next.add(muid);
+        return next;
+      });
+      return;
+    }
     setExpandedParents((prev) => {
       const next = new Set(prev);
       if (next.has(muid)) next.delete(muid);
@@ -294,19 +340,44 @@ export default function AccessControl() {
             </div>
           ) : (
             <>
-              <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-sm font-semibold text-gray-700">
                   Permissions for: <span className="text-blue-600">{selectedRole?.assignedRole}</span>
                 </h2>
-                <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-600 uppercase">
-                  <span>Select All</span>
-                  <Checkbox
-                    checked={globalCheckState}
-                    onCheckedChange={(checked) => toggleGlobalSelectAll(checked === true)}
-                    aria-label="Select all permissions for all menu items"
-                    data-testid="checkbox-global-select-all"
-                  />
-                </label>
+                <div className="flex items-center gap-4">
+                  <div className="relative w-64">
+                    <Search className="h-4 w-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Input
+                      type="text"
+                      value={menuSearch}
+                      onChange={(e) => handleMenuSearchChange(e.target.value)}
+                      placeholder="Search menu items..."
+                      aria-label="Search menu items"
+                      className="h-8 pl-8 pr-8 text-sm"
+                      data-testid="input-menu-search"
+                    />
+                    {menuSearch && (
+                      <button
+                        type="button"
+                        onClick={() => handleMenuSearchChange("")}
+                        aria-label="Clear menu search"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                        data-testid="btn-clear-menu-search"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-gray-600 uppercase whitespace-nowrap">
+                    <span>Select All</span>
+                    <Checkbox
+                      checked={globalCheckState}
+                      onCheckedChange={(checked) => toggleGlobalSelectAll(checked === true)}
+                      aria-label="Select all permissions for all menu items"
+                      data-testid="checkbox-global-select-all"
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="px-4 py-2 border-b border-gray-100 bg-gray-50">
@@ -321,11 +392,32 @@ export default function AccessControl() {
               </div>
 
               <ScrollArea className="flex-1">
+                {displayedMenuTree.length === 0 && isSearching ? (
+                  <div
+                    className="flex flex-col items-center justify-center py-12 text-center text-sm text-gray-500 gap-2"
+                    data-testid="empty-menu-search"
+                  >
+                    <p>No matching menu items for "{menuSearch.trim()}".</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleMenuSearchChange("")}
+                      data-testid="btn-empty-clear-menu-search"
+                    >
+                      Clear search
+                    </Button>
+                  </div>
+                ) : (
                 <div className="divide-y divide-gray-100">
-                  {menuTree.map((parent) => {
+                  {displayedMenuTree.map((parent) => {
                     const renderNode = (node: MenuTreeNode, depth: number) => {
                       const hasChildren = node.children.length > 0;
-                      const isExpanded = expandedParents.has(node.muid);
+                      const isExpanded = isSearching
+                        ? autoExpandMuids.has(node.muid)
+                          ? !searchCollapsed.has(node.muid)
+                          : expandedParents.has(node.muid)
+                        : expandedParents.has(node.muid);
                       const isRoot = depth === 0;
                       const paddingLeft = depth === 0 ? undefined : `${2.5 + depth * 1.5}rem`;
 
@@ -359,8 +451,8 @@ export default function AccessControl() {
                             </div>
                             <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
                               <Checkbox
-                                checked={isAllChecked(node.muid) ? true : isSomeChecked(node.muid) ? "indeterminate" : false}
-                                onCheckedChange={(checked) => toggleSelectAll(node.muid, !!checked, node.name)}
+                                checked={getRowSelectAllState(node.muid)}
+                                onCheckedChange={(checked) => toggleSelectAll(node.muid, checked === true, node.name)}
                                 data-testid={`checkbox-selectall-${node.name}`}
                               />
                             </div>
@@ -376,8 +468,8 @@ export default function AccessControl() {
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   <Checkbox
-                                    checked={getPermission(node.muid)[field]}
-                                    onCheckedChange={(checked) => updatePermission(node.muid, field, !!checked, node.name)}
+                                    checked={getRowFieldState(node.muid, field)}
+                                    onCheckedChange={(checked) => updatePermission(node.muid, field, checked === true, node.name)}
                                     data-testid={`checkbox-${field}-${node.name}`}
                                     className=""
                                   />
@@ -392,6 +484,7 @@ export default function AccessControl() {
                     return renderNode(parent, 0);
                   })}
                 </div>
+                )}
               </ScrollArea>
 
               <div className="px-4 py-3 border-t border-gray-200 flex justify-end">
