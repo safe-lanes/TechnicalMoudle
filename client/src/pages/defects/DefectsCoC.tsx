@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useAuth } from "@/contexts/AuthContext";
+import { usePermissions } from "@/contexts/PermissionsContext";
 import { getComputedStatus, isActiveComputedStatus, isResolvedComputedStatus } from "@/lib/defectStatusUtils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -152,6 +153,8 @@ interface ActionsCellContext {
   handleEditClick: (data: Defect) => void;
   handleLinkClick: (data: Defect) => void;
   handleVerifyClick: (data: Defect) => void;
+  canEdit: () => boolean;
+  canLink: () => boolean;
   canVerify: () => boolean;
   isVerifying: boolean;
 }
@@ -164,7 +167,7 @@ const ActionsCellRenderer = (params: ICellRendererParams & { context: ActionsCel
   const computedStatus = getComputedStatus(defect);
   const isActiveDefect = isActiveComputedStatus(computedStatus.label);
   const isVerified = defect.verified === true;
-  const { handleViewClick, handleEditClick, handleLinkClick, handleVerifyClick, canVerify, isVerifying } = params.context;
+  const { handleViewClick, handleEditClick, handleLinkClick, handleVerifyClick, canEdit, canLink, canVerify, isVerifying } = params.context;
   
   return (
     <div className="flex gap-1 justify-center items-center">
@@ -191,14 +194,15 @@ const ActionsCellRenderer = (params: ICellRendererParams & { context: ActionsCel
                 <Button 
                   size="icon" 
                   variant="ghost" 
-                  className="h-6 w-6"
+                  className={cn("h-6 w-6", !canEdit() && "opacity-50 cursor-not-allowed")}
                   onClick={() => handleEditClick(defect)}
+                  disabled={!canEdit()}
                   data-testid={`button-edit-coc-${defect.id}`}
                 >
                   <Edit className="h-4 w-4 text-gray-500" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent><p>Edit</p></TooltipContent>
+              <TooltipContent><p>{canEdit() ? "Edit" : "Edit (No Permission)"}</p></TooltipContent>
             </Tooltip>
             
             <Tooltip>
@@ -206,14 +210,15 @@ const ActionsCellRenderer = (params: ICellRendererParams & { context: ActionsCel
                 <Button 
                   size="icon" 
                   variant="ghost" 
-                  className="h-6 w-6"
+                  className={cn("h-6 w-6", !canLink() && "opacity-50 cursor-not-allowed")}
                   onClick={() => handleLinkClick(defect)}
+                  disabled={!canLink()}
                   data-testid={`button-link-coc-${defect.id}`}
                 >
                   <LinkIcon className="h-4 w-4 text-gray-500" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent><p>Link Defects</p></TooltipContent>
+              <TooltipContent><p>{canLink() ? "Link Defects" : "Link (No Permission)"}</p></TooltipContent>
             </Tooltip>
             
             <Tooltip>
@@ -244,6 +249,9 @@ const ActionsCellRenderer = (params: ICellRendererParams & { context: ActionsCel
 export default function DefectsCoC() {
   const { toast } = useToast();
   const { currentUser } = useAuth();
+  const { canCreate: canCreatePerm, canEdit: canEditPerm } = usePermissions();
+  const canCreateCoc = canCreatePerm('defects-coc');
+  const canEditCoc = canEditPerm('defects-coc');
   const [filters, setFilters] = useState<DefectsFilters>({ status: 'active' });
   const [showFilters, setShowFilters] = useState(true);
   const [showNewDefectForm, setShowNewDefectForm] = useState(false);
@@ -476,28 +484,35 @@ export default function DefectsCoC() {
     console.log('[COC] Dialog should now be open');
   }, []);
 
+  const canEdit = useCallback(() => canEditCoc, [canEditCoc]);
+
+  const canLink = useCallback(() => canEditCoc, [canEditCoc]);
+
   const handleEditDefect = useCallback((defect: Defect) => {
+    if (!canEdit()) return;
     console.log('[COC] handleEditDefect called with:', defect.id);
     setSelectedDefect(defect);
     setDefectFormMode('edit');
     setShowNewDefectForm(true);
     console.log('[COC] Dialog should now be open');
-  }, []);
+  }, [canEdit]);
 
   const handleNewDefect = () => {
+    if (!canCreateCoc) return;
     setSelectedDefect(null);
     setDefectFormMode('new');
     setShowNewDefectForm(true);
   };
 
   const handleLinkClick = useCallback((defect: Defect) => {
+    if (!canLink()) return;
     setLinkModal({ open: true, defectId: defect.id, linkedDefects: defect.linkedDefects || [] });
-  }, []);
+  }, [canLink]);
 
   const canVerify = useCallback(() => {
     const role = currentUser?.role || '';
-    return ['Office', 'PMS Admin', 'Sail Admin'].includes(role);
-  }, [currentUser?.role]);
+    return ['Office', 'PMS Admin', 'Sail Admin'].includes(role) && canEditCoc;
+  }, [currentUser?.role, canEditCoc]);
 
   const verifyMutation = useMutation({
     mutationFn: async ({ defectId, verificationData }: { defectId: string; verificationData: Partial<Defect> }) => {
@@ -542,7 +557,7 @@ export default function DefectsCoC() {
   }, [canVerify, currentUser, verifyMutation, toast]);
 
   const handleConfirmUnverify = useCallback(() => {
-    if (!unverifyDialog.defect) return;
+    if (!unverifyDialog.defect || !canVerify()) return;
     
     const verificationData = {
       verified: false,
@@ -566,13 +581,13 @@ export default function DefectsCoC() {
     setGridApi(event.api);
   }, []);
 
-  // Force refresh of custom cell renderers when defects data changes
-  // This ensures the Verified icon's disabled state updates dynamically
+  // Force refresh of custom cell renderers when defects data or permissions change
+  // This ensures action button disabled states update dynamically
   useEffect(() => {
     if (!gridApi || gridApi.isDestroyed()) return;
-    // Refresh cells to pick up latest row data (e.g., status changes)
+    // Refresh cells to pick up latest row data (e.g., status changes) and permission flags
     gridApi.refreshCells({ force: true });
-  }, [gridApi, defects]);
+  }, [gridApi, defects, canEditCoc]);
 
   const columnDefs: ColDef[] = [
     {
@@ -718,15 +733,17 @@ export default function DefectsCoC() {
               <Filter className="h-4 w-4" />
               Filters
             </Button>
-            <Button 
-              className="bg-green-600 hover:bg-green-700 text-white h-8" 
-              size="sm" 
-              data-testid="button-new-coc-defect"
-              onClick={handleNewDefect}
-            >
-              <Plus className="h-4 w-4 mr-1" />
-              New CoC Defect
-            </Button>
+            {canCreateCoc && (
+              <Button 
+                className="bg-green-600 hover:bg-green-700 text-white h-8" 
+                size="sm" 
+                data-testid="button-new-coc-defect"
+                onClick={handleNewDefect}
+              >
+                <Plus className="h-4 w-4 mr-1" />
+                New CoC Defect
+              </Button>
+            )}
           </div>
         </div>
 
@@ -814,6 +831,8 @@ export default function DefectsCoC() {
                 handleEditClick: handleEditDefect,
                 handleLinkClick,
                 handleVerifyClick,
+                canEdit,
+                canLink,
                 canVerify,
                 isVerifying: verifyMutation.isPending
               }}
