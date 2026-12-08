@@ -22733,7 +22733,7 @@ var init_pmsFormLibraryContracts = __esm({
 });
 
 // server/modules/form-library/repositories/workOrderFormRepository.ts
-var getWorkOrder2, listWorkOrderForms, listWorkOrderFormsByApproval, getWorkOrderForm, createWorkOrderForm, updateWorkOrderForm, createWorkOrderFormVersion, listWorkOrderFormEvents, createWorkOrderFormEvent, createWorkOrderFormSave, discardWorkOrderFormSaves, getOpenWorkOrderFormSession, getWorkOrderFormSessionByTokenHash, createWorkOrderFormSession, touchWorkOrderFormSession, closeWorkOrderFormSessions;
+var getWorkOrder2, listWorkOrderForms, listWorkOrderFormsByApproval, getWorkOrderForm, createWorkOrderForm, updateWorkOrderForm, createWorkOrderFormVersion, listWorkOrderFormEvents, createWorkOrderFormEvent, listWorkOrderFormSaves, createWorkOrderFormSave, discardWorkOrderFormSaves, getOpenWorkOrderFormSession, getWorkOrderFormSessionByTokenHash, createWorkOrderFormSession, touchWorkOrderFormSession, closeWorkOrderFormSessions;
 var init_workOrderFormRepository = __esm({
   "server/modules/form-library/repositories/workOrderFormRepository.ts"() {
     "use strict";
@@ -22747,6 +22747,7 @@ var init_workOrderFormRepository = __esm({
     createWorkOrderFormVersion = (data) => storage.createWorkOrderFormVersion(data);
     listWorkOrderFormEvents = (workOrderId) => storage.listWorkOrderFormEvents(workOrderId);
     createWorkOrderFormEvent = (data) => storage.createWorkOrderFormEvent(data);
+    listWorkOrderFormSaves = (workOrderFormUuid) => storage.listWorkOrderFormSaves(workOrderFormUuid);
     createWorkOrderFormSave = (data) => storage.createWorkOrderFormSave(data);
     discardWorkOrderFormSaves = (workOrderFormUuid, reason) => storage.discardWorkOrderFormSaves(workOrderFormUuid, reason);
     getOpenWorkOrderFormSession = (workOrderFormUuid) => storage.getOpenWorkOrderFormSession(workOrderFormUuid);
@@ -23324,6 +23325,7 @@ __export(workOrderFormService_exports, {
   gateForWorkOrder: () => gateForWorkOrder,
   gateOf: () => gateOf,
   listForWorkOrder: () => listForWorkOrder,
+  removeCopy: () => removeCopy,
   reopen: () => reopen,
   saveFile: () => saveFile,
   workOrderIsSubmitted: () => workOrderIsSubmitted
@@ -23346,6 +23348,13 @@ function isSatisfied(row) {
   if (row.whenNeeded === "attach_before_start" || row.whenNeeded === "attach_before_submit") return row.state === "completed";
   return true;
 }
+function workLockReasonOf(open) {
+  const waiting = open.filter((r) => r.whenNeeded === "office_approval" && r.state === "completed" && r.approvalStatus === "awaiting");
+  if (waiting.length === open.length) {
+    return `Form approval is pending (${waiting.map((r) => r.formName).join(", ")}). Please wait for office approval before recording or submitting the work.`;
+  }
+  return "Complete the before-work forms to record the work.";
+}
 function gateOf(rows) {
   const required = rows.filter(isRequired);
   const beforeWork = required.filter((r) => r.whenNeeded === "office_approval" || r.whenNeeded === "attach_before_start");
@@ -23360,7 +23369,7 @@ function gateOf(rows) {
   const overrideWarnings = rows.filter((r) => r.overrideAt && r.approvalStatus !== "approved").map((r) => r.approvalStatus === "rejected" ? `${r.formName}: rejected by the office after the Master override. Correct the form and get it approved.` : `${r.formName}: unlocked by Master override; the office has not approved the form yet.`);
   return {
     workAllowed: openBeforeWork.length === 0,
-    workLockReason: openBeforeWork.length === 0 ? null : "Complete the before-work forms to record the work.",
+    workLockReason: openBeforeWork.length === 0 ? null : workLockReasonOf(openBeforeWork),
     submitAllowed: submitBlockReasons.length === 0,
     submitBlockReasons,
     overrideWarnings
@@ -23401,6 +23410,12 @@ async function fileToShow(row) {
   if (!template) return null;
   return { fileKey: template.fileKey, backend: template.storageBackend, fileName: null, fileSize: template.fileSize, revisionNo: template.sourceRevisionNo };
 }
+async function lastSavedOf(row) {
+  if (row.state === "blank") return null;
+  const saves = (await listWorkOrderFormSaves(row.wofuuid)).filter((s2) => !s2.discardedAt);
+  const last = saves.reduce((best, s2) => !best || s2.saveNo > best.saveNo ? s2 : best, null);
+  return last ? { at: new Date(last.savedAt).toISOString(), byName: last.savedByName ?? null } : null;
+}
 async function view(row, position, wo, editableHere, events, actor4) {
   const level = row.whenNeeded;
   const state = row.state;
@@ -23429,6 +23444,7 @@ async function view(row, position, wo, editableHere, events, actor4) {
     fileAvailable: !!file && formFileIsHere(file.fileKey, file.backend),
     completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : null,
     completedByName: row.completedByName ?? null,
+    lastSaved: await lastSavedOf(row),
     override: row.overrideAt ? { at: new Date(row.overrideAt).toISOString(), byName: row.overrideByName ?? null, reason: row.overrideReason ?? null } : null,
     can: {
       edit: open && state !== "completed",
@@ -23437,7 +23453,8 @@ async function view(row, position, wo, editableHere, events, actor4) {
       reopen: open && state === "completed",
       discard: open && state === "draft",
       addCopy: open && row.copyNo === 1,
-      download: !!file
+      download: !!file,
+      removeCopy: open && row.copyNo > 1 && state !== "completed"
     },
     lockedReason: locked,
     history: events.filter((e) => e.workOrderFormUuid === row.wofuuid).map(eventView),
@@ -23665,6 +23682,17 @@ async function addCopy(wofuuid, actor4) {
   await addEvent(copy, "copy_added", actor4);
   return copy;
 }
+async function removeCopy(wofuuid, actor4) {
+  const { row } = await loadForWrite(wofuuid, actor4);
+  if (row.copyNo <= 1) throw new ConflictError("The first form of the Job cannot be removed. Only an added copy can be removed.", { code: "WO_FORM_NOT_A_COPY" });
+  if (row.state === "completed") throw new ConflictError("A completed copy cannot be removed. Reopen it for editing first.", { code: "WO_FORM_COPY_COMPLETED" });
+  const updated = await updateWorkOrderForm(row.wofuuid, { isDeleted: true }, actor4.userUuid, ["blank", "draft"]);
+  if (!updated) throw frozen();
+  await closeWorkOrderFormSessions(row.wofuuid, "discarded");
+  if (row.state === "draft") await discardWorkOrderFormSaves(row.wofuuid, "Copy removed");
+  await addEvent(updated, "copy_removed", actor4);
+  return updated;
+}
 async function assertEditable(wofuuid, actor4) {
   const { row, wo } = await loadForWrite(wofuuid, actor4);
   if (row.state === "completed") throw new ConflictError("The form is marked as completed. Use Reopen for editing to change it.", { code: "WO_FORM_COMPLETED" });
@@ -23706,7 +23734,8 @@ var init_workOrderFormService = __esm({
       overridden: "Overridden by Master",
       role_approved: "Approved by reviewer",
       role_rejected: "Rejected by reviewer",
-      approval_started: "Approval request started in the office"
+      approval_started: "Approval request started in the office",
+      copy_removed: "Copy removed"
     };
     isRequired = (row) => row.copyNo === 1 && row.whenNeeded !== "optional";
     frozen = () => new ConflictError("The form was completed or changed by someone else in the meantime. Nothing was saved.", { code: "WO_FORM_FROZEN" });
@@ -23778,7 +23807,8 @@ __export(workOrderFormApprovalService_exports, {
   recordRoleDecision: () => recordRoleDecision,
   revoke: () => revoke,
   startFormApproval: () => startFormApproval,
-  sweepFormApprovals: () => sweepFormApprovals
+  sweepFormApprovals: () => sweepFormApprovals,
+  workOrdersWithFormAwaitingApproval: () => workOrdersWithFormAwaitingApproval
 });
 async function addEvent2(row, event, by, extra = {}) {
   await createWorkOrderFormEvent({
@@ -23805,7 +23835,7 @@ async function startFormApproval(row, actorUuid2) {
     if (row.approvalStatus !== "awaiting" || row.whenNeeded !== "office_approval") return false;
     const gw = await gateway();
     const outcome = await gw.engineSubmitOutcome(gw.techScope(FORM_APPROVAL_SCREEN_ID), row.wofuuid, subjectOf(row), row.vesselId, actorUuid2);
-    if (outcome === "STARTED") await addEvent2(row, "approval_started", { uuid: null, name: null, position: "Office" });
+    if (outcome === "STARTED") await addEvent2(row, "approval_started", { uuid: null, name: "System", position: "Office" });
     return outcome === "STARTED" || outcome === "ALREADY_PENDING";
   } catch (e) {
     console.error(`[form-approval] could not start the approval of form ${row.wofuuid}:`, e);
@@ -24006,6 +24036,10 @@ async function approvalView(row, actor4, wo) {
   view3.canRevoke = row.approvalStatus === "approved" && !workOrderIsSubmitted(wo) && await mayRevoke(row, actor4);
   return view3;
 }
+async function workOrdersWithFormAwaitingApproval() {
+  const waiting = await listWorkOrderFormsByApproval(["awaiting"]);
+  return new Set(waiting.filter((r) => r.whenNeeded === "office_approval" && r.copyNo === 1 && r.state === "completed").map((r) => r.workOrderId));
+}
 async function listRunning(actor4) {
   const gw = await gateway();
   if (!gw.isApprovalEngineAvailable()) return [];
@@ -24014,6 +24048,7 @@ async function listRunning(actor4) {
   for (const r of (await gw.listPendingEngineRequests()).filter((x) => x.scope.moduleId === scope4.moduleId && x.scope.screenId === scope4.screenId)) {
     const row = await getWorkOrderForm(r.subjectRef);
     if (!row) continue;
+    const wo = await getWorkOrder2(row.workOrderId);
     out.push({
       wofuuid: row.wofuuid,
       workOrderId: row.workOrderId,
@@ -24022,7 +24057,11 @@ async function listRunning(actor4) {
       vesselId: row.vesselId,
       canAct: gw.approvalActorCanDecide(r, actor4.userUuid, actor4.role).canDecide,
       overridden: !!row.overrideAt,
-      waitingSince: r.submittedAt ?? null
+      waitingSince: r.submittedAt ?? null,
+      workOrderNo: wo?.workOrderNo ?? null,
+      component: wo?.component ?? null,
+      jobTitle: wo?.jobTitle ?? null,
+      dueDate: wo?.dueDate ?? null
     });
   }
   return out;
@@ -54636,7 +54675,7 @@ function view2(row, position) {
 async function copyRevisionForJob(job, form, revision, jfruuid) {
   const buffer = await readFormFile(revision.fileKey, revision.storageBackend);
   if (!buffer) throw new ConflictError(`The file of form "${form.formId}" is not available on this server.`, { code: "FORM_FILE_MISSING" });
-  const fileName = `${keySegment(job.jobNo)}_${keySegment(form.formId)}${extensionOf2(revision.fileName)}`;
+  const fileName = `${keySegment(job.jobNo)}_${keySegment(form.formName)}${extensionOf2(revision.fileName)}`;
   const fileKey = `jobs/${keySegment(job.vesselId)}/${keySegment(job.juuid)}/${keySegment(jfruuid)}_rev${revision.revisionNo}_${Date.now()}_${fileName}`;
   const storageBackend = await saveFormFile(fileKey, buffer, revision.contentType);
   return {
@@ -55853,13 +55892,13 @@ var init_certSurveyAttachments = __esm({
 // server/modules/cert-surveys/services/attachmentStorage.ts
 import path15 from "node:path";
 import { promises as fs13 } from "node:fs";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 function attachmentPath(kind, key) {
   parseAttachmentKey(key);
   return path15.resolve(process.cwd(), ".private", attachmentFolder(kind), key);
 }
 function receiptDirectory(origin) {
-  const namespace = createHash12("sha256").update(JSON.stringify([origin.tenant, origin.instanceId])).digest("hex");
+  const namespace = createHash13("sha256").update(JSON.stringify([origin.tenant, origin.instanceId])).digest("hex");
   return path15.resolve(process.cwd(), ".private", "cert-survey-upload-receipts", namespace);
 }
 function receiptPath(origin, token) {
@@ -56169,7 +56208,7 @@ __export(attachmentService_exports, {
   uploadAttachment: () => uploadAttachment,
   validateUpload: () => validateUpload
 });
-import { createHash as createHash13, randomUUID as randomUUID19 } from "node:crypto";
+import { createHash as createHash14, randomUUID as randomUUID19 } from "node:crypto";
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 function recordIdentity(kind, id) {
   const parts = id.split("::");
@@ -56354,7 +56393,7 @@ var init_attachmentService = __esm({
     init_fileScanService();
     attachmentError = (message, statusCode = 400, code = "ATTACHMENT_ERROR") => Object.assign(new Error(message), { statusCode, code });
     rowUuid = (kind, row) => kind === "certificate" ? row?.vcduuid : row?.vsduuid;
-    hash = (bytes) => createHash13("sha256").update(bytes).digest("hex");
+    hash = (bytes) => createHash14("sha256").update(bytes).digest("hex");
     productionDependencies = {
       store: attachmentStore,
       scan: assertCleanUserUpload,
@@ -66234,6 +66273,61 @@ async function finish(token) {
   return { finished: true };
 }
 
+// server/modules/form-library/services/formHelperViewService.ts
+init_errors();
+import { createHash as createHash12, randomBytes as randomBytes3 } from "crypto";
+var VIEW_TICKET_MS = Number(process.env.FORM_HELPER_VIEW_TICKET_MS || 10 * 60 * 1e3);
+var MAX_TICKETS = 2e3;
+var tickets = /* @__PURE__ */ new Map();
+var hashOf2 = (code) => createHash12("sha256").update(code).digest("hex");
+var TicketGone = class extends ForbiddenError {
+  constructor() {
+    super("The view link is no longer valid. Press View again in SAIL.", { code: "FORM_VIEW_TICKET_INVALID" });
+  }
+};
+function viewFileName(fileName) {
+  const clean = String(fileName || "").replace(/[^A-Za-z0-9 ._()\-]/g, "_").replace(/^[ .]+/, "").slice(-150);
+  if (!/\.(docx|xlsx)$/i.test(clean)) throw new ValidationError("Only Word and Excel forms can be opened with View.", { code: "FORM_VIEW_KIND" });
+  return clean.replace(/\.(DOCX|XLSX)$/, (ext) => ext.toLowerCase());
+}
+function sweep(now) {
+  tickets.forEach((t, key) => {
+    if (t.expiresAt <= now) tickets.delete(key);
+  });
+  while (tickets.size >= MAX_TICKETS) {
+    const first = tickets.keys().next().value;
+    if (first === void 0) break;
+    tickets.delete(first);
+  }
+}
+async function openViewTicket(tenant, load) {
+  const first = await load();
+  const fileName = viewFileName(first.fileName);
+  const now = Date.now();
+  sweep(now);
+  const token = randomBytes3(32).toString("hex");
+  tickets.set(hashOf2(token), { tenant, expiresAt: now + VIEW_TICKET_MS, fileName, load });
+  return { token, fileName };
+}
+function ticketOf(token, tenant) {
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) throw new TicketGone();
+  const ticket = tickets.get(hashOf2(token));
+  if (!ticket || ticket.tenant !== tenant) throw new TicketGone();
+  if (ticket.expiresAt <= Date.now()) {
+    tickets.delete(hashOf2(token));
+    throw new TicketGone();
+  }
+  return ticket;
+}
+function describeView(token, tenant) {
+  return { fileName: ticketOf(token, tenant).fileName, mode: "view" };
+}
+async function fetchViewFile(token, tenant) {
+  const ticket = ticketOf(token, tenant);
+  const { buffer, contentType } = await ticket.load();
+  return { buffer, contentType };
+}
+
 // server/modules/form-library/controllers/formLibraryController.ts
 init_workOrderFormApprovalService();
 init_tenantConnectionManager();
@@ -66243,127 +66337,148 @@ var decode = (parts) => Buffer.from(parts.join(""), "base64").toString("utf8");
 var formHelperScript = () => decode([
   "IyBTQUlMIEZvcm0gSGVscGVyCiMgT3BlbnMgb25lIFdvcmsgT3JkZXIgZm9ybSBmcm9tIFNBSUwgaW4gV29yZCBvciBFeGNlbCBvbiB0aGlzIFBDIGFuZCBz",
   "ZW5kcyBldmVyeSBTYXZlIGJhY2sgdG8gU0FJTC4KIyAgIC0gc3RhcnRlZCBieSB0aGUgIk9wZW4gLyBFZGl0IiBidXR0b24gaW4gU0FJTCB0aHJvdWdoIHRo",
-  "ZSBsaW5rIHR5cGUgIHNhaWxmb3JtOgojICAgLSBrZWVwcyBhIGNvcHkgb2YgdGhlIGZvcm0gaW4gdGhlIHVzZXIncyBvd24gZm9sZGVyIG9ubHkgd2hpbGUg",
-  "dGhlIGZvcm0gaXMgb3BlbiwgYW5kIHJlbW92ZXMgaXQgYWZ0ZXJ3YXJkcwojICAgLSBjaGFuZ2VzIG5vIFdpbmRvd3Mgb3IgT2ZmaWNlIHNldHRpbmc7IG5l",
-  "ZWRzIG5vIGludGVybmV0LCBvbmx5IHRoZSBTQUlMIHNlcnZlcgojIFdyaXR0ZW4gZm9yIFdpbmRvd3MgUG93ZXJTaGVsbCAyLjAgYW5kIGxhdGVyIChwYXJ0",
-  "IG9mIFdpbmRvd3MpLiBWZXJzaW9uIGxpbmUgaXMgcmVhZCBieSB0aGUgaW5zdGFsbGVyOgojIEhlbHBlclZlcnNpb246IDEuMC4zCnBhcmFtKAogIFtzdHJp",
-  "bmddJExpbmsgPSAnJywKICBbc3dpdGNoXSROb09wZW4sICAgICAgICAgICAgICAgICMgYXV0b21hdGVkIGNoZWNrOiBkbyBub3Qgc3RhcnQgV29yZCBvciBF",
-  "eGNlbAogIFtpbnRdJElkbGVFeGl0U2Vjb25kcyA9IDAgICAgICAgIyBhdXRvbWF0ZWQgY2hlY2s6IHN0b3AgYWZ0ZXIgdGhpcyBtYW55IHNlY29uZHMKKQok",
-  "RXJyb3JBY3Rpb25QcmVmZXJlbmNlID0gJ1N0b3AnCiRyb290ID0gSm9pbi1QYXRoICRlbnY6TE9DQUxBUFBEQVRBICdTQUlMRm9ybUhlbHBlcicKaWYgKC1u",
-  "b3QgKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggJHJvb3QpKSB7IE5ldy1JdGVtIC1JdGVtVHlwZSBEaXJlY3RvcnkgLUZvcmNlICRyb290IHwgT3V0LU51bGwg",
-  "fQokbG9nID0gSm9pbi1QYXRoICRyb290ICdoZWxwZXIubG9nJwpmdW5jdGlvbiBTYXkoJG0pIHsKICAkbGluZSA9IChHZXQtRGF0ZSkuVG9TdHJpbmcoJ3l5",
-  "eXktTU0tZGQgSEg6bW06c3MnKSArICcgJyArICRtCiAgdHJ5IHsgQWRkLUNvbnRlbnQgLVBhdGggJGxvZyAtVmFsdWUgJGxpbmUgfSBjYXRjaCB7IH0KICBp",
-  "ZiAoJE5vT3BlbikgeyBXcml0ZS1Ib3N0ICRsaW5lIH0KfQpmdW5jdGlvbiBUZWxsKCR0ZXh0LCAkaWNvbikgewogIGlmICgkTm9PcGVuKSB7IFNheSAoIk1F",
-  "U1NBR0U6ICIgKyAkdGV4dCk7IHJldHVybiB9CiAgdHJ5IHsgKE5ldy1PYmplY3QgLUNvbU9iamVjdCBXU2NyaXB0LlNoZWxsKS5Qb3B1cCgkdGV4dCwgMCwg",
-  "J1NBSUwgRm9ybSBIZWxwZXInLCAkaWNvbikgfCBPdXQtTnVsbCB9IGNhdGNoIHsgfQp9CmZ1bmN0aW9uIFNoYSgkYnl0ZXMpIHsKICAkaCA9IFtTZWN1cml0",
-  "eS5DcnlwdG9ncmFwaHkuU0hBMjU2XTo6Q3JlYXRlKCkKICB0cnkgeyAtam9pbiAoJGguQ29tcHV0ZUhhc2goJGJ5dGVzKSB8IEZvckVhY2gtT2JqZWN0IHsg",
-  "JF8uVG9TdHJpbmcoJ3gyJykgfSkgfSBmaW5hbGx5IHsgJGguRGlzcG9zZSgpIH0KfQpmdW5jdGlvbiBSZWFkU2hhcmVkKCRwKSB7CiAgIyBXb3JkIGFuZCBF",
-  "eGNlbCBrZWVwIHRoZSBmaWxlIG9wZW46IHJlYWQgaXQgd2l0aG91dCBhc2tpbmcgZm9yIGV4Y2x1c2l2ZSBhY2Nlc3MuICRudWxsIHdoaWxlIGEgc2F2ZSBp",
-  "cyBpbiBwcm9ncmVzcy4KICB0cnkgewogICAgJGZzID0gW0lPLkZpbGVdOjpPcGVuKCRwLCAnT3BlbicsICdSZWFkJywgJ1JlYWRXcml0ZSxEZWxldGUnKQog",
-  "ICAgdHJ5IHsgJGIgPSBOZXctT2JqZWN0IGJ5dGVbXSAkZnMuTGVuZ3RoOyBbdm9pZF0kZnMuUmVhZCgkYiwgMCwgJGIuTGVuZ3RoKTsgLCAkYiB9IGZpbmFs",
-  "bHkgeyAkZnMuRGlzcG9zZSgpIH0KICB9IGNhdGNoIHsgJG51bGwgfQp9CmZ1bmN0aW9uIFdlYlJlc3BvbnNlT2YoJGVycikgewogICMgQSByZWZ1c2FsIGFy",
-  "cml2ZXMgYXMgYSBXZWJFeGNlcHRpb24sIHVzdWFsbHkgd3JhcHBlZCBpbiB0aGUgZXhjZXB0aW9uIFBvd2VyU2hlbGwgcmFpc2VzIGZvciB0aGUgbWV0aG9k",
-  "IGNhbGwuCiAgJGUgPSAkZXJyLkV4Y2VwdGlvbgogIHdoaWxlICgkZSAtbmUgJG51bGwpIHsKICAgIGlmICgkZSAtaXMgW05ldC5XZWJFeGNlcHRpb25dIC1h",
-  "bmQgJGUuUmVzcG9uc2UgLW5lICRudWxsKSB7IHJldHVybiAkZS5SZXNwb25zZSB9CiAgICAkZSA9ICRlLklubmVyRXhjZXB0aW9uCiAgfQogIHJldHVybiAk",
-  "bnVsbAp9CmZ1bmN0aW9uIFJlcGx5VGV4dCgkZXJyKSB7CiAgIyBUaGUgcGxhaW4td29yZHMgbWVzc2FnZSBTQUlMIHNlbnQgd2l0aCBhIHJlZnVzYWwsIGlm",
-  "IGFueS4KICB0cnkgewogICAgJHJlc3AgPSBXZWJSZXNwb25zZU9mICRlcnIKICAgIGlmICgkcmVzcCAtZXEgJG51bGwpIHsgcmV0dXJuICcnIH0KICAgICRy",
-  "ZWFkZXIgPSBOZXctT2JqZWN0IElPLlN0cmVhbVJlYWRlcigkcmVzcC5HZXRSZXNwb25zZVN0cmVhbSgpKQogICAgJGJvZHkgPSAkcmVhZGVyLlJlYWRUb0Vu",
-  "ZCgpCiAgICBpZiAoJGJvZHkgLW1hdGNoICciZXJyb3IiXHMqOlxzKiIoKD86W14iXFxdfFxcLikqKSInKSB7IHJldHVybiAoJG1hdGNoZXNbMV0gLXJlcGxh",
-  "Y2UgJ1xcIicsICciJykgfQogICAgcmV0dXJuICcnCiAgfSBjYXRjaCB7IHJldHVybiAnJyB9Cn0KZnVuY3Rpb24gUmVwbHlDb2RlKCRlcnIpIHsgdHJ5IHsg",
-  "JHJlc3AgPSBXZWJSZXNwb25zZU9mICRlcnI7IGlmICgkcmVzcCAtZXEgJG51bGwpIHsgMCB9IGVsc2UgeyBbaW50XSRyZXNwLlN0YXR1c0NvZGUgfSB9IGNh",
-  "dGNoIHsgMCB9IH0KZnVuY3Rpb24gQ2FsbCgkbWV0aG9kLCAkcGF0aCwgJGJvZHlCeXRlcywgJG91dEZpbGUsICRleHRyYUhlYWRlcnMpIHsKICAkcmVxID0g",
-  "W05ldC5IdHRwV2ViUmVxdWVzdF06OkNyZWF0ZSgkc2NyaXB0OnNlcnZlciArICRwYXRoKQogICRyZXEuTWV0aG9kID0gJG1ldGhvZAogICRyZXEuVGltZW91",
-  "dCA9IDYwMDAwCiAgJHJlcS5IZWFkZXJzLkFkZCgnWC1Gb3JtLVNlc3Npb24nLCAkc2NyaXB0OnNlc3Npb24pCiAgaWYgKCRzY3JpcHQ6dGVuYW50KSB7ICRy",
-  "ZXEuSGVhZGVycy5BZGQoJ1gtRm9ybS1UZW5hbnQnLCAkc2NyaXB0OnRlbmFudCkgfQogIGlmICgkZXh0cmFIZWFkZXJzKSB7IGZvcmVhY2ggKCRrIGluICRl",
-  "eHRyYUhlYWRlcnMuS2V5cykgeyAkcmVxLkhlYWRlcnMuQWRkKCRrLCAkZXh0cmFIZWFkZXJzWyRrXSkgfSB9CiAgaWYgKCRib2R5Qnl0ZXMgLW5lICRudWxs",
-  "KSB7CiAgICAkcmVxLkNvbnRlbnRUeXBlID0gJ2FwcGxpY2F0aW9uL29jdGV0LXN0cmVhbScKICAgICRyZXEuQ29udGVudExlbmd0aCA9ICRib2R5Qnl0ZXMu",
-  "TGVuZ3RoCiAgICAkcyA9ICRyZXEuR2V0UmVxdWVzdFN0cmVhbSgpOyB0cnkgeyAkcy5Xcml0ZSgkYm9keUJ5dGVzLCAwLCAkYm9keUJ5dGVzLkxlbmd0aCkg",
-  "fSBmaW5hbGx5IHsgJHMuRGlzcG9zZSgpIH0KICB9IGVsc2VpZiAoJG1ldGhvZCAtZXEgJ1BPU1QnKSB7ICRyZXEuQ29udGVudExlbmd0aCA9IDAgfQogICRy",
-  "ZXNwID0gJHJlcS5HZXRSZXNwb25zZSgpCiAgdHJ5IHsKICAgICRzdHJlYW0gPSAkcmVzcC5HZXRSZXNwb25zZVN0cmVhbSgpCiAgICBpZiAoJG91dEZpbGUp",
-  "IHsKICAgICAgJGZzID0gW0lPLkZpbGVdOjpDcmVhdGUoJG91dEZpbGUpCiAgICAgIHRyeSB7ICRidWYgPSBOZXctT2JqZWN0IGJ5dGVbXSA2NTUzNjsgd2hp",
-  "bGUgKCgkbiA9ICRzdHJlYW0uUmVhZCgkYnVmLCAwLCAkYnVmLkxlbmd0aCkpIC1ndCAwKSB7ICRmcy5Xcml0ZSgkYnVmLCAwLCAkbikgfSB9IGZpbmFsbHkg",
-  "eyAkZnMuRGlzcG9zZSgpIH0KICAgICAgcmV0dXJuICcnCiAgICB9CiAgICAkcmVhZGVyID0gTmV3LU9iamVjdCBJTy5TdHJlYW1SZWFkZXIoJHN0cmVhbSk7",
-  "IHJldHVybiAkcmVhZGVyLlJlYWRUb0VuZCgpCiAgfSBmaW5hbGx5IHsgJHJlc3AuQ2xvc2UoKSB9Cn0KCnRyeSB7CiAgdHJ5IHsgW05ldC5TZXJ2aWNlUG9p",
-  "bnRNYW5hZ2VyXTo6U2VjdXJpdHlQcm90b2NvbCA9IFtOZXQuU2VydmljZVBvaW50TWFuYWdlcl06OlNlY3VyaXR5UHJvdG9jb2wgLWJvciAzMDcyIH0gY2F0",
-  "Y2ggeyB9ICAjIFRMUyAxLjIgd2hlcmUgdGhlIHNlcnZlciB1c2VzIGh0dHBzCiAgaWYgKC1ub3QgJExpbmspIHsgVGVsbCAnU0FJTCBGb3JtIEhlbHBlciBp",
-  "cyBpbnN0YWxsZWQuIFVzZSB0aGUgT3BlbiAvIEVkaXQgYnV0dG9uIG9uIGEgZm9ybSBpbiBTQUlMIHRvIHN0YXJ0IGl0LicgNjQ7IGV4aXQgMCB9CiAgIyBz",
-  "YWlsZm9ybTovL29wZW4/ZD08YmFzZTY0dXJsIG9mICBzZXJ2ZXJ8c2Vzc2lvbnxjb21wYW55PgogIGlmICgkTGluayAtbm90bWF0Y2ggJ1s/Jl1kPShbQS1a",
-  "YS16MC05X1wtXSspJykgeyB0aHJvdyAnVGhlIGxpbmsgZnJvbSBTQUlMIGlzIG5vdCB2YWxpZC4nIH0KICAkYjY0ID0gJG1hdGNoZXNbMV0uUmVwbGFjZSgn",
-  "LScsICcrJykuUmVwbGFjZSgnXycsICcvJyk7IHdoaWxlICgkYjY0Lkxlbmd0aCAlIDQpIHsgJGI2NCArPSAnPScgfQogICRwYXJ0cyA9IFtUZXh0LkVuY29k",
-  "aW5nXTo6VVRGOC5HZXRTdHJpbmcoW0NvbnZlcnRdOjpGcm9tQmFzZTY0U3RyaW5nKCRiNjQpKS5TcGxpdCgnfCcpCiAgaWYgKCRwYXJ0cy5MZW5ndGggLWx0",
-  "IDIgLW9yICRwYXJ0c1swXSAtbm90bWF0Y2ggJ15odHRwcz86Ly9bQS1aYS16MC05XC5cLV0rKDpcZCspPygvW0EtWmEtejAtOVwtXy9dKik/JCcgLW9yICRw",
-  "YXJ0c1sxXSAtbm90bWF0Y2ggJ15bMC05YS1mXXs2NH0kJykgeyB0aHJvdyAnVGhlIGxpbmsgZnJvbSBTQUlMIGlzIG5vdCB2YWxpZC4nIH0KICAkc2NyaXB0",
-  "OnNlcnZlciA9ICRwYXJ0c1swXS5UcmltRW5kKCcvJyk7ICRzY3JpcHQ6c2Vzc2lvbiA9ICRwYXJ0c1sxXQogICMgT25seSBTQUlMIHNlcnZlcnMgdGhpcyBo",
-  "ZWxwZXIgd2FzIGluc3RhbGxlZCBmcm9tIGFyZSB0cnVzdGVkOiBhIGxpbmsgZnJvbSBhbnl3aGVyZSBlbHNlIGlzIHJlZnVzZWQsIHNvIGEgd2ViCiAgIyBw",
-  "YWdlIGNhbm5vdCBtYWtlIHRoaXMgUEMgZmV0Y2ggYW5kIG9wZW4gYSBmaWxlIGZyb20gYW5vdGhlciBzZXJ2ZXIuCiAgJHRydXN0ZWQgPSBAKCkKICAkc2Vy",
-  "dmVyc0ZpbGUgPSBKb2luLVBhdGggJHJvb3QgJ3NlcnZlcnMudHh0JwogIGlmIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRzZXJ2ZXJzRmlsZSkgeyAkdHJ1",
-  "c3RlZCA9IEAoR2V0LUNvbnRlbnQgLUxpdGVyYWxQYXRoICRzZXJ2ZXJzRmlsZSB8IEZvckVhY2gtT2JqZWN0IHsgJF8uVHJpbSgpLlRyaW1FbmQoJy8nKSB9",
-  "IHwgV2hlcmUtT2JqZWN0IHsgJF8gfSkgfQogICRrbm93biA9ICRmYWxzZQogIGZvcmVhY2ggKCR0IGluICR0cnVzdGVkKSB7IGlmIChbc3RyaW5nXTo6RXF1",
-  "YWxzKCR0LCAkc2NyaXB0OnNlcnZlciwgW1N0cmluZ0NvbXBhcmlzb25dOjpPcmRpbmFsSWdub3JlQ2FzZSkpIHsgJGtub3duID0gJHRydWUgfSB9CiAgaWYg",
-  "KC1ub3QgJGtub3duKSB7CiAgICBTYXkgKCJSRUZVU0VEOiBsaW5rIHRvIGEgc2VydmVyIHRoaXMgaGVscGVyIHdhcyBub3QgaW5zdGFsbGVkIGZyb206ICIg",
-  "KyAkc2NyaXB0OnNlcnZlcikKICAgIHRocm93ICdUaGlzIGxpbmsgZG9lcyBub3QgY29tZSBmcm9tIHRoZSBTQUlMIHNlcnZlciB0aGlzIGhlbHBlciB3YXMg",
-  "aW5zdGFsbGVkIGZyb20uIEluc3RhbGwgU0FJTCBGb3JtIEhlbHBlciBmcm9tIHRoaXMgU0FJTCBzZXJ2ZXIgZmlyc3QuJwogIH0KICAkc2NyaXB0OnRlbmFu",
-  "dCA9ICcnOyBpZiAoJHBhcnRzLkxlbmd0aCAtZ2UgMykgeyAkc2NyaXB0OnRlbmFudCA9ICRwYXJ0c1syXSB9CgogICRpbmZvID0gQ2FsbCAnR0VUJyAnL2Zv",
-  "cm0taGVscGVyL3Nlc3Npb24nICRudWxsICRudWxsICRudWxsCiAgaWYgKCRpbmZvIC1ub3RtYXRjaCAnImZpbGVOYW1lIlxzKjpccyoiKFteIl0rKSInKSB7",
-  "IHRocm93ICdTQUlMIGRpZCBub3Qgc2F5IHdoaWNoIGZvcm0gdG8gb3Blbi4nIH0KICAkbmFtZSA9ICRtYXRjaGVzWzFdCiAgaWYgKCRuYW1lIC1ub3RtYXRj",
-  "aCAnXltBLVphLXowLTkgLl8oKVwtXStcLihkb2N4fHhsc3gpJCcpIHsgdGhyb3cgJ1NBSUwgc2VudCBhIGZpbGUgbmFtZSB0aGF0IGNhbm5vdCBiZSB1c2Vk",
-  "LicgfQoKICAkd29yayA9IEpvaW4tUGF0aCAoSm9pbi1QYXRoICRyb290ICd3b3JrJykgJHNjcmlwdDpzZXNzaW9uLlN1YnN0cmluZygwLCAxMikKICBpZiAo",
-  "VGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkd29yaykgeyBSZW1vdmUtSXRlbSAtTGl0ZXJhbFBhdGggJHdvcmsgLVJlY3Vyc2UgLUZvcmNlIH0KICBOZXctSXRl",
-  "bSAtSXRlbVR5cGUgRGlyZWN0b3J5IC1Gb3JjZSAkd29yayB8IE91dC1OdWxsCiAgJGZpbGUgPSBKb2luLVBhdGggJHdvcmsgJG5hbWUKICBTYXkgKCJmZXRj",
-  "aGluZyAiICsgJG5hbWUpCiAgW3ZvaWRdKENhbGwgJ0dFVCcgJy9mb3JtLWhlbHBlci9maWxlJyAkbnVsbCAkZmlsZSAkbnVsbCkKICAkc2VudCA9IFNoYSAo",
-  "W0lPLkZpbGVdOjpSZWFkQWxsQnl0ZXMoJGZpbGUpKQogIFNheSAoImxvY2FsIGNvcHk6ICIgKyAkZmlsZSArICIgKCIgKyAoR2V0LUl0ZW0gLUxpdGVyYWxQ",
-  "YXRoICRmaWxlKS5MZW5ndGggKyAiIGJ5dGVzKSIpCiAgaWYgKC1ub3QgJE5vT3BlbikgeyBTdGFydC1Qcm9jZXNzIC1GaWxlUGF0aCAkZmlsZTsgU2F5ICdv",
-  "cGVuZWQgaW4gdGhlIGVkaXRvcicgfQoKICAkc2F3RWRpdG9yID0gJGZhbHNlOyAkcmVmdXNlZCA9ICRmYWxzZTsgJHVwbG9hZHMgPSAwOyAkc3RhcnRlZCA9",
-  "IEdldC1EYXRlOyAkbGFzdEJlYXQgPSBHZXQtRGF0ZTsgJG9mZmxpbmUgPSAkZmFsc2UKICB3aGlsZSAoJHRydWUpIHsKICAgIFN0YXJ0LVNsZWVwIC1NaWxs",
-  "aXNlY29uZHMgMTUwMAogICAgIyBXb3JkIGFuZCBFeGNlbCBwdXQgYW4gb3duZXIgZmlsZSAifiQuLi4iIGJlc2lkZSB0aGUgZm9ybSB3aGlsZSBpdCBpcyBv",
-  "cGVuLgogICAgJGVkaXRvck9wZW4gPSBAKEdldC1DaGlsZEl0ZW0gLUxpdGVyYWxQYXRoICR3b3JrIC1Gb3JjZSAtRmlsdGVyICd+JConIC1FcnJvckFjdGlv",
-  "biBTaWxlbnRseUNvbnRpbnVlKS5Db3VudCAtZ3QgMAogICAgaWYgKCRlZGl0b3JPcGVuKSB7ICRzYXdFZGl0b3IgPSAkdHJ1ZSB9CiAgICBpZiAoVGVzdC1Q",
-  "YXRoIC1MaXRlcmFsUGF0aCAkZmlsZSkgewogICAgICAkYnl0ZXMgPSBSZWFkU2hhcmVkICRmaWxlCiAgICAgIGlmICgkYnl0ZXMgLWFuZCAkYnl0ZXMuTGVu",
-  "Z3RoIC1ndCAwKSB7CiAgICAgICAgJG5vdyA9IFNoYSAkYnl0ZXMKICAgICAgICBpZiAoJG5vdyAtbmUgJHNlbnQpIHsKICAgICAgICAgIHRyeSB7CiAgICAg",
-  "ICAgICAgIFt2b2lkXShDYWxsICdQT1NUJyAnL2Zvcm0taGVscGVyL3NhdmUnICRieXRlcyAkbnVsbCBAeyAnWC1Gb3JtLUZpbGUtTmFtZScgPSAkbmFtZSB9",
-  "KQogICAgICAgICAgICAkc2VudCA9ICRub3c7ICR1cGxvYWRzKys7ICRyZWZ1c2VkID0gJGZhbHNlCiAgICAgICAgICAgIGlmICgkb2ZmbGluZSkgeyAkb2Zm",
-  "bGluZSA9ICRmYWxzZTsgU2F5ICdTQUlMIGlzIHJlYWNoYWJsZSBhZ2FpbicgfQogICAgICAgICAgICBTYXkgKCJzYXZlZCB0byBTQUlMICgiICsgJGJ5dGVz",
-  "Lkxlbmd0aCArICIgYnl0ZXMpIikKICAgICAgICAgIH0gY2F0Y2ggewogICAgICAgICAgICAkY29kZSA9IFJlcGx5Q29kZSAkXwogICAgICAgICAgICBpZiAo",
-  "JGNvZGUgLWVxIDQwOSAtb3IgJGNvZGUgLWVxIDQwMykgewogICAgICAgICAgICAgICMgU0FJTCBoYXMgY2xvc2VkIHRoZSBmb3JtIChjb21wbGV0ZWQsIGFw",
-  "cHJvdmVkLCB3b3JrIG9yZGVyIHN1Ym1pdHRlZCwgc2Vzc2lvbiBlbmRlZCk6IGZpbmFsLgogICAgICAgICAgICAgICR3aHkgPSBSZXBseVRleHQgJF8KICAg",
-  "ICAgICAgICAgICBpZiAoLW5vdCAkd2h5KSB7ICR3aHkgPSAnVGhlIGZvcm0gY2FuIG5vIGxvbmdlciBiZSBjaGFuZ2VkIGluIFNBSUwuJyB9CiAgICAgICAg",
-  "ICAgICAgU2F5ICgiUkVGVVNFRCBieSBTQUlMIChyZXBseSAiICsgJGNvZGUgKyAiKTogIiArICR3aHkpCiAgICAgICAgICAgICAgaWYgKC1ub3QgJHJlZnVz",
-  "ZWQpIHsKICAgICAgICAgICAgICAgIFRlbGwgKCR3aHkgKyAiYG5gbllvdXIgbGFzdCBjaGFuZ2Ugd2FzIE5PVCBzYXZlZCB0byBTQUlMLiBDbG9zZSB0aGlz",
-  "IGRvY3VtZW50LiIpIDQ4CiAgICAgICAgICAgICAgICB0cnkgeyAoR2V0LUl0ZW0gLUxpdGVyYWxQYXRoICRmaWxlKS5Jc1JlYWRPbmx5ID0gJHRydWUgfSBj",
-  "YXRjaCB7IH0KICAgICAgICAgICAgICB9CiAgICAgICAgICAgICAgJHJlZnVzZWQgPSAkdHJ1ZTsgJHNlbnQgPSAkbm93ICAgIyBkbyBub3Qgc2VuZCB0aGUg",
-  "c2FtZSBjb250ZW50IGFnYWluCiAgICAgICAgICAgIH0gZWxzZWlmICgkY29kZSAtZ2UgNDAwIC1hbmQgJGNvZGUgLWx0IDUwMCkgewogICAgICAgICAgICAg",
-  "ICMgU0FJTCBjb3VsZCBub3QgYWNjZXB0IFRISVMgc2F2ZSAoZm9yIGV4YW1wbGUgdGhlIGZpbGUgd2FzIHNhdmVkIGluIGFub3RoZXIgZm9ybWF0KS4gVGhl",
-  "IHVzZXIgY2FuIHNhdmUgYWdhaW4uCiAgICAgICAgICAgICAgJHdoeSA9IFJlcGx5VGV4dCAkXwogICAgICAgICAgICAgIGlmICgtbm90ICR3aHkpIHsgJHdo",
-  "eSA9ICdTQUlMIGNvdWxkIG5vdCBhY2NlcHQgdGhpcyBzYXZlLicgfQogICAgICAgICAgICAgIFNheSAoIlJFRlVTRUQgYnkgU0FJTCAocmVwbHkgIiArICRj",
-  "b2RlICsgIik6ICIgKyAkd2h5KQogICAgICAgICAgICAgIFRlbGwgKCR3aHkgKyAiYG5gblRoaXMgc2F2ZSB3YXMgTk9UIHN0b3JlZCBpbiBTQUlMLiBDb3Jy",
-  "ZWN0IGl0IGFuZCBzYXZlIHRoZSBmb3JtIGFnYWluLiIpIDQ4CiAgICAgICAgICAgICAgJHNlbnQgPSAkbm93ICAgIyBkbyBub3Qgc2VuZCB0aGUgc2FtZSBj",
-  "b250ZW50IGFnYWluOyB0aGUgbmV4dCBzYXZlIGlzIHNlbnQKICAgICAgICAgICAgfSBlbHNlIHsKICAgICAgICAgICAgICBpZiAoLW5vdCAkb2ZmbGluZSkg",
-  "eyAkb2ZmbGluZSA9ICR0cnVlOyBTYXkgKCJjb3VsZCBub3QgcmVhY2ggU0FJTCwgd2lsbCBrZWVwIHRyeWluZzogIiArICRfLkV4Y2VwdGlvbi5NZXNzYWdl",
-  "KSB9CiAgICAgICAgICAgIH0KICAgICAgICAgIH0KICAgICAgICB9CiAgICAgIH0KICAgIH0KICAgIGlmICgoKEdldC1EYXRlKSAtICRsYXN0QmVhdCkuVG90",
-  "YWxTZWNvbmRzIC1nZSAzMCkgewogICAgICAkbGFzdEJlYXQgPSBHZXQtRGF0ZQogICAgICB0cnkgeyBbdm9pZF0oQ2FsbCAnR0VUJyAnL2Zvcm0taGVscGVy",
-  "L3Nlc3Npb24nICRudWxsICRudWxsICRudWxsKSB9IGNhdGNoIHsKICAgICAgICAkY29kZSA9IFJlcGx5Q29kZSAkXwogICAgICAgIGlmICgkY29kZSAtZ2Ug",
-  "NDAwIC1hbmQgJGNvZGUgLWx0IDUwMCAtYW5kIC1ub3QgJHJlZnVzZWQpIHsKICAgICAgICAgICR3aHkgPSBSZXBseVRleHQgJF87IGlmICgtbm90ICR3aHkp",
-  "IHsgJHdoeSA9ICdUaGUgZWRpdCBzZXNzaW9uIGhhcyBlbmRlZCBpbiBTQUlMLicgfQogICAgICAgICAgU2F5ICgic2Vzc2lvbiBlbmRlZCAocmVwbHkgIiAr",
-  "ICRjb2RlICsgIik6ICIgKyAkd2h5KQogICAgICAgICAgVGVsbCAoJHdoeSArICJgbmBuRnVydGhlciBjaGFuZ2VzIHdpbGwgTk9UIGJlIHNhdmVkIHRvIFNB",
-  "SUwuIENsb3NlIHRoaXMgZG9jdW1lbnQuIikgNDgKICAgICAgICAgIHRyeSB7IChHZXQtSXRlbSAtTGl0ZXJhbFBhdGggJGZpbGUpLklzUmVhZE9ubHkgPSAk",
-  "dHJ1ZSB9IGNhdGNoIHsgfQogICAgICAgICAgJHJlZnVzZWQgPSAkdHJ1ZQogICAgICAgIH0KICAgICAgfQogICAgfQogICAgaWYgKCRzYXdFZGl0b3IgLWFu",
-  "ZCAtbm90ICRlZGl0b3JPcGVuKSB7IFNheSAnZWRpdG9yIGNsb3NlZCc7IGJyZWFrIH0KICAgICRhZ2UgPSAoKEdldC1EYXRlKSAtICRzdGFydGVkKS5Ub3Rh",
-  "bFNlY29uZHMKICAgIGlmICgtbm90ICRzYXdFZGl0b3IgLWFuZCAtbm90ICROb09wZW4gLWFuZCAkYWdlIC1ndCA5MDApIHsgU2F5ICd0aGUgZWRpdG9yIG5l",
-  "dmVyIG9wZW5lZCB0aGUgZm9ybTsgc3RvcHBpbmcnOyBicmVhayB9CiAgICBpZiAoJElkbGVFeGl0U2Vjb25kcyAtZ3QgMCAtYW5kICRhZ2UgLWd0ICRJZGxl",
-  "RXhpdFNlY29uZHMpIHsgU2F5ICdzdG9wcGluZyAoYXV0b21hdGVkIGNoZWNrKSc7IGJyZWFrIH0KICB9CiAgU3RhcnQtU2xlZXAgLU1pbGxpc2Vjb25kcyA4",
-  "MDAKICAjIE9uZSBsYXN0IGxvb2s6IGEgc2F2ZSBtYWRlIGluIHRoZSBtb21lbnQgb2YgY2xvc2luZy4KICBpZiAoLW5vdCAkcmVmdXNlZCAtYW5kIChUZXN0",
-  "LVBhdGggLUxpdGVyYWxQYXRoICRmaWxlKSkgewogICAgJGJ5dGVzID0gUmVhZFNoYXJlZCAkZmlsZQogICAgaWYgKCRieXRlcyAtYW5kICRieXRlcy5MZW5n",
-  "dGggLWd0IDAgLWFuZCAoU2hhICRieXRlcykgLW5lICRzZW50KSB7CiAgICAgIHRyeSB7IFt2b2lkXShDYWxsICdQT1NUJyAnL2Zvcm0taGVscGVyL3NhdmUn",
-  "ICRieXRlcyAkbnVsbCBAeyAnWC1Gb3JtLUZpbGUtTmFtZScgPSAkbmFtZSB9KTsgJHVwbG9hZHMrKzsgU2F5ICdsYXN0IGNoYW5nZSBzYXZlZCB0byBTQUlM",
-  "JyB9CiAgICAgIGNhdGNoIHsgU2F5ICgndGhlIGxhc3QgY2hhbmdlIGNvdWxkIG5vdCBiZSBzYXZlZDogJyArICRfLkV4Y2VwdGlvbi5NZXNzYWdlKTsgVGVs",
-  "bCAnVGhlIGxhc3QgY2hhbmdlIGNvdWxkIG5vdCBiZSBzYXZlZCB0byBTQUlMLiBPcGVuIHRoZSBmb3JtIGFnYWluIGZyb20gU0FJTCBhbmQgY2hlY2sgaXQu",
-  "JyA0OCB9CiAgICB9CiAgfQogIHRyeSB7IFt2b2lkXShDYWxsICdQT1NUJyAnL2Zvcm0taGVscGVyL2ZpbmlzaCcgJG51bGwgJG51bGwgJG51bGwpIH0gY2F0",
-  "Y2ggeyB9CiAgdHJ5IHsgKEdldC1JdGVtIC1MaXRlcmFsUGF0aCAkZmlsZSkuSXNSZWFkT25seSA9ICRmYWxzZSB9IGNhdGNoIHsgfQogIHRyeSB7IFJlbW92",
-  "ZS1JdGVtIC1MaXRlcmFsUGF0aCAkd29yayAtUmVjdXJzZSAtRm9yY2U7IFNheSAnbG9jYWwgY29weSByZW1vdmVkJyB9IGNhdGNoIHsgU2F5ICgnY291bGQg",
-  "bm90IHJlbW92ZSB0aGUgbG9jYWwgY29weTogJyArICRfLkV4Y2VwdGlvbi5NZXNzYWdlKSB9CiAgU2F5ICgiZG9uZS4gc2F2ZXMgc2VudCB0byBTQUlMOiAi",
-  "ICsgJHVwbG9hZHMpCn0gY2F0Y2ggewogICR3aHkgPSBSZXBseVRleHQgJF8KICBpZiAoLW5vdCAkd2h5KSB7ICR3aHkgPSAkXy5FeGNlcHRpb24uTWVzc2Fn",
-  "ZSB9CiAgU2F5ICgiRVJST1I6ICIgKyAkd2h5KQogIFRlbGwgKCJUaGUgZm9ybSBjb3VsZCBub3QgYmUgb3BlbmVkLmBuYG4iICsgJHdoeSkgMTYKICBleGl0",
-  "IDEKfQo="
+  "ZSBsaW5rIHR5cGUgIHNhaWxmb3JtOgojICAgLSAiVmlldyIgaW4gU0FJTCBzdGFydHMgaXQgaW4gdmlldy1vbmx5IG1vZGU6IHRoZSBmaWxlIGlzIGZldGNo",
+  "ZWQgb25jZSBhbmQgb3BlbmVkIFJFQUQtT05MWTsgbm90aGluZyBpcyBzZW50IGJhY2sKIyAgIC0ga2VlcHMgYSBjb3B5IG9mIHRoZSBmb3JtIGluIHRoZSB1",
+  "c2VyJ3Mgb3duIGZvbGRlciBvbmx5IHdoaWxlIHRoZSBmb3JtIGlzIG9wZW4sIGFuZCByZW1vdmVzIGl0IGFmdGVyd2FyZHMKIyAgIC0gY2hhbmdlcyBubyBX",
+  "aW5kb3dzIG9yIE9mZmljZSBzZXR0aW5nOyBuZWVkcyBubyBpbnRlcm5ldCwgb25seSB0aGUgU0FJTCBzZXJ2ZXIKIyBXcml0dGVuIGZvciBXaW5kb3dzIFBv",
+  "d2VyU2hlbGwgMi4wIGFuZCBsYXRlciAocGFydCBvZiBXaW5kb3dzKS4gVmVyc2lvbiBsaW5lIGlzIHJlYWQgYnkgdGhlIGluc3RhbGxlcjoKIyBIZWxwZXJW",
+  "ZXJzaW9uOiAxLjEuMApwYXJhbSgKICBbc3RyaW5nXSRMaW5rID0gJycsCiAgW3N3aXRjaF0kTm9PcGVuLCAgICAgICAgICAgICAgICAjIGF1dG9tYXRlZCBj",
+  "aGVjazogZG8gbm90IHN0YXJ0IFdvcmQgb3IgRXhjZWwKICBbaW50XSRJZGxlRXhpdFNlY29uZHMgPSAwICAgICAgICMgYXV0b21hdGVkIGNoZWNrOiBzdG9w",
+  "IGFmdGVyIHRoaXMgbWFueSBzZWNvbmRzCikKJEVycm9yQWN0aW9uUHJlZmVyZW5jZSA9ICdTdG9wJwokcm9vdCA9IEpvaW4tUGF0aCAkZW52OkxPQ0FMQVBQ",
+  "REFUQSAnU0FJTEZvcm1IZWxwZXInCmlmICgtbm90IChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRyb290KSkgeyBOZXctSXRlbSAtSXRlbVR5cGUgRGlyZWN0",
+  "b3J5IC1Gb3JjZSAkcm9vdCB8IE91dC1OdWxsIH0KJGxvZyA9IEpvaW4tUGF0aCAkcm9vdCAnaGVscGVyLmxvZycKZnVuY3Rpb24gU2F5KCRtKSB7CiAgJGxp",
+  "bmUgPSAoR2V0LURhdGUpLlRvU3RyaW5nKCd5eXl5LU1NLWRkIEhIOm1tOnNzJykgKyAnICcgKyAkbQogIHRyeSB7IEFkZC1Db250ZW50IC1QYXRoICRsb2cg",
+  "LVZhbHVlICRsaW5lIH0gY2F0Y2ggeyB9CiAgaWYgKCROb09wZW4pIHsgV3JpdGUtSG9zdCAkbGluZSB9Cn0KZnVuY3Rpb24gVGVsbCgkdGV4dCwgJGljb24p",
+  "IHsKICBpZiAoJE5vT3BlbikgeyBTYXkgKCJNRVNTQUdFOiAiICsgJHRleHQpOyByZXR1cm4gfQogIHRyeSB7IChOZXctT2JqZWN0IC1Db21PYmplY3QgV1Nj",
+  "cmlwdC5TaGVsbCkuUG9wdXAoJHRleHQsIDAsICdTQUlMIEZvcm0gSGVscGVyJywgJGljb24pIHwgT3V0LU51bGwgfSBjYXRjaCB7IH0KfQpmdW5jdGlvbiBT",
+  "aGEoJGJ5dGVzKSB7CiAgJGggPSBbU2VjdXJpdHkuQ3J5cHRvZ3JhcGh5LlNIQTI1Nl06OkNyZWF0ZSgpCiAgdHJ5IHsgLWpvaW4gKCRoLkNvbXB1dGVIYXNo",
+  "KCRieXRlcykgfCBGb3JFYWNoLU9iamVjdCB7ICRfLlRvU3RyaW5nKCd4MicpIH0pIH0gZmluYWxseSB7ICRoLkRpc3Bvc2UoKSB9Cn0KZnVuY3Rpb24gUmVh",
+  "ZFNoYXJlZCgkcCkgewogICMgV29yZCBhbmQgRXhjZWwga2VlcCB0aGUgZmlsZSBvcGVuOiByZWFkIGl0IHdpdGhvdXQgYXNraW5nIGZvciBleGNsdXNpdmUg",
+  "YWNjZXNzLiAkbnVsbCB3aGlsZSBhIHNhdmUgaXMgaW4gcHJvZ3Jlc3MuCiAgdHJ5IHsKICAgICRmcyA9IFtJTy5GaWxlXTo6T3BlbigkcCwgJ09wZW4nLCAn",
+  "UmVhZCcsICdSZWFkV3JpdGUsRGVsZXRlJykKICAgIHRyeSB7ICRiID0gTmV3LU9iamVjdCBieXRlW10gJGZzLkxlbmd0aDsgW3ZvaWRdJGZzLlJlYWQoJGIs",
+  "IDAsICRiLkxlbmd0aCk7ICwgJGIgfSBmaW5hbGx5IHsgJGZzLkRpc3Bvc2UoKSB9CiAgfSBjYXRjaCB7ICRudWxsIH0KfQpmdW5jdGlvbiBXZWJSZXNwb25z",
+  "ZU9mKCRlcnIpIHsKICAjIEEgcmVmdXNhbCBhcnJpdmVzIGFzIGEgV2ViRXhjZXB0aW9uLCB1c3VhbGx5IHdyYXBwZWQgaW4gdGhlIGV4Y2VwdGlvbiBQb3dl",
+  "clNoZWxsIHJhaXNlcyBmb3IgdGhlIG1ldGhvZCBjYWxsLgogICRlID0gJGVyci5FeGNlcHRpb24KICB3aGlsZSAoJGUgLW5lICRudWxsKSB7CiAgICBpZiAo",
+  "JGUgLWlzIFtOZXQuV2ViRXhjZXB0aW9uXSAtYW5kICRlLlJlc3BvbnNlIC1uZSAkbnVsbCkgeyByZXR1cm4gJGUuUmVzcG9uc2UgfQogICAgJGUgPSAkZS5J",
+  "bm5lckV4Y2VwdGlvbgogIH0KICByZXR1cm4gJG51bGwKfQpmdW5jdGlvbiBSZXBseVRleHQoJGVycikgewogICMgVGhlIHBsYWluLXdvcmRzIG1lc3NhZ2Ug",
+  "U0FJTCBzZW50IHdpdGggYSByZWZ1c2FsLCBpZiBhbnkuCiAgdHJ5IHsKICAgICRyZXNwID0gV2ViUmVzcG9uc2VPZiAkZXJyCiAgICBpZiAoJHJlc3AgLWVx",
+  "ICRudWxsKSB7IHJldHVybiAnJyB9CiAgICAkcmVhZGVyID0gTmV3LU9iamVjdCBJTy5TdHJlYW1SZWFkZXIoJHJlc3AuR2V0UmVzcG9uc2VTdHJlYW0oKSkK",
+  "ICAgICRib2R5ID0gJHJlYWRlci5SZWFkVG9FbmQoKQogICAgaWYgKCRib2R5IC1tYXRjaCAnImVycm9yIlxzKjpccyoiKCg/OlteIlxcXXxcXC4pKikiJykg",
+  "eyByZXR1cm4gKCRtYXRjaGVzWzFdIC1yZXBsYWNlICdcXCInLCAnIicpIH0KICAgIHJldHVybiAnJwogIH0gY2F0Y2ggeyByZXR1cm4gJycgfQp9CmZ1bmN0",
+  "aW9uIFJlcGx5Q29kZSgkZXJyKSB7IHRyeSB7ICRyZXNwID0gV2ViUmVzcG9uc2VPZiAkZXJyOyBpZiAoJHJlc3AgLWVxICRudWxsKSB7IDAgfSBlbHNlIHsg",
+  "W2ludF0kcmVzcC5TdGF0dXNDb2RlIH0gfSBjYXRjaCB7IDAgfSB9CmZ1bmN0aW9uIENhbGwoJG1ldGhvZCwgJHBhdGgsICRib2R5Qnl0ZXMsICRvdXRGaWxl",
+  "LCAkZXh0cmFIZWFkZXJzKSB7CiAgJHJlcSA9IFtOZXQuSHR0cFdlYlJlcXVlc3RdOjpDcmVhdGUoJHNjcmlwdDpzZXJ2ZXIgKyAkcGF0aCkKICAkcmVxLk1l",
+  "dGhvZCA9ICRtZXRob2QKICAkcmVxLlRpbWVvdXQgPSA2MDAwMAogICRyZXEuSGVhZGVycy5BZGQoJ1gtRm9ybS1TZXNzaW9uJywgJHNjcmlwdDpzZXNzaW9u",
+  "KQogIGlmICgkc2NyaXB0OnRlbmFudCkgeyAkcmVxLkhlYWRlcnMuQWRkKCdYLUZvcm0tVGVuYW50JywgJHNjcmlwdDp0ZW5hbnQpIH0KICBpZiAoJGV4dHJh",
+  "SGVhZGVycykgeyBmb3JlYWNoICgkayBpbiAkZXh0cmFIZWFkZXJzLktleXMpIHsgJHJlcS5IZWFkZXJzLkFkZCgkaywgJGV4dHJhSGVhZGVyc1ska10pIH0g",
+  "fQogIGlmICgkYm9keUJ5dGVzIC1uZSAkbnVsbCkgewogICAgJHJlcS5Db250ZW50VHlwZSA9ICdhcHBsaWNhdGlvbi9vY3RldC1zdHJlYW0nCiAgICAkcmVx",
+  "LkNvbnRlbnRMZW5ndGggPSAkYm9keUJ5dGVzLkxlbmd0aAogICAgJHMgPSAkcmVxLkdldFJlcXVlc3RTdHJlYW0oKTsgdHJ5IHsgJHMuV3JpdGUoJGJvZHlC",
+  "eXRlcywgMCwgJGJvZHlCeXRlcy5MZW5ndGgpIH0gZmluYWxseSB7ICRzLkRpc3Bvc2UoKSB9CiAgfSBlbHNlaWYgKCRtZXRob2QgLWVxICdQT1NUJykgeyAk",
+  "cmVxLkNvbnRlbnRMZW5ndGggPSAwIH0KICAkcmVzcCA9ICRyZXEuR2V0UmVzcG9uc2UoKQogIHRyeSB7CiAgICAkc3RyZWFtID0gJHJlc3AuR2V0UmVzcG9u",
+  "c2VTdHJlYW0oKQogICAgaWYgKCRvdXRGaWxlKSB7CiAgICAgICRmcyA9IFtJTy5GaWxlXTo6Q3JlYXRlKCRvdXRGaWxlKQogICAgICB0cnkgeyAkYnVmID0g",
+  "TmV3LU9iamVjdCBieXRlW10gNjU1MzY7IHdoaWxlICgoJG4gPSAkc3RyZWFtLlJlYWQoJGJ1ZiwgMCwgJGJ1Zi5MZW5ndGgpKSAtZ3QgMCkgeyAkZnMuV3Jp",
+  "dGUoJGJ1ZiwgMCwgJG4pIH0gfSBmaW5hbGx5IHsgJGZzLkRpc3Bvc2UoKSB9CiAgICAgIHJldHVybiAnJwogICAgfQogICAgJHJlYWRlciA9IE5ldy1PYmpl",
+  "Y3QgSU8uU3RyZWFtUmVhZGVyKCRzdHJlYW0pOyByZXR1cm4gJHJlYWRlci5SZWFkVG9FbmQoKQogIH0gZmluYWxseSB7ICRyZXNwLkNsb3NlKCkgfQp9Cgp0",
+  "cnkgewogIHRyeSB7IFtOZXQuU2VydmljZVBvaW50TWFuYWdlcl06OlNlY3VyaXR5UHJvdG9jb2wgPSBbTmV0LlNlcnZpY2VQb2ludE1hbmFnZXJdOjpTZWN1",
+  "cml0eVByb3RvY29sIC1ib3IgMzA3MiB9IGNhdGNoIHsgfSAgIyBUTFMgMS4yIHdoZXJlIHRoZSBzZXJ2ZXIgdXNlcyBodHRwcwogIGlmICgtbm90ICRMaW5r",
+  "KSB7IFRlbGwgJ1NBSUwgRm9ybSBIZWxwZXIgaXMgaW5zdGFsbGVkLiBVc2UgdGhlIE9wZW4gLyBFZGl0IGJ1dHRvbiBvbiBhIGZvcm0gaW4gU0FJTCB0byBz",
+  "dGFydCBpdC4nIDY0OyBleGl0IDAgfQogICMgc2FpbGZvcm06Ly9vcGVuP2Q9PGJhc2U2NHVybCBvZiAgc2VydmVyfHNlc3Npb258Y29tcGFueT4KICBpZiAo",
+  "JExpbmsgLW5vdG1hdGNoICdbPyZdZD0oW0EtWmEtejAtOV9cLV0rKScpIHsgdGhyb3cgJ1RoZSBsaW5rIGZyb20gU0FJTCBpcyBub3QgdmFsaWQuJyB9CiAg",
+  "JGI2NCA9ICRtYXRjaGVzWzFdLlJlcGxhY2UoJy0nLCAnKycpLlJlcGxhY2UoJ18nLCAnLycpOyB3aGlsZSAoJGI2NC5MZW5ndGggJSA0KSB7ICRiNjQgKz0g",
+  "Jz0nIH0KICAkcGFydHMgPSBbVGV4dC5FbmNvZGluZ106OlVURjguR2V0U3RyaW5nKFtDb252ZXJ0XTo6RnJvbUJhc2U2NFN0cmluZygkYjY0KSkuU3BsaXQo",
+  "J3wnKQogIGlmICgkcGFydHMuTGVuZ3RoIC1sdCAyIC1vciAkcGFydHNbMF0gLW5vdG1hdGNoICdeaHR0cHM/Oi8vW0EtWmEtejAtOVwuXC1dKyg6XGQrKT8o",
+  "L1tBLVphLXowLTlcLV8vXSopPyQnIC1vciAkcGFydHNbMV0gLW5vdG1hdGNoICdeWzAtOWEtZl17NjR9JCcpIHsgdGhyb3cgJ1RoZSBsaW5rIGZyb20gU0FJ",
+  "TCBpcyBub3QgdmFsaWQuJyB9CiAgJHNjcmlwdDpzZXJ2ZXIgPSAkcGFydHNbMF0uVHJpbUVuZCgnLycpOyAkc2NyaXB0OnNlc3Npb24gPSAkcGFydHNbMV0K",
+  "ICAjIE9ubHkgU0FJTCBzZXJ2ZXJzIHRoaXMgaGVscGVyIHdhcyBpbnN0YWxsZWQgZnJvbSBhcmUgdHJ1c3RlZDogYSBsaW5rIGZyb20gYW55d2hlcmUgZWxz",
+  "ZSBpcyByZWZ1c2VkLCBzbyBhIHdlYgogICMgcGFnZSBjYW5ub3QgbWFrZSB0aGlzIFBDIGZldGNoIGFuZCBvcGVuIGEgZmlsZSBmcm9tIGFub3RoZXIgc2Vy",
+  "dmVyLgogICR0cnVzdGVkID0gQCgpCiAgJHNlcnZlcnNGaWxlID0gSm9pbi1QYXRoICRyb290ICdzZXJ2ZXJzLnR4dCcKICBpZiAoVGVzdC1QYXRoIC1MaXRl",
+  "cmFsUGF0aCAkc2VydmVyc0ZpbGUpIHsgJHRydXN0ZWQgPSBAKEdldC1Db250ZW50IC1MaXRlcmFsUGF0aCAkc2VydmVyc0ZpbGUgfCBGb3JFYWNoLU9iamVj",
+  "dCB7ICRfLlRyaW0oKS5UcmltRW5kKCcvJykgfSB8IFdoZXJlLU9iamVjdCB7ICRfIH0pIH0KICAka25vd24gPSAkZmFsc2UKICBmb3JlYWNoICgkdCBpbiAk",
+  "dHJ1c3RlZCkgeyBpZiAoW3N0cmluZ106OkVxdWFscygkdCwgJHNjcmlwdDpzZXJ2ZXIsIFtTdHJpbmdDb21wYXJpc29uXTo6T3JkaW5hbElnbm9yZUNhc2Up",
+  "KSB7ICRrbm93biA9ICR0cnVlIH0gfQogIGlmICgtbm90ICRrbm93bikgewogICAgU2F5ICgiUkVGVVNFRDogbGluayB0byBhIHNlcnZlciB0aGlzIGhlbHBl",
+  "ciB3YXMgbm90IGluc3RhbGxlZCBmcm9tOiAiICsgJHNjcmlwdDpzZXJ2ZXIpCiAgICB0aHJvdyAnVGhpcyBsaW5rIGRvZXMgbm90IGNvbWUgZnJvbSB0aGUg",
+  "U0FJTCBzZXJ2ZXIgdGhpcyBoZWxwZXIgd2FzIGluc3RhbGxlZCBmcm9tLiBJbnN0YWxsIFNBSUwgRm9ybSBIZWxwZXIgZnJvbSB0aGlzIFNBSUwgc2VydmVy",
+  "IGZpcnN0LicKICB9CiAgJHNjcmlwdDp0ZW5hbnQgPSAnJzsgaWYgKCRwYXJ0cy5MZW5ndGggLWdlIDMpIHsgJHNjcmlwdDp0ZW5hbnQgPSAkcGFydHNbMl0g",
+  "fQoKICAjIFZpZXcgb25seSAoZm91cnRoIHBhcnQgb2YgdGhlIGxpbmsgaXMgInZpZXciKTogZmV0Y2ggdGhlIGZpbGUgb25jZSwgb3BlbiBpdCByZWFkLW9u",
+  "bHksIHNlbmQgbm90aGluZyBiYWNrLgogIGlmICgkcGFydHMuTGVuZ3RoIC1nZSA0IC1hbmQgJHBhcnRzWzNdIC1lcSAndmlldycpIHsKICAgICR2aWV3Um9v",
+  "dCA9IEpvaW4tUGF0aCAkcm9vdCAndmlldycKICAgICMgQ29waWVzIHNob3duIGVhcmxpZXIgYXJlIHJlbW92ZWQgYWZ0ZXIgMTIgaG91cnMgKGEgY29weSBz",
+  "dGlsbCBvcGVuIGluIFdvcmQgb3IgRXhjZWwgaXMgbGVmdCBmb3IgbmV4dCB0aW1lKS4KICAgIGlmIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICR2aWV3Um9v",
+  "dCkgewogICAgICAkbGltaXQgPSAoR2V0LURhdGUpLkFkZEhvdXJzKC0xMikKICAgICAgZm9yZWFjaCAoJG9sZCBpbiBAKEdldC1DaGlsZEl0ZW0gLUxpdGVy",
+  "YWxQYXRoICR2aWV3Um9vdCAtRm9yY2UgfCBXaGVyZS1PYmplY3QgeyAkXy5MYXN0V3JpdGVUaW1lIC1sdCAkbGltaXQgfSkpIHsKICAgICAgICB0cnkgewog",
+  "ICAgICAgICAgZm9yZWFjaCAoJGYgaW4gQChHZXQtQ2hpbGRJdGVtIC1MaXRlcmFsUGF0aCAkb2xkLkZ1bGxOYW1lIC1Gb3JjZSkpIHsgdHJ5IHsgJGYuSXNS",
+  "ZWFkT25seSA9ICRmYWxzZSB9IGNhdGNoIHsgfSB9CiAgICAgICAgICBSZW1vdmUtSXRlbSAtTGl0ZXJhbFBhdGggJG9sZC5GdWxsTmFtZSAtUmVjdXJzZSAt",
+  "Rm9yY2UKICAgICAgICB9IGNhdGNoIHsgfQogICAgICB9CiAgICB9CiAgICAkaW5mbyA9IENhbGwgJ0dFVCcgJy9mb3JtLWhlbHBlci92aWV3JyAkbnVsbCAk",
+  "bnVsbCAkbnVsbAogICAgaWYgKCRpbmZvIC1ub3RtYXRjaCAnImZpbGVOYW1lIlxzKjpccyoiKFteIl0rKSInKSB7IHRocm93ICdTQUlMIGRpZCBub3Qgc2F5",
+  "IHdoaWNoIGZvcm0gdG8gc2hvdy4nIH0KICAgICRuYW1lID0gJG1hdGNoZXNbMV0KICAgIGlmICgkbmFtZSAtbm90bWF0Y2ggJ15bQS1aYS16MC05IC5fKClc",
+  "LV0rXC4oZG9jeHx4bHN4KSQnKSB7IHRocm93ICdTQUlMIHNlbnQgYSBmaWxlIG5hbWUgdGhhdCBjYW5ub3QgYmUgdXNlZC4nIH0KICAgICR3b3JrID0gSm9p",
+  "bi1QYXRoICR2aWV3Um9vdCAkc2NyaXB0OnNlc3Npb24uU3Vic3RyaW5nKDAsIDEyKQogICAgaWYgKC1ub3QgKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggJHdv",
+  "cmspKSB7IE5ldy1JdGVtIC1JdGVtVHlwZSBEaXJlY3RvcnkgLUZvcmNlICR3b3JrIHwgT3V0LU51bGwgfQogICAgJGZpbGUgPSBKb2luLVBhdGggJHdvcmsg",
+  "JG5hbWUKICAgIGlmIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRmaWxlKSB7IHRyeSB7IChHZXQtSXRlbSAtTGl0ZXJhbFBhdGggJGZpbGUpLklzUmVhZE9u",
+  "bHkgPSAkZmFsc2UgfSBjYXRjaCB7IH0gfQogICAgU2F5ICgiZmV0Y2hpbmcgZm9yIHZpZXcgIiArICRuYW1lKQogICAgW3ZvaWRdKENhbGwgJ0dFVCcgJy9m",
+  "b3JtLWhlbHBlci92aWV3LWZpbGUnICRudWxsICRmaWxlICRudWxsKQogICAgKEdldC1JdGVtIC1MaXRlcmFsUGF0aCAkZmlsZSkuSXNSZWFkT25seSA9ICR0",
+  "cnVlCiAgICBTYXkgKCJ2aWV3IGNvcHk6ICIgKyAkZmlsZSArICIgKCIgKyAoR2V0LUl0ZW0gLUxpdGVyYWxQYXRoICRmaWxlKS5MZW5ndGggKyAiIGJ5dGVz",
+  "LCByZWFkLW9ubHkpIikKICAgIGlmICgtbm90ICROb09wZW4pIHsgU3RhcnQtUHJvY2VzcyAtRmlsZVBhdGggJGZpbGU7IFNheSAnb3BlbmVkIHJlYWQtb25s",
+  "eScgfQogICAgU2F5ICdkb25lICh2aWV3IG9ubHk6IG5vdGhpbmcgaXMgc2VudCB0byBTQUlMKScKICAgIGV4aXQgMAogIH0KCiAgJGluZm8gPSBDYWxsICdH",
+  "RVQnICcvZm9ybS1oZWxwZXIvc2Vzc2lvbicgJG51bGwgJG51bGwgJG51bGwKICBpZiAoJGluZm8gLW5vdG1hdGNoICciZmlsZU5hbWUiXHMqOlxzKiIoW14i",
+  "XSspIicpIHsgdGhyb3cgJ1NBSUwgZGlkIG5vdCBzYXkgd2hpY2ggZm9ybSB0byBvcGVuLicgfQogICRuYW1lID0gJG1hdGNoZXNbMV0KICBpZiAoJG5hbWUg",
+  "LW5vdG1hdGNoICdeW0EtWmEtejAtOSAuXygpXC1dK1wuKGRvY3h8eGxzeCkkJykgeyB0aHJvdyAnU0FJTCBzZW50IGEgZmlsZSBuYW1lIHRoYXQgY2Fubm90",
+  "IGJlIHVzZWQuJyB9CgogICR3b3JrID0gSm9pbi1QYXRoIChKb2luLVBhdGggJHJvb3QgJ3dvcmsnKSAkc2NyaXB0OnNlc3Npb24uU3Vic3RyaW5nKDAsIDEy",
+  "KQogIGlmIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICR3b3JrKSB7IFJlbW92ZS1JdGVtIC1MaXRlcmFsUGF0aCAkd29yayAtUmVjdXJzZSAtRm9yY2UgfQog",
+  "IE5ldy1JdGVtIC1JdGVtVHlwZSBEaXJlY3RvcnkgLUZvcmNlICR3b3JrIHwgT3V0LU51bGwKICAkZmlsZSA9IEpvaW4tUGF0aCAkd29yayAkbmFtZQogIFNh",
+  "eSAoImZldGNoaW5nICIgKyAkbmFtZSkKICBbdm9pZF0oQ2FsbCAnR0VUJyAnL2Zvcm0taGVscGVyL2ZpbGUnICRudWxsICRmaWxlICRudWxsKQogICRzZW50",
+  "ID0gU2hhIChbSU8uRmlsZV06OlJlYWRBbGxCeXRlcygkZmlsZSkpCiAgU2F5ICgibG9jYWwgY29weTogIiArICRmaWxlICsgIiAoIiArIChHZXQtSXRlbSAt",
+  "TGl0ZXJhbFBhdGggJGZpbGUpLkxlbmd0aCArICIgYnl0ZXMpIikKICBpZiAoLW5vdCAkTm9PcGVuKSB7IFN0YXJ0LVByb2Nlc3MgLUZpbGVQYXRoICRmaWxl",
+  "OyBTYXkgJ29wZW5lZCBpbiB0aGUgZWRpdG9yJyB9CgogICRzYXdFZGl0b3IgPSAkZmFsc2U7ICRyZWZ1c2VkID0gJGZhbHNlOyAkdXBsb2FkcyA9IDA7ICRz",
+  "dGFydGVkID0gR2V0LURhdGU7ICRsYXN0QmVhdCA9IEdldC1EYXRlOyAkb2ZmbGluZSA9ICRmYWxzZQogIHdoaWxlICgkdHJ1ZSkgewogICAgU3RhcnQtU2xl",
+  "ZXAgLU1pbGxpc2Vjb25kcyAxNTAwCiAgICAjIFdvcmQgYW5kIEV4Y2VsIHB1dCBhbiBvd25lciBmaWxlICJ+JC4uLiIgYmVzaWRlIHRoZSBmb3JtIHdoaWxl",
+  "IGl0IGlzIG9wZW4uCiAgICAkZWRpdG9yT3BlbiA9IEAoR2V0LUNoaWxkSXRlbSAtTGl0ZXJhbFBhdGggJHdvcmsgLUZvcmNlIC1GaWx0ZXIgJ34kKicgLUVy",
+  "cm9yQWN0aW9uIFNpbGVudGx5Q29udGludWUpLkNvdW50IC1ndCAwCiAgICBpZiAoJGVkaXRvck9wZW4pIHsgJHNhd0VkaXRvciA9ICR0cnVlIH0KICAgIGlm",
+  "IChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRmaWxlKSB7CiAgICAgICRieXRlcyA9IFJlYWRTaGFyZWQgJGZpbGUKICAgICAgaWYgKCRieXRlcyAtYW5kICRi",
+  "eXRlcy5MZW5ndGggLWd0IDApIHsKICAgICAgICAkbm93ID0gU2hhICRieXRlcwogICAgICAgIGlmICgkbm93IC1uZSAkc2VudCkgewogICAgICAgICAgdHJ5",
+  "IHsKICAgICAgICAgICAgW3ZvaWRdKENhbGwgJ1BPU1QnICcvZm9ybS1oZWxwZXIvc2F2ZScgJGJ5dGVzICRudWxsIEB7ICdYLUZvcm0tRmlsZS1OYW1lJyA9",
+  "ICRuYW1lIH0pCiAgICAgICAgICAgICRzZW50ID0gJG5vdzsgJHVwbG9hZHMrKzsgJHJlZnVzZWQgPSAkZmFsc2UKICAgICAgICAgICAgaWYgKCRvZmZsaW5l",
+  "KSB7ICRvZmZsaW5lID0gJGZhbHNlOyBTYXkgJ1NBSUwgaXMgcmVhY2hhYmxlIGFnYWluJyB9CiAgICAgICAgICAgIFNheSAoInNhdmVkIHRvIFNBSUwgKCIg",
+  "KyAkYnl0ZXMuTGVuZ3RoICsgIiBieXRlcykiKQogICAgICAgICAgfSBjYXRjaCB7CiAgICAgICAgICAgICRjb2RlID0gUmVwbHlDb2RlICRfCiAgICAgICAg",
+  "ICAgIGlmICgkY29kZSAtZXEgNDA5IC1vciAkY29kZSAtZXEgNDAzKSB7CiAgICAgICAgICAgICAgIyBTQUlMIGhhcyBjbG9zZWQgdGhlIGZvcm0gKGNvbXBs",
+  "ZXRlZCwgYXBwcm92ZWQsIHdvcmsgb3JkZXIgc3VibWl0dGVkLCBzZXNzaW9uIGVuZGVkKTogZmluYWwuCiAgICAgICAgICAgICAgJHdoeSA9IFJlcGx5VGV4",
+  "dCAkXwogICAgICAgICAgICAgIGlmICgtbm90ICR3aHkpIHsgJHdoeSA9ICdUaGUgZm9ybSBjYW4gbm8gbG9uZ2VyIGJlIGNoYW5nZWQgaW4gU0FJTC4nIH0K",
+  "ICAgICAgICAgICAgICBTYXkgKCJSRUZVU0VEIGJ5IFNBSUwgKHJlcGx5ICIgKyAkY29kZSArICIpOiAiICsgJHdoeSkKICAgICAgICAgICAgICBpZiAoLW5v",
+  "dCAkcmVmdXNlZCkgewogICAgICAgICAgICAgICAgVGVsbCAoJHdoeSArICJgbmBuWW91ciBsYXN0IGNoYW5nZSB3YXMgTk9UIHNhdmVkIHRvIFNBSUwuIENs",
+  "b3NlIHRoaXMgZG9jdW1lbnQuIikgNDgKICAgICAgICAgICAgICAgIHRyeSB7IChHZXQtSXRlbSAtTGl0ZXJhbFBhdGggJGZpbGUpLklzUmVhZE9ubHkgPSAk",
+  "dHJ1ZSB9IGNhdGNoIHsgfQogICAgICAgICAgICAgIH0KICAgICAgICAgICAgICAkcmVmdXNlZCA9ICR0cnVlOyAkc2VudCA9ICRub3cgICAjIGRvIG5vdCBz",
+  "ZW5kIHRoZSBzYW1lIGNvbnRlbnQgYWdhaW4KICAgICAgICAgICAgfSBlbHNlaWYgKCRjb2RlIC1nZSA0MDAgLWFuZCAkY29kZSAtbHQgNTAwKSB7CiAgICAg",
+  "ICAgICAgICAgIyBTQUlMIGNvdWxkIG5vdCBhY2NlcHQgVEhJUyBzYXZlIChmb3IgZXhhbXBsZSB0aGUgZmlsZSB3YXMgc2F2ZWQgaW4gYW5vdGhlciBmb3Jt",
+  "YXQpLiBUaGUgdXNlciBjYW4gc2F2ZSBhZ2Fpbi4KICAgICAgICAgICAgICAkd2h5ID0gUmVwbHlUZXh0ICRfCiAgICAgICAgICAgICAgaWYgKC1ub3QgJHdo",
+  "eSkgeyAkd2h5ID0gJ1NBSUwgY291bGQgbm90IGFjY2VwdCB0aGlzIHNhdmUuJyB9CiAgICAgICAgICAgICAgU2F5ICgiUkVGVVNFRCBieSBTQUlMIChyZXBs",
+  "eSAiICsgJGNvZGUgKyAiKTogIiArICR3aHkpCiAgICAgICAgICAgICAgVGVsbCAoJHdoeSArICJgbmBuVGhpcyBzYXZlIHdhcyBOT1Qgc3RvcmVkIGluIFNB",
+  "SUwuIENvcnJlY3QgaXQgYW5kIHNhdmUgdGhlIGZvcm0gYWdhaW4uIikgNDgKICAgICAgICAgICAgICAkc2VudCA9ICRub3cgICAjIGRvIG5vdCBzZW5kIHRo",
+  "ZSBzYW1lIGNvbnRlbnQgYWdhaW47IHRoZSBuZXh0IHNhdmUgaXMgc2VudAogICAgICAgICAgICB9IGVsc2UgewogICAgICAgICAgICAgIGlmICgtbm90ICRv",
+  "ZmZsaW5lKSB7ICRvZmZsaW5lID0gJHRydWU7IFNheSAoImNvdWxkIG5vdCByZWFjaCBTQUlMLCB3aWxsIGtlZXAgdHJ5aW5nOiAiICsgJF8uRXhjZXB0aW9u",
+  "Lk1lc3NhZ2UpIH0KICAgICAgICAgICAgfQogICAgICAgICAgfQogICAgICAgIH0KICAgICAgfQogICAgfQogICAgaWYgKCgoR2V0LURhdGUpIC0gJGxhc3RC",
+  "ZWF0KS5Ub3RhbFNlY29uZHMgLWdlIDMwKSB7CiAgICAgICRsYXN0QmVhdCA9IEdldC1EYXRlCiAgICAgIHRyeSB7IFt2b2lkXShDYWxsICdHRVQnICcvZm9y",
+  "bS1oZWxwZXIvc2Vzc2lvbicgJG51bGwgJG51bGwgJG51bGwpIH0gY2F0Y2ggewogICAgICAgICRjb2RlID0gUmVwbHlDb2RlICRfCiAgICAgICAgaWYgKCRj",
+  "b2RlIC1nZSA0MDAgLWFuZCAkY29kZSAtbHQgNTAwIC1hbmQgLW5vdCAkcmVmdXNlZCkgewogICAgICAgICAgJHdoeSA9IFJlcGx5VGV4dCAkXzsgaWYgKC1u",
+  "b3QgJHdoeSkgeyAkd2h5ID0gJ1RoZSBlZGl0IHNlc3Npb24gaGFzIGVuZGVkIGluIFNBSUwuJyB9CiAgICAgICAgICBTYXkgKCJzZXNzaW9uIGVuZGVkIChy",
+  "ZXBseSAiICsgJGNvZGUgKyAiKTogIiArICR3aHkpCiAgICAgICAgICBUZWxsICgkd2h5ICsgImBuYG5GdXJ0aGVyIGNoYW5nZXMgd2lsbCBOT1QgYmUgc2F2",
+  "ZWQgdG8gU0FJTC4gQ2xvc2UgdGhpcyBkb2N1bWVudC4iKSA0OAogICAgICAgICAgdHJ5IHsgKEdldC1JdGVtIC1MaXRlcmFsUGF0aCAkZmlsZSkuSXNSZWFk",
+  "T25seSA9ICR0cnVlIH0gY2F0Y2ggeyB9CiAgICAgICAgICAkcmVmdXNlZCA9ICR0cnVlCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgICBpZiAoJHNhd0Vk",
+  "aXRvciAtYW5kIC1ub3QgJGVkaXRvck9wZW4pIHsgU2F5ICdlZGl0b3IgY2xvc2VkJzsgYnJlYWsgfQogICAgJGFnZSA9ICgoR2V0LURhdGUpIC0gJHN0YXJ0",
+  "ZWQpLlRvdGFsU2Vjb25kcwogICAgaWYgKC1ub3QgJHNhd0VkaXRvciAtYW5kIC1ub3QgJE5vT3BlbiAtYW5kICRhZ2UgLWd0IDkwMCkgeyBTYXkgJ3RoZSBl",
+  "ZGl0b3IgbmV2ZXIgb3BlbmVkIHRoZSBmb3JtOyBzdG9wcGluZyc7IGJyZWFrIH0KICAgIGlmICgkSWRsZUV4aXRTZWNvbmRzIC1ndCAwIC1hbmQgJGFnZSAt",
+  "Z3QgJElkbGVFeGl0U2Vjb25kcykgeyBTYXkgJ3N0b3BwaW5nIChhdXRvbWF0ZWQgY2hlY2spJzsgYnJlYWsgfQogIH0KICBTdGFydC1TbGVlcCAtTWlsbGlz",
+  "ZWNvbmRzIDgwMAogICMgT25lIGxhc3QgbG9vazogYSBzYXZlIG1hZGUgaW4gdGhlIG1vbWVudCBvZiBjbG9zaW5nLgogIGlmICgtbm90ICRyZWZ1c2VkIC1h",
+  "bmQgKFRlc3QtUGF0aCAtTGl0ZXJhbFBhdGggJGZpbGUpKSB7CiAgICAkYnl0ZXMgPSBSZWFkU2hhcmVkICRmaWxlCiAgICBpZiAoJGJ5dGVzIC1hbmQgJGJ5",
+  "dGVzLkxlbmd0aCAtZ3QgMCAtYW5kIChTaGEgJGJ5dGVzKSAtbmUgJHNlbnQpIHsKICAgICAgdHJ5IHsgW3ZvaWRdKENhbGwgJ1BPU1QnICcvZm9ybS1oZWxw",
+  "ZXIvc2F2ZScgJGJ5dGVzICRudWxsIEB7ICdYLUZvcm0tRmlsZS1OYW1lJyA9ICRuYW1lIH0pOyAkdXBsb2FkcysrOyBTYXkgJ2xhc3QgY2hhbmdlIHNhdmVk",
+  "IHRvIFNBSUwnIH0KICAgICAgY2F0Y2ggeyBTYXkgKCd0aGUgbGFzdCBjaGFuZ2UgY291bGQgbm90IGJlIHNhdmVkOiAnICsgJF8uRXhjZXB0aW9uLk1lc3Nh",
+  "Z2UpOyBUZWxsICdUaGUgbGFzdCBjaGFuZ2UgY291bGQgbm90IGJlIHNhdmVkIHRvIFNBSUwuIE9wZW4gdGhlIGZvcm0gYWdhaW4gZnJvbSBTQUlMIGFuZCBj",
+  "aGVjayBpdC4nIDQ4IH0KICAgIH0KICB9CiAgdHJ5IHsgW3ZvaWRdKENhbGwgJ1BPU1QnICcvZm9ybS1oZWxwZXIvZmluaXNoJyAkbnVsbCAkbnVsbCAkbnVs",
+  "bCkgfSBjYXRjaCB7IH0KICB0cnkgeyAoR2V0LUl0ZW0gLUxpdGVyYWxQYXRoICRmaWxlKS5Jc1JlYWRPbmx5ID0gJGZhbHNlIH0gY2F0Y2ggeyB9CiAgdHJ5",
+  "IHsgUmVtb3ZlLUl0ZW0gLUxpdGVyYWxQYXRoICR3b3JrIC1SZWN1cnNlIC1Gb3JjZTsgU2F5ICdsb2NhbCBjb3B5IHJlbW92ZWQnIH0gY2F0Y2ggeyBTYXkg",
+  "KCdjb3VsZCBub3QgcmVtb3ZlIHRoZSBsb2NhbCBjb3B5OiAnICsgJF8uRXhjZXB0aW9uLk1lc3NhZ2UpIH0KICBTYXkgKCJkb25lLiBzYXZlcyBzZW50IHRv",
+  "IFNBSUw6ICIgKyAkdXBsb2FkcykKfSBjYXRjaCB7CiAgJHdoeSA9IFJlcGx5VGV4dCAkXwogIGlmICgtbm90ICR3aHkpIHsgJHdoeSA9ICRfLkV4Y2VwdGlv",
+  "bi5NZXNzYWdlIH0KICBTYXkgKCJFUlJPUjogIiArICR3aHkpCiAgVGVsbCAoIlRoZSBmb3JtIGNvdWxkIG5vdCBiZSBvcGVuZWQuYG5gbiIgKyAkd2h5KSAx",
+  "NgogIGV4aXQgMQp9Cg=="
 ]);
 var formHelperInstallerTemplate = () => decode([
   "QGVjaG8gb2ZmCnJlbSBTQUlMIEZvcm0gSGVscGVyIC0gaW5zdGFsbGVyIGZvciB0aGlzIFdpbmRvd3MgdXNlciAobm8gYWRtaW5pc3RyYXRvciByaWdodHMg",
@@ -66539,6 +66654,9 @@ async function discardWorkOrderForm(req, res) {
 async function addWorkOrderFormCopy(req, res) {
   res.status(201).json(await formsOf(req, (await addCopy(req.params.wofuuid, woActor(req))).workOrderId));
 }
+async function removeWorkOrderFormCopy(req, res) {
+  res.json(await formsOf(req, (await removeCopy(req.params.wofuuid, woActor(req))).workOrderId));
+}
 async function approveWorkOrderForm(req, res) {
   const r = await decide(req.params.wofuuid, "approve", req.body?.remarks, woActor(req));
   res.json({ ...r, forms: await formsOf(req, r.workOrderId) });
@@ -66576,6 +66694,41 @@ async function openWorkOrderFormSession(req, res) {
   const { token, fileName } = await openSession(req.params.wofuuid, woActor(req));
   const tenant = String(req.tenantDomain || "");
   res.status(201).json({ launchUrl: `sailform://open?d=${base64url(`${origin}/technical/api|${token}|${tenant}`)}`, fileName });
+}
+var tenantOfUser = (req) => String(req.tenantDomain || "");
+var tenantOfHelper = (req) => {
+  const v = req.headers["x-form-tenant"];
+  return typeof v === "string" ? v.trim() : "";
+};
+async function viewLink(req, res, load) {
+  const origin = originOf(req);
+  if (!origin) return res.status(400).json({ error: "The address of this SAIL server could not be worked out." });
+  const tenant = tenantOfUser(req);
+  const { token, fileName } = await openViewTicket(tenant, load);
+  res.status(201).json({ launchUrl: `sailform://open?d=${base64url(`${origin}/technical/api|${token}|${tenant}|view`)}`, fileName });
+}
+async function viewWorkOrderForm(req, res) {
+  const who = woActor(req);
+  const id = req.params.wofuuid;
+  await viewLink(req, res, () => download(id, who));
+}
+async function viewRevision(req, res) {
+  const id = req.params.flruuid;
+  await viewLink(req, res, () => downloadRevision(id));
+}
+async function viewJobForm(req, res) {
+  const who = actor2(req);
+  const id = req.params.jfruuid;
+  await viewLink(req, res, () => download4(id, who));
+}
+async function helperView(req, res) {
+  res.json(describeView(sessionToken(req), tenantOfHelper(req)));
+}
+async function helperViewFile(req, res) {
+  const { buffer, contentType } = await captureTenantFromReq(req)(() => fetchViewFile(sessionToken(req), tenantOfHelper(req)));
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.send(buffer);
 }
 async function helperSession(req, res) {
   res.json(await captureTenantFromReq(req)(() => describe(sessionToken(req))));
@@ -66636,6 +66789,7 @@ router5.post("/form-library/groups", canCreate, asyncHandler(createGroup3));
 router5.put("/form-library/groups/:flguuid", canEdit, asyncHandler(renameGroup2));
 router5.delete("/form-library/groups/:flguuid", canDelete, asyncHandler(deleteGroup2));
 router5.get("/form-library/revisions/:flruuid/download", asyncHandler(downloadRevision2));
+router5.post("/form-library/revisions/:flruuid/view-sessions", asyncHandler(viewRevision));
 router5.get("/form-library/forms", asyncHandler(listForms3));
 router5.post("/form-library/forms", canCreate, formFile, asyncHandler(createForm3));
 router5.post("/form-library/forms/:fluuid/revisions", canEdit, formFile, asyncHandler(addRevision3));
@@ -66649,13 +66803,16 @@ router5.post("/jobs/:id/form-requirements", jobFormWrite, asyncHandler(addJobFor
 router5.put("/jobs/:id/form-requirements/:jfruuid", jobFormWrite, asyncHandler(configureJobForm));
 router5.delete("/jobs/:id/form-requirements/:jfruuid", jobFormWrite, asyncHandler(removeJobForm));
 router5.get("/job-form-requirements/:jfruuid/download", asyncHandler(downloadJobForm));
+router5.post("/job-form-requirements/:jfruuid/view-sessions", asyncHandler(viewJobForm));
 router5.get("/work-orders/:workOrderId/forms", asyncHandler(listWorkOrderForms2));
 router5.get("/work-order-forms/:wofuuid/download", asyncHandler(downloadWorkOrderForm));
+router5.post("/work-order-forms/:wofuuid/view-sessions", asyncHandler(viewWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/upload", formFile, asyncHandler(uploadWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/complete", asyncHandler(completeWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/reopen", asyncHandler(reopenWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/discard", asyncHandler(discardWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/copies", asyncHandler(addWorkOrderFormCopy));
+router5.post("/work-order-forms/:wofuuid/remove-copy", asyncHandler(removeWorkOrderFormCopy));
 router5.post("/work-order-forms/:wofuuid/approve", asyncHandler(approveWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/reject", asyncHandler(rejectWorkOrderForm));
 router5.post("/work-order-forms/:wofuuid/revoke", asyncHandler(revokeWorkOrderForm));
@@ -66666,6 +66823,8 @@ var helperBody = express2.raw({ type: "application/octet-stream", limit: FORM_LI
 router5.get("/form-helper/installer", formHelperTenantGuard, asyncHandler(helperInstaller));
 router5.get("/form-helper/script", formHelperTenantGuard, asyncHandler(helperScript));
 router5.get("/form-helper/session", formHelperTenantGuard, asyncHandler(helperSession));
+router5.get("/form-helper/view", formHelperTenantGuard, asyncHandler(helperView));
+router5.get("/form-helper/view-file", formHelperTenantGuard, asyncHandler(helperViewFile));
 router5.get("/form-helper/file", formHelperTenantGuard, asyncHandler(helperFile));
 router5.post("/form-helper/save", formHelperTenantGuard, helperBody, asyncHandler(helperSave));
 router5.post("/form-helper/finish", formHelperTenantGuard, asyncHandler(helperFinish));
@@ -71421,7 +71580,17 @@ async function readWorkOrderTablePage(q) {
   const rows = await listWorkOrders(q.vesselId, ids);
   const settings = await findAllPmsVesselSettings();
   const locks = new Map(settings.map((setting) => [setting.vesselId, setting.superintendentLockEnabled === true]));
-  return buildWorkOrderTablePage(rows, q, locks);
+  const page4 = buildWorkOrderTablePage(rows, q, locks);
+  try {
+    const { workOrdersWithFormAwaitingApproval: workOrdersWithFormAwaitingApproval2 } = await Promise.resolve().then(() => (init_workOrderFormApprovalService(), workOrderFormApprovalService_exports));
+    const waiting = await workOrdersWithFormAwaitingApproval2();
+    if (waiting.size > 0) {
+      page4.items = page4.items.map((row) => waiting.has(row.wouuid) || waiting.has(row.id) ? { ...row, formApprovalPending: true } : row);
+    }
+  } catch (error) {
+    console.error("[WorkOrders list] form approval mark skipped:", error?.message || error);
+  }
+  return page4;
 }
 
 // server/modules/work-orders/controllers/workOrderTableListController.ts
@@ -100604,7 +100773,7 @@ import { and as and47, desc as desc9, eq as eq54 } from "drizzle-orm";
 
 // server/modules/bulk-upload/services/classRegulatoryImport.ts
 init_schema();
-import { createHash as createHash14, randomUUID as randomUUID21 } from "node:crypto";
+import { createHash as createHash15, randomUUID as randomUUID21 } from "node:crypto";
 import { and as and45, eq as eq52, isNull as isNull10, or as or16, sql as sql50 } from "drizzle-orm";
 
 // shared/bulkImportTemplateFields.ts
@@ -100694,7 +100863,7 @@ var trimCharacters3 = "	\n\v\f\r \xA0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\
 var TTL = 60 * 60 * 1e3;
 var MAX_CACHED_BYTES = 64 * 1024 * 1024;
 var uuid3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var fingerprint = (value) => createHash14("sha256").update(JSON.stringify(value)).digest("hex");
+var fingerprint = (value) => createHash15("sha256").update(JSON.stringify(value)).digest("hex");
 var active2 = (table) => or16(isNull10(table.isDeleted), eq52(table.isDeleted, false));
 function assertOffice2(actor4) {
   if (!sectionHOfficeCanManage(actor4)) throw new ForbiddenError("Only an authorized Office user can import Classification & Regulatory Data.");
