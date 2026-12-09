@@ -255,8 +255,12 @@ async function cleanup() {
   check('vessel: the link says it was made from the work order form', shipSql(`SELECT created_from FROM work_order_links WHERE inherited_wo_id='${W4.wouuid}' AND is_deleted=false`) === 'wo_form');
 
   hr('B7. Submitted Master locks the batch; cancel releases it');
-  await submit(W1);
-  check('Master submitted', shipSql(`SELECT status FROM work_orders WHERE wouuid='${W1.wouuid}'`) === 'Pending Approval');
+  // Since stage 2 a Master cannot be submitted on its own (the batch submit is stage 3): the submitted
+  // state is set directly for this lock test.
+  const alone = await submit(W1);
+  check('the Master cannot be submitted on its own', alone.status === 400 && codeOf(alone) === 'BATCH_SUBMIT_AS_BATCH', alone.text.slice(0, 200));
+  shipQuiet(`UPDATE work_orders SET status='Pending Approval' WHERE wouuid='${W1.wouuid}';`);
+  check('Master in Pending Approval', shipSql(`SELECT status FROM work_orders WHERE wouuid='${W1.wouuid}'`) === 'Pending Approval');
   const n6 = await call(SHIP, 'POST', `/work-order-batches/${W1.id}/remove`, { workOrderId: W3.id }, THIRD);
   const n7 = await call(SHIP, 'POST', `/work-order-batches/${W1.id}/cancel`, {}, THIRD);
   check('a role with View only cannot remove a work order or cancel the batch', n6.status === 403 && n7.status === 403 && shipLinks(W1.wouuid).length === 2, `${n6.status} / ${n7.status}`);
@@ -268,7 +272,7 @@ async function cleanup() {
   check('the batch cannot be cancelled once the Master is submitted', l3.status === 400 && codeOf(l3) === 'BATCH_LOCKED', l3.text.slice(0, 250));
   const view = (await call(SHIP, 'GET', `/work-order-batches/of/${W1.id}`, undefined, CE)).json?.batch;
   check('the batch says it can no longer be changed, with the reason', view?.canChange === false && /waiting for approval/i.test(view?.cannotChangeReason ?? ''), JSON.stringify({ c: view?.canChange, r: view?.cannotChangeReason }));
-  await call(SHIP, 'PATCH', `/work-orders/${W1.id}`, { status: 'Rejected', approvalAction: 'rejected', rejectionComments: `${TAG} redo` }, CE);
+  shipQuiet(`UPDATE work_orders SET status='Due', was_rejected=true WHERE wouuid='${W1.wouuid}';`); // back to open, as after a rejection
   const c1 = await call(SHIP, 'POST', `/work-order-batches/${W1.id}/cancel`, {}, CE);
   check('after rejection the batch can be cancelled: both work orders released', c1.status === 200 && c1.json?.released === 2 && shipLinks(W1.wouuid).length === 0, c1.text.slice(0, 250));
   check('released work orders have no planned date again (they had none before)', (await planned(SHIP, W3)) === '' && (await planned(SHIP, W4)) === '', `${await planned(SHIP, W3)} / ${await planned(SHIP, W4)}`);
