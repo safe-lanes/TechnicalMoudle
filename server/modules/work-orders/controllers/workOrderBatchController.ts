@@ -107,3 +107,7 @@ export const decideBatchForms = (req: Request, res: Response) =>
 
 export const overrideBatchForms = (req: Request, res: Response) =>
   answer(res, async () => batchForms.overrideBatchForms(req.params.masterId, req.body ?? {}, formActorOf(req)));
+
+// One document for the whole batch.
+export const getBatchDocument = (req: Request, res: Response) =>
+  answer(res, async () => ({ document: await batch.getBatchDocument(req.params.workOrderId) }));

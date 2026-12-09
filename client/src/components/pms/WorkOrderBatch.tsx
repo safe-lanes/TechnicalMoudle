@@ -10,6 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Link2, Loader2, Search, Unlink, X } from "lucide-react";
+import { BatchPdfButton } from "@/components/pms/WorkOrderBatchPdf";
 
 export interface BatchWorkOrder {
   id: string; wouuid: string; workOrderNo: string | null; jobTitle: string | null;
@@ -321,6 +322,7 @@ export function LinkedWorkOrdersSection({ workOrderId, workOrderNo, isOpen, onOp
 
   return (
     <div className="space-y-3" data-testid={`panel-linked-${batch.role}`}>
+      <div className="flex justify-end"><BatchPdfButton workOrderId={workOrderId} /></div>
       <div className="text-sm text-gray-700">
         {batch.role === "master" ? (
           <>This is the <BatchRoleBadge role="master" className="mx-1" /> work order of a batch. Its completion record is filled once and copied to the Inherited work orders below.</>

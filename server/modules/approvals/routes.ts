@@ -6,7 +6,7 @@
  * and mutate their OWN rows.
  */
 import { Router } from 'express';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, like, or } from 'drizzle-orm';
 import { asyncHandler } from '../shared/middleware';
 import type { AuthenticatedRequest } from '../../middleware/auth';
 import { requireRole } from '../../middleware/auth';
@@ -26,6 +26,20 @@ const db = () => {
   return ctx ? ctx.db : getPostgresClient().db;
 };
 const me = (req: AuthenticatedRequest): string => req.user?.userUuid ?? 'anonymous';
+/**
+ * Work Order Batching (10-Dec-2026): a rank is not stored on the user record, so a notice for "the approver"
+ * is addressed to the rank on the vessel (rank:<vessel>:<rank>). Whoever is logged in with that rank sees it.
+ * Without a vessel on the user (a vessel installation serves one vessel) the rank matches on any vessel.
+ */
+const mine = (req: AuthenticatedRequest) => {
+  const user = req.user as { userUuid?: string; rank_name?: string | null; vesselId?: string | null } | undefined;
+  const rank = String(user?.rank_name ?? '').trim().toLowerCase().replace(/[%_\\]/g, '');
+  const own = eq(approvalNotifications.userUuid, me(req));
+  if (!rank) return own;
+  return user?.vesselId
+    ? or(own, eq(approvalNotifications.userUuid, `rank:${user.vesselId}:${rank}`))!
+    : or(own, like(approvalNotifications.userUuid, `rank:%:${rank}`))!;
+};
 
 const router = Router();
 
@@ -38,11 +52,10 @@ router.get('/approvals/config', asyncHandler(async (_req, res) => {
 
 // GET /approvals/notifications?unread=1 — newest first, capped
 router.get('/approvals/notifications', asyncHandler(async (req, res) => {
-  const userUuid = me(req as AuthenticatedRequest);
   const unreadOnly = String(req.query.unread ?? '') === '1';
   const where = unreadOnly
-    ? and(eq(approvalNotifications.userUuid, userUuid), isNull(approvalNotifications.readAt))
-    : eq(approvalNotifications.userUuid, userUuid);
+    ? and(mine(req as AuthenticatedRequest), isNull(approvalNotifications.readAt))
+    : mine(req as AuthenticatedRequest);
   const rows = await db().select().from(approvalNotifications).where(where)
     .orderBy(desc(approvalNotifications.createdAt)).limit(50);
   res.json(rows);
@@ -106,26 +119,23 @@ router.get('/approvals/withdrawals', asyncHandler(withdrawalCtrl.listWithdrawals
 
 // GET /approvals/notifications/count — unread badge
 router.get('/approvals/notifications/count', asyncHandler(async (req, res) => {
-  const userUuid = me(req as AuthenticatedRequest);
   const rows = await db().select({ id: approvalNotifications.id }).from(approvalNotifications)
-    .where(and(eq(approvalNotifications.userUuid, userUuid), isNull(approvalNotifications.readAt)));
+    .where(and(mine(req as AuthenticatedRequest), isNull(approvalNotifications.readAt)));
   res.json({ count: rows.length });
 }));
 
 // PATCH /approvals/notifications/:anuuid/read — own rows only
 router.patch('/approvals/notifications/:anuuid/read', asyncHandler(async (req, res) => {
-  const userUuid = me(req as AuthenticatedRequest);
   const updated = await db().update(approvalNotifications).set({ readAt: new Date() })
-    .where(and(eq(approvalNotifications.anuuid, req.params.anuuid), eq(approvalNotifications.userUuid, userUuid), isNull(approvalNotifications.readAt)))
+    .where(and(eq(approvalNotifications.anuuid, req.params.anuuid), mine(req as AuthenticatedRequest), isNull(approvalNotifications.readAt)))
     .returning({ anuuid: approvalNotifications.anuuid });
   res.json({ success: true, updated: updated.length });
 }));
 
 // POST /approvals/notifications/read-all
 router.post('/approvals/notifications/read-all', asyncHandler(async (req, res) => {
-  const userUuid = me(req as AuthenticatedRequest);
   const updated = await db().update(approvalNotifications).set({ readAt: new Date() })
-    .where(and(eq(approvalNotifications.userUuid, userUuid), isNull(approvalNotifications.readAt)))
+    .where(and(mine(req as AuthenticatedRequest), isNull(approvalNotifications.readAt)))
     .returning({ anuuid: approvalNotifications.anuuid });
   res.json({ success: true, updated: updated.length });
 }));

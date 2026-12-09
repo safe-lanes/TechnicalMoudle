@@ -296,6 +296,9 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
     warnings.push(...await copyB1Documents(master, wo, body, b1Links, actor));
   }
   await auditBatch(master, 'batch_submitted', actor, { workOrders: submitted.map((s) => s.workOrderNo ?? s.workOrderId) });
+  // One notification per batch, to the approver (never blocks the submit).
+  { const { notifyBatchSubmitted } = await import('./workOrderBatchNotifyService');
+    void notifyBatchSubmitted(master.wouuid, [...skipped, ...submitted].map((s) => s.workOrderNo ?? s.workOrderId), actor); }
   return { submitted, skipped, masterStatus: 'Pending Approval', warnings };
 }
 
@@ -486,6 +489,7 @@ export async function decideBatch(
   const okNos = (a: 'approve' | 'reject') => results.filter((r) => r.ok && r.action === a).map((r) => r.workOrderNo ?? r.workOrderId);
   if (okNos('approve').length > 0) await auditBatch(master, 'batch_approved', actor, { workOrders: okNos('approve') });
   if (okNos('reject').length > 0) await auditBatch(master, 'batch_rejected', actor, { workOrders: okNos('reject'), masterRejected });
+  { const { notifyBatchDecided } = await import('./workOrderBatchNotifyService'); void notifyBatchDecided(master.wouuid, results, 'approval', actor); }
   return { results, masterRejected };
 }
 
@@ -531,6 +535,7 @@ export async function decideBatchOfficeReview(
   const okNos = (a: 'approve' | 'reject') => results.filter((r) => r.ok && r.action === a).map((r) => r.workOrderNo ?? r.workOrderId);
   if (okNos('approve').length > 0) await auditBatch(master, 'batch_office_review_approved', actor, { workOrders: okNos('approve') });
   if (okNos('reject').length > 0) await auditBatch(master, 'batch_office_review_rejected', actor, { workOrders: okNos('reject') });
+  { const { notifyBatchDecided } = await import('./workOrderBatchNotifyService'); void notifyBatchDecided(master.wouuid, results, 'office_review', actor); }
   return { results };
 }
 

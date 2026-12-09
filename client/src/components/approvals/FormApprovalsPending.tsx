@@ -11,6 +11,8 @@ interface RunningFormApproval {
   wofuuid: string; workOrderId: string; formId: string; formName: string; vesselId: string;
   canAct: boolean; overridden: boolean; waitingSince: string | null;
   workOrderNo?: string | null; component?: string | null; jobTitle?: string | null; dueDate?: string | null;
+  // Work Order Batching: the server lists the approvals of one batch together, the Master first.
+  batchRole?: string | null; batchMasterId?: string | null; batchMasterWouuid?: string | null; batchMasterNo?: string | null;
 }
 
 const dueText = (iso?: string | null) => { if (!iso) return "—"; const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).replace(/ /g, "-"); };
@@ -43,8 +45,17 @@ export default function FormApprovalsPending({ enabled = true }: { enabled?: boo
         <th className="px-4 font-semibold">Waiting</th><th className="px-4 font-semibold">Actions</th>
       </tr></thead>
       <tbody className="divide-y bg-white">
-        {mine.map((r) => { const w = waited(r.waitingSince); return <tr key={r.wofuuid} className="h-12 hover:bg-gray-50" data-testid={`row-form-approval-${r.formId}`}>
+        {mine.map((r, i) => { const w = waited(r.waitingSince);
+          const firstOfBatch = !!r.batchMasterWouuid && (i === 0 || mine[i - 1].batchMasterWouuid !== r.batchMasterWouuid);
+          const inBatch = mine.filter((x) => x.batchMasterWouuid && x.batchMasterWouuid === r.batchMasterWouuid).length;
+          return [firstOfBatch && <tr key={`batch-${r.batchMasterWouuid}`} className="h-9 bg-indigo-50" data-testid={`row-form-approval-batch-${r.batchMasterNo}`}>
+            <td colSpan={8} className="px-4 text-[12px] text-indigo-900">
+              <span className="font-semibold">Batch of Master {r.batchMasterNo || "work order"}</span> — {inBatch} form {inBatch === 1 ? "copy" : "copies"} waiting.{" "}
+              <button type="button" className="text-[#1976d2] hover:underline" onClick={() => setLocation(`/pms/work-order/${r.batchMasterId}`)} data-testid={`link-form-approval-batch-${r.batchMasterNo}`}>Open the Master to approve them together</button>
+            </td>
+          </tr>, <tr key={r.wofuuid} className="h-12 hover:bg-gray-50" data-testid={`row-form-approval-${r.formId}`}>
           <td className="px-4"><span className="inline-flex items-center rounded bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-800">Form Approval</span>
+            {r.batchRole && <span className="ml-2 rounded border border-indigo-300 px-1.5 py-0.5 text-[10px] text-indigo-700">{r.batchRole === 'master' ? 'MASTER' : 'INHERITED'}</span>}
             {r.overridden && <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-700">Overridden</span>}</td>
           <td className="px-4"><button type="button" className="text-[#1976d2] hover:underline" onClick={() => open(r)} data-testid={`link-form-approval-wo-${r.formId}`}>{r.workOrderNo || "Open work order"}</button></td>
           <td className="px-4">{r.component || "—"}</td>
@@ -53,7 +64,7 @@ export default function FormApprovalsPending({ enabled = true }: { enabled?: boo
           <td className="px-4">{dueText(r.dueDate)}</td>
           <td className={`px-4 ${w.late ? "font-semibold text-amber-700" : ""}`}>{w.text}</td>
           <td className="px-4"><button type="button" title="Open work order to review the form" aria-label="Open work order" className="text-gray-600 hover:text-[#1976d2]" onClick={() => open(r)}><Eye className="h-4 w-4" /></button></td>
-        </tr>; })}
+        </tr>]; })}
       </tbody>
     </table>
   </div>;

@@ -293,6 +293,9 @@ async function cleanup() {
   const w2Permit = wofOf(W2, P);
   const req1 = await waitFor(async () => { await syncShip(); return pendingReq(w2Permit); });
   check('office: the completed copy arrived and its approval request is running', !!req1, req1);
+  const running = ((await call(SHORE, 'GET', '/form-approvals/running', undefined, USER_A)).json ?? []) as any[];
+  const mineRow = running.find((r) => r.wofuuid === w2Permit);
+  check('office dashboard list: the form approval carries its batch (Inherited, the Master number)', mineRow?.batchRole === 'inherited' && mineRow?.batchMasterNo === M.no && mineRow?.batchMasterId === M.id, mineRow);
   const ov = await batchForms(SHORE, USER_A);
   check('office: the reviewer sees the copies of the batch in one place, one waiting', ov?.awaitingApproval === 1 && copyOf(group(ov, P), W2)?.canDecide === true && copyOf(group(ov, P), W2)?.overridden === true && ov?.canChange === false, [ov?.awaitingApproval, copyOf(group(ov, P), W2)]);
   const officeBytes = await bytes(SHORE, `/work-order-forms/${w2Permit}/download`, USER_A);

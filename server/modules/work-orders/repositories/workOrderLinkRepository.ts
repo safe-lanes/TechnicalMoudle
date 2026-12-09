@@ -66,3 +66,14 @@ export async function findActiveAll(): Promise<WorkOrderLink[]> {
   const db = await getDb();
   return db.select().from(workOrderLinks).where(eq(workOrderLinks.isDeleted, false));
 }
+
+/** Users whose own record carries this rank (designation) and who are assigned to the vessel. Often empty: the rank normally comes with the login. */
+export async function findUserIdsByDesignation(rank: string, vesselId: string): Promise<string[]> {
+  const db = await getDb();
+  const { masterUsers, masterUserVessels } = await import('@shared/schema');
+  const { sql } = await import('drizzle-orm');
+  const rows = await db.select({ id: masterUsers.id }).from(masterUsers)
+    .innerJoin(masterUserVessels, and(eq(masterUserVessels.userUuid, masterUsers.id), eq(masterUserVessels.vesselId, vesselId), eq(masterUserVessels.isActive, true)))
+    .where(and(sql`lower(trim(${masterUsers.designation})) = ${rank.trim().toLowerCase()}`, eq(masterUsers.isDeleted, false)));
+  return rows.map((r: { id: string }) => r.id);
+}

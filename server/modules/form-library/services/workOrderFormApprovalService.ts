@@ -301,7 +301,8 @@ export async function listRunning(actor: Actor) {
   if (!gw.isApprovalEngineAvailable()) return [];
   const scope = gw.techScope(FORM_APPROVAL_SCREEN_ID);
   const out: Array<{ wofuuid: string; workOrderId: string; formId: string; formName: string; vesselId: string; canAct: boolean; overridden: boolean; waitingSince: string | null;
-    workOrderNo: string | null; component: string | null; jobTitle: string | null; dueDate: string | null }> = [];
+    workOrderNo: string | null; component: string | null; jobTitle: string | null; dueDate: string | null;
+    batchRole?: string | null; batchMasterId?: string | null; batchMasterWouuid?: string | null; batchMasterNo?: string | null }> = [];
   for (const r of (await gw.listPendingEngineRequests()).filter((x) => x.scope.moduleId === scope.moduleId && x.scope.screenId === scope.screenId)) {
     const row = await woRepo.getWorkOrderForm(r.subjectRef);
     if (!row) continue;
@@ -311,5 +312,13 @@ export async function listRunning(actor: Actor) {
       canAct: gw.approvalActorCanDecide(r, actor.userUuid, actor.role).canDecide, overridden: !!row.overrideAt, waitingSince: r.submittedAt ?? null,
       workOrderNo: wo?.workOrderNo ?? null, component: wo?.component ?? null, jobTitle: wo?.jobTitle ?? null, dueDate: wo?.dueDate ?? null });
   }
+  // Work Order Batching: the approvals of one batch are listed together, under their Master.
+  try {
+    const { batchOfWorkOrders } = await import('../../work-orders/services/workOrderBatchService');
+    const marks = await batchOfWorkOrders(out.map((r) => r.workOrderId));
+    for (const r of out) Object.assign(r, marks.get(r.workOrderId) ?? {});
+    out.sort((a, b) => String(a.batchMasterWouuid ?? `~${a.workOrderId}`).localeCompare(String(b.batchMasterWouuid ?? `~${b.workOrderId}`))
+      || Number(b.batchRole === 'master') - Number(a.batchRole === 'master'));
+  } catch (e) { console.error('[form-approval] batch marks skipped:', e); }
   return out;
 }

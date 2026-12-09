@@ -81,7 +81,7 @@ export const NotificationBell: React.FC = () => {
   // ── Approval notifications (Phase 2 follow-up — Sahil: in-app + email) ──
   // Per-user inbox rows written by the approval engine's notifier on shore. Fail-soft:
   // on ships / errors these return empty and only the alerts section renders, as before.
-  interface ApprovalNotification { anuuid: string; kind: 'pending-approval' | 'approved' | 'returned' | 'stalled-no-approver' | 'withdrawn' | 'approval-reminder'; title: string; readAt: string | null; createdAt: string; }
+  interface ApprovalNotification { anuuid: string; kind: 'pending-approval' | 'approved' | 'returned' | 'stalled-no-approver' | 'withdrawn' | 'approval-reminder'; title: string; readAt: string | null; createdAt: string; screenId?: string; subjectRef?: string; }
   // F1 fix: key the query on the authenticated user's UUID and gate with `enabled`.
   // The server scopes these rows by req.user.userUuid (forwarded x-user-id header). On a
   // fresh page load this bell's child effect runs BEFORE AuthProvider's setActiveIdentity,
@@ -198,7 +198,11 @@ export const NotificationBell: React.FC = () => {
                     key={r.anuuid}
                     className={cn('px-4 py-3 border-b border-gray-50 hover:bg-gray-50 transition-colors cursor-pointer', !r.readAt && 'bg-blue-50/40')}
                     style={{ opacity: r.readAt ? 0.6 : 1 }}
-                    onClick={() => { if (!r.readAt) approvalMarkRead.mutate(r.anuuid); }}
+                    onClick={() => {
+                      if (!r.readAt) approvalMarkRead.mutate(r.anuuid);
+                      // Work Order Batching: a batch notice opens the Master work order.
+                      if (r.screenId === 'pms-wo-batch' && r.subjectRef) { setIsOpen(false); setLocation(`/pms/work-order/${r.subjectRef}`); }
+                    }}
                     data-testid={`approval-notification-${r.anuuid}`}
                   >
                     <div className="flex items-start gap-2">

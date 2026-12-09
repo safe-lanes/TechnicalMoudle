@@ -101,7 +101,7 @@ export async function auditBatch(master: WorkOrder, action: string, actor: Batch
       userId: actor.name ?? actor.uuid ?? 'system', source: 'web_ui',
       vesselCode: master.vesselId ?? null, componentCode: master.componentCode ?? null,
       fieldName: null, oldValue: null, newValue: null,
-      payload: { masterWorkOrderNo: master.workOrderNo ?? null, ...payload },
+      payload: { masterWorkOrderNo: master.workOrderNo ?? null, actorUuid: actor.uuid ?? null, ...payload },
     });
   } catch (e) { console.error('[work-order-batch] audit entry failed:', e); }
 }
@@ -399,4 +399,56 @@ export async function withBatchNote(wouuid: string | null | undefined, remarks: 
     const note = `Completed together with Master ${(master as WorkOrder | undefined)?.workOrderNo ?? 'work order'}`;
     return remarks && remarks !== 'Completed on time' ? `${note}. ${remarks}` : note;
   } catch { return remarks; }
+}
+
+/** For a set of work orders (wouuid): the batch each one is in (role, the Master's id and number). */
+export async function batchOfWorkOrders(wouuids: string[]): Promise<Map<string, { batchRole: BatchRole; batchMasterId: string; batchMasterWouuid: string; batchMasterNo: string | null }>> {
+  const out = new Map<string, { batchRole: BatchRole; batchMasterId: string; batchMasterWouuid: string; batchMasterNo: string | null }>();
+  const unique = Array.from(new Set(wouuids.filter(Boolean)));
+  if (unique.length === 0) return out;
+  const touching = await links.findActiveTouching(unique);
+  const masters = new Map<string, WorkOrder | undefined>();
+  for (const l of touching) if (!masters.has(l.masterWoId)) masters.set(l.masterWoId, (await repo.findById(l.masterWoId)) as WorkOrder | undefined);
+  for (const l of touching) {
+    const m = masters.get(l.masterWoId);
+    const base = { batchMasterId: m?.id ?? l.masterWoId, batchMasterWouuid: l.masterWoId, batchMasterNo: m?.workOrderNo ?? null };
+    if (unique.includes(l.masterWoId)) out.set(l.masterWoId, { ...base, batchRole: 'master' });
+    if (unique.includes(l.inheritedWoId)) out.set(l.inheritedWoId, { ...base, batchRole: 'inherited' });
+  }
+  return out;
+}
+
+// ── One document for the whole batch (Ghazi, 9-Dec-2026: summary plus the full forms) ──────────
+
+export interface BatchDocumentWorkOrder {
+  role: BatchRole; workOrder: Record<string, unknown>;
+  forms: Array<{ formId: string; formName: string; section: string; whenNeeded: string; state: string; approvalStatus: string }>;
+  documents: Array<{ documentType: string; fileName: string }>;
+}
+export interface BatchDocument { vesselName: string | null; generatedAt: string; master: BatchDocumentWorkOrder; members: BatchDocumentWorkOrder[] }
+
+/** Everything the batch document prints: the full record of the Master and of every Inherited work order. */
+export async function getBatchDocument(woRef: string): Promise<BatchDocument | null> {
+  const wo = await mustFind(woRef);
+  const touching = await links.findActiveTouching([wo.wouuid]);
+  if (touching.length === 0) return null;
+  const masterId = touching.find((l) => l.masterWoId === wo.wouuid)?.masterWoId ?? touching[0].masterWoId;
+  const master = (masterId === wo.wouuid ? wo : await repo.findById(masterId)) as WorkOrder | undefined;
+  if (!master) return null;
+  const formRows = await import('../../form-library/repositories/workOrderFormRepository');
+  const docs = await import('./woDocumentService');
+  const one = async (w: WorkOrder, role: BatchRole): Promise<BatchDocumentWorkOrder> => {
+    const forms = (await formRows.listWorkOrderForms(w.wouuid).catch(() => [])).filter((f) => !f.isDeleted)
+      .map((f) => ({ formId: f.formId, formName: f.formName, section: f.section, whenNeeded: f.whenNeeded, state: f.state, approvalStatus: f.approvalStatus }));
+    const documents = (await docs.listDocuments(w.wouuid).catch(() => [])).filter((d) => !d.isDeleted).map((d) => ({ documentType: d.documentType, fileName: d.fileName }));
+    return { role, workOrder: w as unknown as Record<string, unknown>, forms, documents };
+  };
+  const members: BatchDocumentWorkOrder[] = [];
+  for (const link of await links.findActiveByMaster(master.wouuid)) {
+    const m = await repo.findById(link.inheritedWoId);
+    if (m && !(m as { isDeleted?: boolean | null }).isDeleted) members.push(await one(m as WorkOrder, 'inherited'));
+  }
+  let vesselName: string | null = null;
+  try { vesselName = master.vesselId ? ((await repo.getStorage().getVessel(master.vesselId)) as { name?: string } | undefined)?.name ?? null : null; } catch { /* name only */ }
+  return { vesselName, generatedAt: new Date().toISOString(), master: await one(master, 'master'), members };
 }
