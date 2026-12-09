@@ -33,10 +33,6 @@
   scrollbar-color: #cbd5e1 transparent;
 }
 
-.sidebar-menu-scroll {
-  scrollbar-gutter: stable;
-}
-
 /* QA Screen Marker Badges - Force visibility */
 .marker-badge {
   display: inline-flex !important;
