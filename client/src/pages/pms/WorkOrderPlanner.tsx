@@ -41,6 +41,8 @@ import { pdfReportGenerator } from "@/lib/pdfReportGenerator";
 import { format } from "date-fns";
 import { PlannerDateInput } from "@/components/pms/PlannerDateInput";
 import { formatPlannerDueInfo } from "@/lib/plannerDatePresentation";
+import { BatchRoleBadge, ManageBatchDialog, batchErrorText, refreshBatchViews } from "@/components/pms/WorkOrderBatch";
+import { Layers } from "lucide-react";
 
 interface PlannerItem {
   jobId: string;
@@ -58,6 +60,13 @@ interface PlannerItem {
   woNo: string | null;
   woStatus: string | null;
   plannedDate: string | null;
+  woId?: string | null;
+  wouuid?: string | null;
+  woDepartment?: string | null;
+  batchRole?: "master" | "inherited" | null;
+  batchMasterId?: string | null;
+  batchMasterNo?: string | null;
+  batchSize?: number | null;
 }
 
 interface PlannerResponse {
@@ -148,6 +157,12 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
   const [selectedRank, setSelectedRank] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [plannerStateFilter, setPlannerStateFilter] = useState("all");
+  // Work Order Batching: Batch filter, Create Batch window, Manage Batch window.
+  const [batchFilter, setBatchFilter] = useState("all");
+  const [createBatchOpen, setCreateBatchOpen] = useState(false);
+  const [batchMasterChoice, setBatchMasterChoice] = useState<string | null>(null);
+  const [createBatchError, setCreateBatchError] = useState<string | null>(null);
+  const [manageBatchFor, setManageBatchFor] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
 
@@ -233,8 +248,15 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
     } else if (plannerStateFilter === "planned") {
       result = result.filter(item => !!item.plannedDate);
     }
+    if (batchFilter === "in-batch") {
+      result = result.filter(item => !!item.batchRole);
+    } else if (batchFilter === "master") {
+      result = result.filter(item => item.batchRole === "master");
+    } else if (batchFilter === "not-in-batch") {
+      result = result.filter(item => !item.batchRole);
+    }
     return result;
-  }, [rawItems, plannerStateFilter]);
+  }, [rawItems, plannerStateFilter, batchFilter]);
 
   const sortedItems = useMemo(() => {
     if (!sortField) return filteredItems;
@@ -246,7 +268,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [queryParams, plannerStateFilter, sortField, sortDirection]);
+  }, [queryParams, plannerStateFilter, batchFilter, sortField, sortDirection]);
 
   useEffect(() => {
     if (totalPages > 0 && currentPage > totalPages) {
@@ -262,7 +284,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
   useEffect(() => {
     setSelectedKeys(new Set());
     setBulkDate("");
-  }, [queryParams, plannerStateFilter]);
+  }, [queryParams, plannerStateFilter, batchFilter]);
 
   const savePlannedDateMutation = useMutation({
     mutationFn: async ({ jobId, componentId, plannedDate }: { jobId: string; componentId: string; plannedDate: string | null }) => {
@@ -390,6 +412,33 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
     setShowOverwriteDialog(false);
     setOverwriteContext(null);
   };
+
+  // ── Work Order Batching: Create Batch from the selected rows ──
+  const selectedPlannerItems = useMemo(
+    () => sortedItems.filter(item => selectedKeys.has(itemKey(item))),
+    [sortedItems, selectedKeys],
+  );
+  const batchable = selectedPlannerItems.filter(item => !!item.wouuid);
+  const openCreateBatch = () => {
+    const existingMaster = batchable.find(item => item.batchRole === "master");
+    setBatchMasterChoice(existingMaster?.wouuid ?? batchable[0]?.wouuid ?? null);
+    setCreateBatchError(null);
+    setCreateBatchOpen(true);
+  };
+  const createBatchMutation = useMutation({
+    mutationFn: async () => {
+      const others = batchable.filter(item => item.wouuid !== batchMasterChoice).map(item => item.wouuid);
+      const response = await apiRequest("POST", "/technical/api/work-order-batches", { masterId: batchMasterChoice, workOrderIds: others, source: "planner" });
+      return response.json();
+    },
+    onSuccess: (res) => {
+      refreshBatchViews();
+      setCreateBatchOpen(false);
+      setSelectedKeys(new Set());
+      toast({ title: "Batch created", description: `Master ${res?.batch?.master?.workOrderNo ?? ""} with ${res?.batch?.members?.length ?? 0} Inherited work order${res?.batch?.members?.length === 1 ? "" : "s"}` });
+    },
+    onError: (error) => setCreateBatchError(batchErrorText(error)),
+  });
 
   const handleExportExcel = async () => {
     try {
@@ -591,6 +640,29 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
       },
     },
     {
+      headerName: 'Batch',
+      field: 'batchRole',
+      width: 150,
+      flex: 0,
+      sortable: false,
+      cellRenderer: (params: any) => {
+        const item = params.data;
+        if (!item?.batchRole) return <span className="text-gray-400">—</span>;
+        return (
+          <button
+            type="button"
+            className="flex items-center gap-1.5 hover:underline text-left"
+            title={item.batchRole === "master" ? `Master of a batch of ${item.batchSize} work orders. Click to manage.` : `Inherited work order of ${item.batchMasterNo ?? "a Master"}. Click to see the batch.`}
+            onClick={() => setManageBatchFor(item.wouuid)}
+            data-testid={`button-manage-batch-${item._globalIdx}`}
+          >
+            <BatchRoleBadge role={item.batchRole} />
+            <span className="text-xs text-gray-500">{item.batchRole === "master" ? `${item.batchSize} WOs` : "Manage"}</span>
+          </button>
+        );
+      },
+    },
+    {
       headerName: 'Planned Date',
       field: 'plannedDate',
       minWidth: 200,
@@ -602,11 +674,11 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         if (!item) return null;
         const isPlanned = !!item.plannedDate;
         return (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title={item.batchRole === "inherited" ? `Follows the planned date of the Master work order ${item.batchMasterNo ?? ""}` : undefined}>
             <PlannerDateInput
               value={item.plannedDate || ""}
               onChange={(value) => handlePlannedDateChange(item, value)}
-              disabled={!item.componentId}
+              disabled={!item.componentId || item.batchRole === "inherited"}
               className="text-sm border border-gray-300 dark:border-gray-600 rounded px-2 py-1 flex-1 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 disabled:opacity-50 disabled:cursor-not-allowed"
               containerClassName="flex-1 min-w-0"
               aria-label={`Planned date for ${item.jobTitle}`}
@@ -629,6 +701,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
     setSelectedRank("all");
     setSearchTerm("");
     setPlannerStateFilter("all");
+    setBatchFilter("all");
     setSortField(null);
     setSortDirection("asc");
     setSelectedKeys(new Set());
@@ -746,6 +819,21 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
           </Select>
         </div>
 
+        <div className="flex items-center gap-1.5">
+          <span className="text-sm font-medium text-gray-600">Batch:</span>
+          <Select value={batchFilter} onValueChange={setBatchFilter}>
+            <SelectTrigger className="w-36" data-testid="select-planner-batch">
+              <SelectValue placeholder="All" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All</SelectItem>
+              <SelectItem value="in-batch">In a batch</SelectItem>
+              <SelectItem value="master">Master only</SelectItem>
+              <SelectItem value="not-in-batch">Not in a batch</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
         <div className="relative flex-1 max-w-xs">
           <Search className="absolute left-2.5 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
@@ -799,6 +887,18 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
               Apply Planned Date
             </Button>
           </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={openCreateBatch}
+            disabled={selectedKeys.size < 2}
+            title={selectedKeys.size < 2 ? "Select at least two rows to make a batch" : "Complete the selected work orders together"}
+            className="border-indigo-300 text-indigo-700 hover:bg-indigo-50"
+            data-testid="button-create-batch"
+          >
+            <Layers className="h-4 w-4 mr-1" />
+            Create Batch
+          </Button>
           <Button
             variant="ghost"
             size="sm"
@@ -883,6 +983,70 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
           )}
         </>
       )}
+
+      <Dialog open={createBatchOpen} onOpenChange={setCreateBatchOpen}>
+        <DialogContent className="sm:max-w-2xl" data-testid="dialog-create-batch">
+          <DialogHeader>
+            <DialogTitle>Create batch</DialogTitle>
+            <DialogDescription>
+              Choose the Master work order. The completion record is filled once on the Master; the other work orders become its Inherited work orders and take the Master's planned date.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="border rounded-md max-h-[46vh] overflow-auto">
+            {selectedPlannerItems.map((item) => {
+              const hasWo = !!item.wouuid;
+              return (
+                <label key={itemKey(item)} className={`flex items-start gap-3 px-3 py-2 border-b last:border-b-0 text-sm ${hasWo ? "cursor-pointer hover:bg-gray-50" : "opacity-60"}`} data-testid={`row-create-batch-${item.woNo ?? item.jobCode}`}>
+                  <input
+                    type="radio"
+                    name="batch-master"
+                    className="mt-1"
+                    disabled={!hasWo}
+                    checked={hasWo && batchMasterChoice === item.wouuid}
+                    onChange={() => setBatchMasterChoice(item.wouuid ?? null)}
+                    data-testid={`radio-batch-master-${item.woNo ?? item.jobCode}`}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium text-gray-900">
+                      {item.woNo ?? "No work order yet"}
+                      {hasWo && batchMasterChoice === item.wouuid && <BatchRoleBadge role="master" className="ml-2" />}
+                      {hasWo && batchMasterChoice !== item.wouuid && <BatchRoleBadge role="inherited" className="ml-2" />}
+                    </div>
+                    <div className="text-gray-600 truncate">{item.componentName} — {item.jobTitle}</div>
+                    {!hasWo && <div className="text-xs text-amber-700">This row has no work order yet, so it cannot be put in a batch. It will be left out.</div>}
+                    {hasWo && item.batchRole && <div className="text-xs text-amber-700">Already {item.batchRole === "master" ? "the Master of a batch" : `in the batch of ${item.batchMasterNo ?? "another Master"}`}.</div>}
+                  </div>
+                  <span className="text-xs text-gray-500 whitespace-nowrap">{item.assignedTo}</span>
+                </label>
+              );
+            })}
+          </div>
+          {createBatchError && (
+            <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2" data-testid="text-create-batch-error">{createBatchError}</div>
+          )}
+          <DialogFooter className="items-center">
+            <span className="text-sm text-gray-500 mr-auto" data-testid="text-create-batch-count">
+              1 Master + {Math.max(batchable.length - 1, 0)} Inherited work order{batchable.length - 1 === 1 ? "" : "s"}
+            </span>
+            <Button variant="outline" onClick={() => setCreateBatchOpen(false)} data-testid="button-create-batch-cancel">Cancel</Button>
+            <Button
+              onClick={() => createBatchMutation.mutate()}
+              disabled={!batchMasterChoice || batchable.length < 2 || createBatchMutation.isPending}
+              data-testid="button-create-batch-confirm"
+            >
+              {createBatchMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <Layers className="h-4 w-4 mr-1" />}
+              Create batch
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ManageBatchDialog
+        open={!!manageBatchFor}
+        onOpenChange={(open) => { if (!open) setManageBatchFor(null); }}
+        workOrderId={manageBatchFor}
+        source="planner"
+      />
 
       <Dialog open={showOverwriteDialog} onOpenChange={setShowOverwriteDialog}>
         <DialogContent className="sm:max-w-md" data-testid="dialog-overwrite-confirm">

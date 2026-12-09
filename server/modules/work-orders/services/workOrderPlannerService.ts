@@ -33,6 +33,15 @@ export interface PlannerItem {
   woNo: string | null;
   woStatus: string | null;
   plannedDate: string | null;
+  /** The open work order of this row (null when none is generated yet). Work Order Batching links by these. */
+  woId: string | null;
+  wouuid: string | null;
+  woDepartment: string | null;
+  /** Work Order Batching: 'master' / 'inherited' when the work order is in a batch. */
+  batchRole: 'master' | 'inherited' | null;
+  batchMasterId: string | null;
+  batchMasterNo: string | null;
+  batchSize: number | null;
 }
 
 interface VesselGraceSettings {
@@ -105,6 +114,19 @@ export async function getWorkOrderPlannerData(filters: WorkOrderPlannerFilters) 
 
   const database = await getDb();
   const savedPlannerDates = await database.select().from(plannerDates).where(eq(plannerDates.vesselId, vesselId));
+
+  // Work Order Batching: Master / Inherited marks of this vessel's work orders.
+  const { batchMarks } = await import('./workOrderBatchService');
+  const marks = await batchMarks(vesselId);
+  const woNoByUuid = new Map<string, string | null>();
+  for (const wo of allWorkOrders) woNoByUuid.set(wo.wouuid, wo.workOrderNo ?? null);
+  // The work order a batch can link for a row: the live one only (an archived copy is never linked).
+  const liveWoByJobAndComponent = new Map<string, WorkOrder>();
+  for (const wo of allWorkOrders) {
+    if (wo.status === 'Completed' || wo.status === 'Rejected' || (wo as { isDeleted?: boolean | null }).isDeleted) continue;
+    const key = `${wo.jobId}::${wo.componentCode || ''}`;
+    if (!liveWoByJobAndComponent.has(key)) liveWoByJobAndComponent.set(key, wo);
+  }
   const plannerDateMap = new Map<string, string>();
   for (const pd of savedPlannerDates) {
     plannerDateMap.set(`${pd.jobId}::${pd.componentId}`, pd.plannedDate || '');
@@ -258,6 +280,8 @@ export async function getWorkOrderPlannerData(filters: WorkOrderPlannerFilters) 
     const relevantWO = woByJobAndComponent.get(woKey) || null;
 
     const savedDate = plannerDateMap.get(`${job.juuid}::${componentId}`) || null;
+    const liveWO = liveWoByJobAndComponent.get(woKey) || null;
+    const liveMark = liveWO ? marks.get(liveWO.wouuid) ?? null : null;
 
     const freq = job.frequencyValue
       ? `${job.frequencyValue} ${job.frequencyUnit || (isRHJob ? 'RH' : '')}`.trim()
@@ -279,6 +303,13 @@ export async function getWorkOrderPlannerData(filters: WorkOrderPlannerFilters) 
       woNo: relevantWO?.workOrderNo || null,
       woStatus: relevantWO?.status || null,
       plannedDate: savedDate,
+      woId: liveWO?.id || null,
+      wouuid: liveWO?.wouuid || null,
+      woDepartment: (liveWO as { department?: string | null } | null)?.department ?? null,
+      batchRole: liveMark?.role || null,
+      batchMasterId: liveMark?.masterWoId || null,
+      batchMasterNo: liveMark ? woNoByUuid.get(liveMark.masterWoId) ?? null : null,
+      batchSize: liveMark?.size || null,
     });
   }
 

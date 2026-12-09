@@ -154,7 +154,8 @@ function linkBlockReason(master: WorkOrder, wo: WorkOrder, touching: WorkOrderLi
 
 /**
  * Work orders that could be linked to a Master (the "Link WO" list): open work orders of the same vessel
- * and department. Related ones (same Job, or the same parent component) come first.
+ * and department. Related ones (same Job, the same job title on another component, or the same parent
+ * component) come first.
  */
 export async function listCandidates(masterRef: string): Promise<BatchCandidate[]> {
   const master = await mustFind(masterRef);
@@ -167,6 +168,7 @@ export async function listCandidates(masterRef: string): Promise<BatchCandidate[
   const out = pool.map((wo): BatchCandidate => {
     const reason = linkBlockReason(master, wo, touching);
     const related = (!!master.jobId && wo.jobId === master.jobId)
+      || (!!norm(master.jobTitle) && norm(wo.jobTitle) === norm(master.jobTitle))
       || (!!master.componentCode && !!wo.componentCode && family(wo.componentCode) === family(master.componentCode));
     return { ...brief(wo), related, eligible: reason === null, reason };
   });
