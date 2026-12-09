@@ -76,6 +76,7 @@ import {
 import { requiresWoCompletionRh } from '@shared/workOrders/woCompletionRhRequirement';
 import { validateWorkOrderB2Baselines } from '@shared/workOrders/workOrderB2Validation';
 import { SectionBlock } from '@/components/SectionBlock';
+import { LinkedWorkOrdersSection } from '@/components/pms/WorkOrderBatch';
 import { PartHeader } from '@/components/PartHeader';
 import { WorkOrderDataTable } from '@/components/WorkOrderDataTable';
 import { StatusPill } from '@/components/StatusPill';
@@ -5647,6 +5648,24 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               );
             })()}
           </SectionBlock>
+
+          {/* A5. Linked Work Orders (Work Order Batching, 9-Dec-2026) — an existing work order only */}
+          {resolvedMode !== 'template' && !!workOrderId && !isUnplannedCreate && !embedded && (
+            <SectionBlock
+              id="linked-work-orders"
+              number="A5"
+              title="Linked Work Orders"
+              description="Work orders completed together with this one (Master and Inherited work orders)"
+              variant="inline"
+            >
+              <LinkedWorkOrdersSection
+                workOrderId={workOrderId}
+                workOrderNo={workOrderNo}
+                isOpen={['Active', 'Planned', 'Due', 'Due (Grace P)', 'Overdue'].includes(String(context?.workOrder?.status ?? currentWorkOrderStatus ?? ''))}
+                onOpenWorkOrder={(wo) => navigate(`/pms/work-order/${wo.id}`)}
+              />
+            </SectionBlock>
+          )}
           </div>
 
           {/* Part B - Work Completion Record (hidden for template mode) */}

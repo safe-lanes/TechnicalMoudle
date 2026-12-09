@@ -284,3 +284,55 @@ export function ManageBatchDialog({ open, onOpenChange, workOrderId, source, onO
     </Dialog>
   );
 }
+
+/**
+ * Work Order form, section A5 "Linked Work Orders": the batch of this work order, or the Link WO button
+ * when it is not in one. `open` = the work order can still be worked on (not submitted / completed).
+ */
+export function LinkedWorkOrdersSection({ workOrderId, workOrderNo, isOpen, onOpenWorkOrder }: {
+  workOrderId: string; workOrderNo?: string | null; isOpen: boolean; onOpenWorkOrder?: (wo: BatchWorkOrder) => void;
+}) {
+  const [linkOpen, setLinkOpen] = useState(false);
+  const { data, isLoading, error } = useWorkOrderBatch(workOrderId);
+  const batch = data?.batch ?? null;
+
+  if (isLoading) return <div className="text-sm text-gray-500" data-testid="text-linked-loading"><Loader2 className="h-4 w-4 animate-spin inline mr-2" />Loading linked work orders...</div>;
+  if (error) return <div className="text-sm text-gray-500" data-testid="text-linked-error">{batchErrorText(error)}</div>;
+
+  if (!batch) {
+    return (
+      <div className="flex items-center gap-3" data-testid="panel-linked-none">
+        <span className="text-sm text-gray-600 mr-auto">
+          This work order is not linked to other work orders. Link related work orders to complete them together: this one becomes the Master and is filled once.
+        </span>
+        {isOpen ? (
+          <Button variant="outline" size="sm" onClick={() => setLinkOpen(true)} data-testid="button-link-wo">
+            <Link2 className="h-4 w-4 mr-1" />Link WO
+          </Button>
+        ) : (
+          <span className="text-xs text-gray-500" data-testid="text-link-wo-closed">Work orders can be linked only while this work order is open.</span>
+        )}
+        {linkOpen && (
+          <LinkWorkOrdersDialog open={linkOpen} onOpenChange={setLinkOpen} masterId={workOrderId} masterNo={workOrderNo} source="wo_form" />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3" data-testid={`panel-linked-${batch.role}`}>
+      <div className="text-sm text-gray-700">
+        {batch.role === "master" ? (
+          <>This is the <BatchRoleBadge role="master" className="mx-1" /> work order of a batch. Its completion record is filled once and copied to the Inherited work orders below.</>
+        ) : (
+          <>This is an <BatchRoleBadge role="inherited" className="mx-1" /> work order. It is completed together with its Master{" "}
+            {onOpenWorkOrder
+              ? <button type="button" className="text-blue-600 hover:underline font-medium" onClick={() => onOpenWorkOrder(batch.master)} data-testid="link-open-master">{batch.master.workOrderNo}</button>
+              : <span className="font-medium">{batch.master.workOrderNo}</span>}
+            . The batch is managed from the Master work order.</>
+        )}
+      </div>
+      <BatchMembersPanel batch={batch} source="wo_form" readOnly={batch.role === "inherited"} onOpenWorkOrder={onOpenWorkOrder} />
+    </div>
+  );
+}
