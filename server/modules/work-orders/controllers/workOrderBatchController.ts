@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import { AppError } from '../../shared/errors';
 import * as batch from '../services/workOrderBatchService';
+import * as fill from '../services/workOrderBatchFillService';
 
 function actorOf(req: Request): batch.BatchActor {
   const user = (req as AuthenticatedRequest).user as Record<string, unknown> | undefined;
@@ -45,3 +46,10 @@ export const removeFromBatch = (req: Request, res: Response) =>
 
 export const cancelBatch = (req: Request, res: Response) =>
   answer(res, async () => batch.cancelBatch(req.params.masterId, actorOf(req)));
+
+// Stage 2: what is entered for the Inherited work orders on the Master's form.
+export const getBatchFill = (req: Request, res: Response) =>
+  answer(res, async () => ({ fill: await fill.getBatchFill(req.params.workOrderId) }));
+
+export const saveBatchFill = (req: Request, res: Response) =>
+  answer(res, async () => ({ fill: await fill.saveBatchFill(req.params.masterId, { members: req.body?.members }, actorOf(req)) }));

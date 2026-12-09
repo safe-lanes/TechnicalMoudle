@@ -87,6 +87,7 @@ export async function completeWorkOrder(
   if (!workOrder) {
     throw new NotFoundError('Work order not found');
   }
+  { const { assertNotInheritedForAction } = await import('./workOrderBatchFillService'); await assertNotInheritedForAction(workOrder as any, 'completed'); }
   // Forms of the work order (migration 200): a completion is refused while a required form is open.
   // A work order without forms is never affected.
   if (workOrder.wouuid) {

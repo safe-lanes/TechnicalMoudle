@@ -1057,7 +1057,7 @@ function sameStoredValue(stored: any, incoming: any): boolean {
   return String(stored) === String(incoming);
 }
 
-export async function updateWorkOrder(id: string, body: any) {
+export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: boolean } = {}) {
   // Log incoming data for debugging
   console.log('📝 PATCH work order request body keys:', Object.keys(body));
   // Approval and RH application are separate outcomes. A lower completion
@@ -1073,6 +1073,12 @@ export async function updateWorkOrder(id: string, body: any) {
   const existingWO = await repo.findById(id);
   if (!existingWO) {
     throw new NotFoundError('Work order not found');
+  }
+  // Work Order Batching (9-Dec-2026): an Inherited work order is filled and completed through its Master,
+  // and a Master is submitted as a batch. Calls made by the batch service itself pass viaBatch.
+  if (!opts.viaBatch) {
+    const { assertBatchAllowsDirectUpdate } = await import('./workOrderBatchFillService');
+    await assertBatchAllowsDirectUpdate(existingWO as any, body ?? {});
   }
 
   // ── Forms of the work order (migration 200) ───────────────────────────────────────────────
@@ -3220,6 +3226,7 @@ export async function submitPostponeRequest(id: string, body: any) {
   let wo = await repo.findById(id);
   if (!wo) wo = await repo.findByCode(id);
   if (!wo) throw new NotFoundError('Work order not found');
+  { const { assertNotInheritedForAction } = await import('./workOrderBatchFillService'); await assertNotInheritedForAction(wo as any, 'postponed'); }
 
   // 25-Sep-2026: approval runs on the engine only. On shore, block before anything changes
   // when no chain is set up (or the action is switched off). Ships pass — the request

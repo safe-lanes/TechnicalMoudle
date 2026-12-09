@@ -45,6 +45,8 @@ const batchEdit = requirePermission('pms-work-orders', 'edit', { enforce: true }
 router.get('/work-order-batches/of/:workOrderId', batchView, asyncHandler(batchCtrl.getBatch));
 router.get('/work-order-batches/candidates/:masterId', batchEdit, asyncHandler(batchCtrl.listCandidates));
 router.get('/work-order-batches/marks/:vesselId', batchView, asyncHandler(batchCtrl.listMarks));
+router.get('/work-order-batches/fill/:workOrderId', batchView, asyncHandler(batchCtrl.getBatchFill));
+router.post('/work-order-batches/:masterId/fill', batchEdit, asyncHandler(batchCtrl.saveBatchFill));
 router.post('/work-order-batches', batchEdit, asyncHandler(batchCtrl.linkWorkOrders));
 router.post('/work-order-batches/:masterId/remove', batchEdit, asyncHandler(batchCtrl.removeFromBatch));
 router.post('/work-order-batches/:masterId/cancel', batchEdit, asyncHandler(batchCtrl.cancelBatch));
