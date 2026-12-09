@@ -27,6 +27,8 @@ export interface BatchFillMember {
   readingApplies: boolean; completionRhShown: boolean; completionRhRequired: boolean;
   meterId: string | null; meterName: string | null; meterCurrent: string | null; sameMeterAsMaster: boolean;
   lastDoneRh: string | null; requiredSpareParts: Array<Record<string, unknown>>; fill: MemberFill;
+  /** Its own details can still be entered (false once it is submitted / completed). */
+  editable?: boolean;
 }
 export interface BatchFillView {
   role: "master" | "inherited";
@@ -118,8 +120,10 @@ function MemberUploads({ member, vesselId, disabled }: { member: BatchFillMember
   );
 }
 
-export function BatchFillSection({ workOrderId, vesselId, disabled = false, masterSpareLines = [], registerSave }: {
+export function BatchFillSection({ workOrderId, vesselId, disabled = false, masterSpareLines = [], registerSave, submitErrors = [] }: {
   workOrderId: string; vesselId: string; disabled?: boolean; masterSpareLines?: FillSpareLine[];
+  /** What the batch submit found wrong, per work order. */
+  submitErrors?: Array<{ workOrderId: string; workOrderNo: string | null; role?: string; message: string }>;
   /** The form's own Save Draft calls this, so one press saves the Master and the Inherited details. */
   registerSave?: (save: (() => Promise<boolean>) | null) => void;
 }) {
@@ -155,7 +159,14 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
   }, [fill, dirty]);
 
   const members = fill?.members ?? [];
-  const canEdit = !!fill && fill.role === "master" && fill.canFill && !disabled;
+  const canEditBatch = !!fill && fill.role === "master" && fill.canFill && !disabled;
+  // Open the panel of every work order the submit complained about.
+  useEffect(() => {
+    if (submitErrors.length === 0 || !fill) return;
+    const bad = new Set(submitErrors.map((e) => e.workOrderId));
+    setOpen((prev) => ({ ...prev, ...Object.fromEntries(fill.members.filter((m) => bad.has(m.id)).map((m) => [m.wouuid, true])) }));
+  }, [submitErrors, fill]);
+  const masterErrors = submitErrors.filter((e) => !!fill && e.workOrderId === fill.master.id);
   const change = (wouuid: string, patch: Partial<MemberFill>) => { setDirty(true); setSavedAt(null); setEdits((prev) => ({ ...prev, [wouuid]: { ...prev[wouuid], ...patch } })); };
   const changeLine = (wouuid: string, index: number, patch: Partial<FillSpareLine>) =>
     change(wouuid, { consumedSpareParts: (edits[wouuid]?.consumedSpareParts ?? []).map((l, i) => (i === index ? { ...l, ...patch } : l)) });
@@ -254,6 +265,8 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
         const leader = m.meterId ? meterLeader.get(m.meterId) : undefined;
         const followsOther = !!leader && leader.wouuid !== m.wouuid;
         const showRh = m.readingApplies || m.completionRhShown;
+        const canEdit = canEditBatch && m.editable !== false;
+        const memberErrors = submitErrors.filter((x) => x.workOrderId === m.id);
         return (
           <div key={m.wouuid} className="border rounded-md" data-testid={`batch-fill-member-${m.workOrderNo}`}>
             <button type="button" className="w-full flex items-center gap-2 px-3 py-2 text-left bg-gray-50 hover:bg-gray-100 rounded-t-md" onClick={() => setOpen((p) => ({ ...p, [m.wouuid]: !isOpen }))} data-testid={`button-batch-fill-toggle-${m.workOrderNo}`}>
@@ -261,12 +274,19 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
               <BatchRoleBadge role="inherited" />
               <span className="font-medium text-gray-900 text-sm">{m.workOrderNo}</span>
               <span className="text-sm text-gray-600 truncate">{[m.component, m.jobTitle].filter(Boolean).join(" — ")}</span>
+              {memberErrors.length > 0 && <span className="text-xs font-medium text-red-700 whitespace-nowrap" data-testid={`text-batch-fill-has-error-${m.workOrderNo}`}>Needs correction</span>}
+              {m.editable === false && <span className="text-xs text-gray-500 whitespace-nowrap">{m.status}</span>}
               <span className="ml-auto text-xs text-gray-500 whitespace-nowrap">
                 {e.jobExperienceNotes ? "Notes · " : ""}{showRh ? "Running hours · " : ""}{e.consumedSpareParts.length} spare line{e.consumedSpareParts.length === 1 ? "" : "s"}
               </span>
             </button>
             {isOpen && (
               <div className="p-3 space-y-4">
+                {memberErrors.length > 0 && (
+                  <ul className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2 list-disc pl-6" data-testid={`list-batch-submit-errors-${m.workOrderNo}`}>
+                    {memberErrors.map((x, i) => <li key={i}>{x.message}</li>)}
+                  </ul>
+                )}
                 <div>
                   <label className="text-sm font-medium text-gray-700">Job experience / notes</label>
                   <Textarea value={e.jobExperienceNotes} disabled={!canEdit} maxLength={2000} rows={2} className="mt-1"
@@ -386,7 +406,12 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
         <ul className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2 list-disc pl-6" data-testid="list-batch-fill-problems">{problems.map((p) => <li key={p}>{p}</li>)}</ul>
       )}
       {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2" data-testid="text-batch-fill-save-error">{error}</div>}
-      {canEdit && (
+      {masterErrors.length > 0 && (
+        <ul className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2 list-disc pl-6" data-testid="list-batch-submit-errors-master">
+          {masterErrors.map((x, i) => <li key={i}>Master work order: {x.message}</li>)}
+        </ul>
+      )}
+      {canEditBatch && (
         <div className="flex items-center gap-3">
           <span className="text-sm text-gray-500 mr-auto" data-testid="text-batch-fill-state">
             {dirty ? "There are unsaved details." : savedAt ? `Saved at ${savedAt}.` : "All details are saved."} Stock is reduced when the batch is submitted.

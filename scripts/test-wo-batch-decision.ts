@@ -176,7 +176,7 @@ async function cleanup() {
   check('and nothing was submitted', status(E0) !== 'Pending Approval' && status(E1) === 'Postponed', `${status(E0)} / ${status(E1)}`);
   shipQuiet(`UPDATE work_orders SET status='Due' WHERE wouuid='${E1.wouuid}';`);
   const pp1 = await call(SHIP, 'POST', `/work-orders/${E1.id}/postpone-request`, { nextDueDate: '2027-01-20', reason: `${TAG} postpone` }, CE);
-  check('an Inherited work order cannot be postponed', pp1.status === 400 && codeOf(pp1) === 'BATCH_INHERITED_LOCKED', pp1.text.slice(0, 200));
+  check('an Inherited work order cannot be postponed', pp1.status === 400 && /Inherited work order/i.test(pp1.text) && status(E1) === 'Due', pp1.text.slice(0, 200));
   const pp0 = await call(SHIP, 'POST', `/work-orders/${E0.id}/postpone-request`, { nextDueDate: '2027-01-20', postponedDate: '2027-01-20', reason: `${TAG} postpone`, postponementReason: 'Awaiting Spares', postponementRemarks: `${TAG}` }, CE);
   check('the batch rules do not refuse a postponement request on the Master', !/^BATCH_/.test(String(codeOf(pp0) ?? '')) && !/Inherited work order/i.test(pp0.text), pp0.text.slice(0, 220));
   check('the Inherited work order stays linked', linked(E1));

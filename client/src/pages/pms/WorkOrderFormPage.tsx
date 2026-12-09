@@ -78,6 +78,7 @@ import { validateWorkOrderB2Baselines } from '@shared/workOrders/workOrderB2Vali
 import { SectionBlock } from '@/components/SectionBlock';
 import { LinkedWorkOrdersSection } from '@/components/pms/WorkOrderBatch';
 import { BatchFillSection, useBatchFill } from '@/components/pms/WorkOrderBatchFill';
+import { BatchDecisionBanner } from '@/components/pms/WorkOrderBatchDecision';
 import { PartHeader } from '@/components/PartHeader';
 import { WorkOrderDataTable } from '@/components/WorkOrderDataTable';
 import { StatusPill } from '@/components/StatusPill';
@@ -660,6 +661,9 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const isInheritedLocked = batchFill?.role === 'inherited' && currentWorkOrderStatus !== 'Completed';
   const batchFillSave = useRef<(() => Promise<boolean>) | null>(null);
   const registerBatchFillSave = React.useCallback((save: (() => Promise<boolean>) | null) => { batchFillSave.current = save; }, []);
+  // Batch submit: what the server found wrong, per work order (shown in that work order's panel in B5).
+  const [batchSubmitErrors, setBatchSubmitErrors] = useState<Array<{ workOrderId: string; workOrderNo: string | null; role?: string; message: string }>>([]);
+  const isBatchMaster = batchFill?.role === 'master';
 
   const isReadOnly = embedded || currentWorkOrderStatus === 'Completed' || isInheritedLocked;
 
@@ -3179,12 +3183,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         operationalFormsStatus: executionData.operationalForms,
       };
 
-      const response = await fetch(`/technical/api/work-orders/${workOrderId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(stripServerManagedWorkOrderRhFields({
+      const submitPayload = stripServerManagedWorkOrderRhFields({
           ...templateData,
           ...saveExecutionData,
           nextDueDate: recalculatedNextDueDate,
@@ -3194,7 +3193,23 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
             rhJustification: rhJustificationText,
             completionRHSource: 'MANUAL_ENTRY'
           } : {})
-        }))
+        });
+      // Work Order Batching: the Master is submitted with its batch. The details of the Inherited work orders
+      // (section B5) are saved first; the server then checks every work order and submits all or none.
+      if (isBatchMaster) {
+        setBatchSubmitErrors([]);
+        const detailsSaved = await (batchFillSave.current ? batchFillSave.current() : Promise.resolve(true));
+        if (!detailsSaved) {
+          toast({ title: "Batch not submitted", description: "Correct the details of the Inherited work orders in section B5, then submit again.", variant: "destructive" });
+          return;
+        }
+      }
+      const response = await fetch(isBatchMaster ? `/technical/api/work-order-batches/${workOrderId}/submit` : `/technical/api/work-orders/${workOrderId}`, {
+        method: isBatchMaster ? 'POST' : 'PATCH',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(isBatchMaster ? { master: submitPayload } : submitPayload)
       });
 
       // Reset justification state after save attempt
@@ -3205,11 +3220,20 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       const result = await response.json();
 
       if (!response.ok) {
+        if (isBatchMaster) {
+          if (Array.isArray(result.errors)) setBatchSubmitErrors(result.errors);
+          await queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === 'string' && (q.queryKey[0] as string).startsWith('/technical/api/work-order-batches') });
+          await queryClient.invalidateQueries({ queryKey: [`/technical/api/work-orders/${workOrderId}/context`] });
+        }
         if (getLowerRunningHoursWarning(result)) throw new RunningHoursUpdateError(result);
         if (result.code === 'INVALID_RUNNING_HOURS') {
           throw new WorkOrderResponseError(result);
         }
         throw new WorkOrderResponseError(result);
+      }
+      if (isBatchMaster) {
+        await queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === 'string' && (q.queryKey[0] as string).startsWith('/technical/api/work-order-batches') });
+        await queryClient.invalidateQueries({ queryKey: ['/technical/api/work-orders/planner'] });
       }
 
       // Invalidate all work orders-related caches so the updated status is reflected
@@ -3226,7 +3250,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       toast({
         title: "Success",
         description: hasCompletionData 
-          ? "Work order submitted for approval" 
+          ? (isBatchMaster ? `Batch submitted for approval: ${Array.isArray(result.submitted) ? result.submitted.length : ""} work orders` : "Work order submitted for approval") 
           : "Work order saved successfully",
       });
       navigate("/pms/work-orders");
@@ -4122,6 +4146,18 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
             Open the Master work order
           </button>
         </div>
+      )}
+      {!embedded && !!workOrderId && !!batchFill && (currentWorkOrderStatus === 'Pending Approval' || currentWorkOrderStatus === 'Pending Office Review') && (
+        <BatchDecisionBanner
+          workOrderId={workOrderId}
+          status={currentWorkOrderStatus}
+          canApprove={!isVessel}
+          canOfficeReview={!isVessel}
+          onDone={() => {
+            queryClient.invalidateQueries({ queryKey: [`/technical/api/work-orders/${workOrderId}/context`] });
+            queryClient.invalidateQueries({ queryKey: ['/technical/api/work-order-batches/fill', workOrderId] });
+          }}
+        />
       )}
       {!embedded && currentWorkOrderStatus === 'Completed' && (
         <div className="sticky top-0 z-50 bg-blue-50 border-b border-blue-200 px-4 py-2">
@@ -7129,13 +7165,15 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 disabled={isPartBReadOnly}
                 masterSpareLines={executionData.consumedSpareParts as any}
                 registerSave={registerBatchFillSave}
+                submitErrors={batchSubmitErrors}
               />
             </SectionBlock>
           )}
           </div>
 
           {/* Approval Section - Only visible for Pending Approval work orders, hidden in embedded mode and vessel view */}
-          {!embedded && currentWorkOrderStatus === 'Pending Approval' && !isVessel && (() => {
+          {/* A work order of a batch is approved or rejected in the batch approval (banner at the top), not here. */}
+          {!embedded && currentWorkOrderStatus === 'Pending Approval' && !isVessel && !batchFill && (() => {
             const approvalMissedCycles = (workOrderContext as any)?.workOrder?.missedCycles || 0;
             const approvalOriginalDueDate = (workOrderContext as any)?.workOrder?.originalDueDate || '';
             const approvalDateCompleted = (workOrderContext as any)?.workOrder?.dateCompleted || (workOrderContext as any)?.workOrder?.completionDateTime || '';
@@ -7585,7 +7623,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                     data-testid="WOF6.1"
                   >
                     <Marker id="WOF6.1" />
-                    {isNewJobCreation ? 'Create Job' : showDraftActions ? (isUnplannedSaving ? 'Submitting...' : 'Submit Work Order') : 'Submit'}
+                    {isNewJobCreation ? 'Create Job' : showDraftActions ? (isUnplannedSaving ? 'Submitting...' : 'Submit Work Order') : isBatchMaster ? 'Submit batch' : 'Submit'}
                   </Button>
                 </div>
               </div>

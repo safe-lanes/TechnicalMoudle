@@ -87,10 +87,29 @@ function sharedOf(source: Record<string, unknown>) {
   };
 }
 
+/**
+ * One reading per meter: work orders that read the same meter share the reading entered for one of them
+ * (the Master's own reading when it is the Master's meter).
+ */
+type MeterReadings = Map<string, { reading: string; date: string }>;
+function meterReadingsOf(members: BatchFillMember[]): MeterReadings {
+  const out: MeterReadings = new Map();
+  for (const m of members) {
+    if (!m.readingApplies || !m.meterId || m.sameMeterAsMaster || out.has(m.meterId) || m.fill.currentReading === '') continue;
+    out.set(m.meterId, { reading: m.fill.currentReading, date: m.fill.currentReadingDate });
+  }
+  return out;
+}
+function readingOf(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, meters: MeterReadings): { reading: string; date: string } {
+  if (m.sameMeterAsMaster) return { reading: shared.reading, date: shared.readingDate };
+  if (m.fill.currentReading !== '') return { reading: m.fill.currentReading, date: m.fill.currentReadingDate };
+  return (m.meterId ? meters.get(m.meterId) : undefined) ?? { reading: '', date: '' };
+}
+
 /** What is saved on one Inherited work order at submit. */
-function memberPayload(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, actor: BatchActionActor): Record<string, unknown> {
-  const reading = m.sameMeterAsMaster ? shared.reading : m.fill.currentReading;
-  const readingDate = (m.sameMeterAsMaster ? shared.readingDate : m.fill.currentReadingDate) || new Date().toISOString().split('T')[0];
+function memberPayload(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, meters: MeterReadings, actor: BatchActionActor): Record<string, unknown> {
+  const { reading, date } = readingOf(m, shared, meters);
+  const readingDate = date || new Date().toISOString().split('T')[0];
   return {
     status: 'Pending Approval',
     startDateTime: shared.startDateTime, completionDateTime: shared.completionDateTime,
@@ -107,9 +126,9 @@ function memberPayload(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, 
 }
 
 /** Checks the browser makes for a single work order and the server did not: done here for every work order. */
-function ownProblems(m: BatchFillMember, shared: ReturnType<typeof sharedOf>): string[] {
+function ownProblems(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, meters: MeterReadings): string[] {
   const out: string[] = [];
-  const reading = m.sameMeterAsMaster ? shared.reading : m.fill.currentReading;
+  const { reading } = readingOf(m, shared, meters);
   if (m.readingApplies && m.maintenanceBasis === 'Running Hours' && reading === '') {
     out.push(m.sameMeterAsMaster ? 'Current Reading is required: enter it in B3 of the Master (the same meter).' : 'Current Reading is required.');
   }
@@ -184,10 +203,11 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
     }
   }
   const payloads = new Map<string, Record<string, unknown>>();
+  const meters = meterReadingsOf(fillView?.members ?? []);
   for (const { wo, fill } of todo) {
-    const own = ownProblems(fill, shared);
+    const own = ownProblems(fill, shared, meters);
     if (own.length > 0) { problems.push({ workOrderId: wo.id, workOrderNo: wo.workOrderNo ?? null, role: 'inherited', code: 'BATCH_REQUIRED_FIELDS', message: own.join(' ') }); continue; }
-    const payload = memberPayload(fill, shared, actor);
+    const payload = memberPayload(fill, shared, meters, actor);
     payloads.set(wo.id, payload);
     if (problems.some((p) => p.role === 'master')) continue; // the copied details are not valid yet
     try { await save(wo.id, clone(payload), { checkOnly: true, allowZeroPersons: true }); } catch (e) { problems.push(problemOf(wo, 'inherited', e)); }
@@ -344,6 +364,7 @@ export async function decideBatch(
 
   // ── Check first ──
   const problems: BatchWorkOrderProblem[] = [];
+  const waitingForSuperintendent = new Set<string>();
   const approveBody = (d: BatchDecisionInput, wo: WorkOrder): Record<string, unknown> => ({
     status: 'Completed', approvalAction: 'approved',
     skippedCyclesJustification: text(d.skippedCyclesJustification).trim() || null,
@@ -359,7 +380,12 @@ export async function decideBatch(
       else if (comments.length > 500) problems.push({ workOrderId: p.wo.id, workOrderNo: p.wo.workOrderNo ?? null, role: p.role, code: 'REJECTION_COMMENTS_TOO_LONG', message: 'Rejection comments must be 500 characters or fewer.' });
       continue;
     }
-    try { await save(p.wo.id, approveBody(p.d, p.wo), { checkOnly: true }); } catch (e) { problems.push(problemOf(p.wo, p.role, e)); }
+    try { await save(p.wo.id, approveBody(p.d, p.wo), { checkOnly: true }); } catch (e) {
+      const prob = problemOf(p.wo, p.role, e);
+      // Held by the Superintendent lock: it stays in Pending Approval ("waiting for the Superintendent");
+      // the other work orders of the batch are decided.
+      if (prob.code === 'SUPERINTENDENT_LOCKED') waitingForSuperintendent.add(p.wo.id); else problems.push(prob);
+    }
   }
   if (problems.length > 0) {
     throw fail('BATCH_DECISION_CHECK_FAILED',
@@ -371,6 +397,11 @@ export async function decideBatch(
   const ordered = [...plan.filter((p) => p.role === 'master'), ...plan.filter((p) => p.role === 'inherited')];
   for (const p of ordered) {
     const base = { workOrderId: p.wo.id, workOrderNo: p.wo.workOrderNo ?? null, role: p.role, action: p.action } as const;
+    if (p.action === 'approve' && waitingForSuperintendent.has(p.wo.id)) {
+      results.push({ ...base, action: 'skip', ok: true, status: 'Pending Approval', code: 'SUPERINTENDENT_LOCKED',
+        message: 'Waiting for the Superintendent\'s acknowledgment. It stays in Pending Approval; approve it after that.' });
+      continue;
+    }
     try {
       if (p.action === 'approve') {
         const res = await save(p.wo.id, approveBody(p.d, p.wo)) as { workOrder?: { status?: string | null } };
