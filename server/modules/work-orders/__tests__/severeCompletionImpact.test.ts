@@ -12,6 +12,10 @@ const repo = vi.hoisted(() => ({
 }));
 const effects = vi.hoisted(() => ({ log: vi.fn(), persistRh: vi.fn(), anomaly: vi.fn(), validateRh: vi.fn() }));
 vi.mock('../repositories/workOrderRepository', () => repo);
+// Work Order Batching (9-Dec-2026): these tests are about work orders that are not in a batch.
+vi.mock('../repositories/workOrderLinkRepository', () => ({
+  findActiveTouching: vi.fn(async () => []), findActiveByMaster: vi.fn(async () => []), findActiveByVessel: vi.fn(async () => []), findActiveAll: vi.fn(async () => []),
+}));
 vi.mock('../../form-library/services/workOrderFormService', () => ({
   // Migration 200: these work orders have no forms, so nothing is blocked.
   gateForWorkOrder: vi.fn(async () => ({ workAllowed: true, workLockReason: null, submitAllowed: true, submitBlockReasons: [], overrideWarnings: [] })),

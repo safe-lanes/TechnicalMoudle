@@ -312,7 +312,7 @@ async function cleanup() {
   check('batch A submitted: five work orders in Pending Approval', a2.status === 200 && a2.json?.submitted?.length === 5 && [A0, A1, A2, R1, R2].every((w) => status(w) === 'Pending Approval'), a2.text.slice(0, 300));
   check('stock reduced once per spare line (1 + 2 + 1 = 4)', stock() === qty0 - 4, `stock ${stock()} (was ${qty0})`);
   check('each work order records what was deducted for it', /"_deductedQty":\s*2/.test(col(A1, 'consumed_spare_parts')) && /"_deductedQty":\s*1/.test(col(A2, 'consumed_spare_parts')) && /"_deductedQty":\s*1/.test(col(A0, 'consumed_spare_parts')), col(A1, 'consumed_spare_parts').slice(0, 200));
-  check('both Running Hours work orders carry the one reading of their meter', col(R1, 'running_hours') === String(reading) && col(R2, 'running_hours') === String(reading) && col(R2, 'wo_completion_rh') === String(rh2), `${col(R1, 'running_hours')} / ${col(R2, 'running_hours')}`);
+  check('both Running Hours work orders carry the one reading of their meter', Number(col(R1, 'running_hours')) === reading && Number(col(R2, 'running_hours')) === reading && Number(col(R2, 'wo_completion_rh')) === rh2, `${col(R1, 'running_hours')} / ${col(R2, 'running_hours')} / completion RH ${col(R2, 'wo_completion_rh')} (${rh2})`);
   check('the counter is not moved by the submit', counter() === counter0, `counter ${counter()} (was ${counter0})`);
 
   const a3 = await decide(SHIP, A0, { [A0.id]: approve, [A1.id]: approve, [A2.id]: { action: 'reject', rejectionComments: `${TAG} wrong spare quantity` }, [R1.id]: approve, [R2.id]: approve });

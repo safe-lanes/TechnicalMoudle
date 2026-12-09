@@ -479,6 +479,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         { header: "Assigned To", field: "assignedTo", width: 20 },
         { header: "W.O No", field: "woNo", width: 25 },
         { header: "Planned Date", field: "plannedDate", width: 18 },
+        { header: "Batch / Master WO", field: "batch", width: 26 },
       ];
 
       const tableData = sortedItems.map((item, idx) => ({
@@ -493,6 +494,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         assignedTo: item.assignedTo,
         woNo: item.woNo || "-",
         plannedDate: item.plannedDate || "-",
+        batch: item.batchRole === 'master' ? 'MASTER' : item.batchRole === 'inherited' ? `INHERITED of ${item.batchMasterNo ?? ''}` : '',
       }));
 
       pdfReportGenerator.generateReport(

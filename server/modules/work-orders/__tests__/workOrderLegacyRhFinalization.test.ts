@@ -15,6 +15,10 @@ const repo = vi.hoisted(() => ({
 }));
 
 vi.mock('../repositories/workOrderRepository', () => repo);
+// Work Order Batching (9-Dec-2026): these tests are about work orders that are not in a batch.
+vi.mock('../repositories/workOrderLinkRepository', () => ({
+  findActiveTouching: vi.fn(async () => []), findActiveByMaster: vi.fn(async () => []), findActiveByVessel: vi.fn(async () => []), findActiveAll: vi.fn(async () => []),
+}));
 
 describe('legacy RH approval finalization', () => {
   beforeEach(() => {
