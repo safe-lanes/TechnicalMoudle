@@ -38543,7 +38543,7 @@ async function getVesselCodeForUuid(vesselId) {
       `SELECT code FROM vessels WHERE vuuid = $1 LIMIT 1`,
       [vesselId]
     );
-    const code = result.rows[0]?.vessel_code || null;
+    const code = result.rows[0]?.code || null;
     vesselCodeCache.set(vesselId, code);
     return code;
   } catch {
