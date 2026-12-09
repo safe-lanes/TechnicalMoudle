@@ -40375,10 +40375,10 @@ var init_syncEngine = __esm({
         try {
           const pool4 = await getPool();
           const result = await pool4.query(
-            `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
+            `SELECT code FROM vessels WHERE vuuid = $1 LIMIT 1`,
             [vesselId]
           );
-          const code = result.rows[0]?.vessel_code || null;
+          const code = result.rows[0]?.code || null;
           this.vesselCodeCache.set(vesselId, code);
           return code;
         } catch {
@@ -42253,10 +42253,10 @@ async function getVesselCode(vesselId) {
   try {
     const pool4 = await getPool();
     const result = await pool4.query(
-      `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
+      `SELECT code FROM vessels WHERE vuuid = $1 LIMIT 1`,
       [vesselId]
     );
-    const code = result.rows[0]?.vessel_code || null;
+    const code = result.rows[0]?.code || null;
     vesselCodeCache2.set(vesselId, code);
     return code;
   } catch {
