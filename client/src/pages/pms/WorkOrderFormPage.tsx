@@ -77,6 +77,7 @@ import { requiresWoCompletionRh } from '@shared/workOrders/woCompletionRhRequire
 import { validateWorkOrderB2Baselines } from '@shared/workOrders/workOrderB2Validation';
 import { SectionBlock } from '@/components/SectionBlock';
 import { LinkedWorkOrdersSection } from '@/components/pms/WorkOrderBatch';
+import { BatchFillSection, useBatchFill } from '@/components/pms/WorkOrderBatchFill';
 import { PartHeader } from '@/components/PartHeader';
 import { WorkOrderDataTable } from '@/components/WorkOrderDataTable';
 import { StatusPill } from '@/components/StatusPill';
@@ -652,7 +653,15 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   const showsWoOwnReviewers = !!workOrderId && resolvedMode !== 'template' && !isNewJobCreation && !isModifyMode;
   const woOwnReviewConfig = showsWoOwnReviewers ? normalizeWorkOrderOfficeReviewConfig((workOrderContext as any)?.workOrder?.officeReviewConfig) : null;
 
-  const isReadOnly = embedded || currentWorkOrderStatus === 'Completed';
+  // Work Order Batching (stage 2): what this work order is in a batch. An Inherited work order's Part B is
+  // filled on its Master and is read-only here until it is completed or taken out of the batch.
+  const { data: batchFillData } = useBatchFill(workOrderId, resolvedMode !== 'template' && !!workOrderId && !isUnplannedCreate && !embedded);
+  const batchFill = batchFillData?.fill ?? null;
+  const isInheritedLocked = batchFill?.role === 'inherited' && currentWorkOrderStatus !== 'Completed';
+  const batchFillSave = useRef<(() => Promise<boolean>) | null>(null);
+  const registerBatchFillSave = React.useCallback((save: (() => Promise<boolean>) | null) => { batchFillSave.current = save; }, []);
+
+  const isReadOnly = embedded || currentWorkOrderStatus === 'Completed' || isInheritedLocked;
 
   const isReopenedWO = !!(context?.workOrder?.wasReopened === true && currentWorkOrderStatus !== 'Completed' && currentWorkOrderStatus !== 'Pending Approval');
   const isRejectedWO = !!(context?.workOrder?.wasRejected === true && currentWorkOrderStatus !== 'Completed' && currentWorkOrderStatus !== 'Pending Approval') || isReopenedWO;
@@ -1345,6 +1354,23 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   }, [workOrderContext, isModifyMode, setOriginalSnapshot, vesselLocations]);
 
   // Task #245: seed counter type for the new-job-creation flow (from the D3 full-component fetch)
+
+  // Work Order Batching (stage 2): an Inherited work order shows the details entered once on its Master
+  // (dates, performed by, work carried out). Persons, total time and manhours are 0 on an Inherited work order.
+  useEffect(() => {
+    if (!isInheritedLocked || !batchFill) return;
+    // Kept in step with the form state itself: the work order's own data is loaded in several steps, and
+    // each of them would otherwise put the (empty) values of this work order back.
+    const wanted: Record<string, string> = {
+      ...Object.fromEntries(Object.entries(batchFill.master.shared).filter(([, v]) => v !== '')),
+      noOfPersons: '0', totalTimeHours: '0', manhours: '0',
+    };
+    const current = executionData as unknown as Record<string, unknown>;
+    if (Object.entries(wanted).some(([k, v]) => String(current[k] ?? '') !== v)) {
+      setExecutionData(prev => ({ ...prev, ...wanted }));
+    }
+  }, [isInheritedLocked, batchFill, executionData]);
+
   useEffect(() => {
     if (d3RhCounterType) setComponentRhCounterType(d3RhCounterType);
   }, [d3RhCounterType]);
@@ -4085,6 +4111,16 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
           >
             Close Viewer
           </Button>
+        </div>
+      )}
+      {!embedded && isInheritedLocked && batchFill && (
+        <div className="sticky top-0 z-50 bg-indigo-50 border-b border-indigo-200 px-4 py-2 flex items-center gap-2">
+          <span className="text-sm text-indigo-900 font-medium" data-testid="banner-inherited-locked">
+            This is an Inherited work order of the batch of {batchFill.master.workOrderNo}. Part B is filled on the Master work order and is read-only here.
+          </span>
+          <button type="button" className="text-sm text-blue-700 hover:underline font-medium" onClick={() => navigate(`/pms/work-order/${batchFill.master.id}`)} data-testid="button-open-master-from-banner">
+            Open the Master work order
+          </button>
         </div>
       )}
       {!embedded && currentWorkOrderStatus === 'Completed' && (
@@ -7077,6 +7113,25 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
               </div>
             </div>
           </SectionBlock>
+
+          {/* B5. Inherited Work Orders (Work Order Batching, stage 2) — on the Master of a batch only */}
+          {batchFill?.role === 'master' && !!workOrderId && (
+            <SectionBlock
+              id="batch-inherited-work-orders"
+              number="B5"
+              title="Inherited Work Orders"
+              description="Details that belong to each Inherited work order of this batch: notes, uploads, running hours and spares"
+              variant="inline"
+            >
+              <BatchFillSection
+                workOrderId={workOrderId}
+                vesselId={String(context?.workOrder?.vesselId || contextVesselId || '')}
+                disabled={isPartBReadOnly}
+                masterSpareLines={executionData.consumedSpareParts as any}
+                registerSave={registerBatchFillSave}
+              />
+            </SectionBlock>
+          )}
           </div>
 
           {/* Approval Section - Only visible for Pending Approval work orders, hidden in embedded mode and vessel view */}
@@ -7472,7 +7527,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
           {workOrderId && <WorkOrderApprovalProcessBlock workOrderId={workOrderId} />}
 
           {/* Save/Submit Button at Bottom - Hidden for Pending Approval (unless rejected), Completed work orders, and embedded mode */}
-          {!embedded && (currentWorkOrderStatus !== 'Pending Approval' || isRejectedWO) && currentWorkOrderStatus !== 'Completed' && currentWorkOrderStatus !== 'Pending Office Review' && (() => {
+          {!embedded && !isInheritedLocked && (currentWorkOrderStatus !== 'Pending Approval' || isRejectedWO) && currentWorkOrderStatus !== 'Completed' && currentWorkOrderStatus !== 'Pending Office Review' && (() => {
             const isRHBased = (workOrderContext as any)?.maintenanceBasis === 'Running Hours';
             // Task #245: no flat current-RH ceiling. MASTER advances the counter, INHERITED is governed
             // by timeline validation, and NOT_RH_DRIVEN never requires/blocks on running hours — so the
@@ -7497,6 +7552,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
             };
             const handleBottomSaveDraft = () => {
               forceDraftSave.current = true;
+              void batchFillSave.current?.(); // batch Master: the details of the Inherited work orders are saved too
               handleSave();
             };
             const handleBottomSubmitRegular = () => {
