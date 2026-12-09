@@ -65,9 +65,20 @@ export function BatchDecisionDialog({ open, onOpenChange, workOrderId, mode, onD
   const [outcomes, setOutcomes] = useState<BatchOutcome[] | null>(null);
   const [rejectAll, setRejectAll] = useState(false);
   const [rejectAllComments, setRejectAllComments] = useState("");
+  const [hasDecided, setDecided] = useState(false);
+  const close = () => {
+    if (hasDecided) {
+      refreshBatchViews();
+      queryClient.invalidateQueries({ queryKey: ["/technical/api/work-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["/technical/api/scoped-operation-data"] });
+      queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === "string" && /\/work-orders\/[^/]+\/context$/.test(q.queryKey[0] as string) });
+      onDone?.();
+    }
+    onOpenChange(false);
+  };
 
   useEffect(() => {
-    if (!open) { setChoices({}); setError(null); setRowErrors({}); setOutcomes(null); setRejectAll(false); setRejectAllComments(""); return; }
+    if (!open) { setDecided(false); setChoices({}); setError(null); setRowErrors({}); setOutcomes(null); setRejectAll(false); setRejectAllComments(""); return; }
     setChoices((prev) => {
       const next: Record<string, Choice> = {};
       for (const r of waiting) next[r.id] = prev[r.id] ?? { action: mode === "approval" ? "approve" : "none", remarks: "", justification: "", comments: "" };
@@ -116,11 +127,8 @@ export function BatchDecisionDialog({ open, onOpenChange, workOrderId, mode, onD
       const body = await (await apiRequest("POST", url, { decisions })).json();
       setOutcomes(Array.isArray(body?.results) ? body.results : []);
       setRejectAll(false);
-      refreshBatchViews();
-      queryClient.invalidateQueries({ queryKey: ["/technical/api/work-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["/technical/api/scoped-operation-data"] });
-      queryClient.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === "string" && /\/work-orders\/[^/]+\/context$/.test(q.queryKey[0] as string) });
-      onDone?.();
+      // The lists and the form behind this window are refreshed when it is closed, so the result stays on screen.
+      setDecided(true);
     } catch (e) {
       const list = batchProblemsOf(e);
       if (list.length > 0) { setRowErrors(Object.fromEntries(list.map((p) => [p.workOrderId, p.message]))); setError("Nothing was approved or rejected. Correct the work orders marked below."); }
@@ -131,7 +139,7 @@ export function BatchDecisionDialog({ open, onOpenChange, workOrderId, mode, onD
   const title = mode === "approval" ? "Approve batch" : "Office review of a batch";
   const failed = (outcomes ?? []).filter((o) => !o.ok);
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o); }}>
+    <Dialog open={open} onOpenChange={(o) => { if (busy) return; if (o) onOpenChange(true); else close(); }}>
       <DialogContent className="sm:max-w-5xl max-h-[90vh] overflow-y-auto" data-testid="dialog-batch-decision">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Layers className="h-5 w-5 text-indigo-600" />{title}{view ? ` — Master ${view.master.workOrderNo ?? ""}` : ""}</DialogTitle>
@@ -247,13 +255,13 @@ export function BatchDecisionDialog({ open, onOpenChange, workOrderId, mode, onD
         {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2" data-testid="text-batch-decision-error">{error}</div>}
         <DialogFooter className="gap-2">
           {outcomes ? (
-            <Button type="button" onClick={() => onOpenChange(false)} data-testid="button-batch-decision-close">Close</Button>
+            <Button type="button" onClick={close} data-testid="button-batch-decision-close">Close</Button>
           ) : (
             <>
               {mode === "approval" && waiting.length > 0 && !rejectAll && !view?.submitIncomplete && (
                 <Button type="button" variant="outline" className="mr-auto border-red-300 text-red-700 hover:bg-red-50" disabled={busy} onClick={() => setRejectAll(true)} data-testid="button-batch-reject-all">Reject whole batch</Button>
               )}
-              <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button type="button" variant="outline" disabled={busy} onClick={close}>Cancel</Button>
               <Button type="button" disabled={!canConfirm || rejectAll || (mode === "approval" && !!view?.submitIncomplete)} onClick={() => send(false)} data-testid="button-batch-decision-confirm">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}Confirm
               </Button>

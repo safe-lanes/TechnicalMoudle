@@ -264,7 +264,7 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
   const meters = meterReadingsOf(fillView?.members ?? []);
   for (const { wo, fill } of todo) {
     const own = ownProblems(fill, shared, meters);
-    if (own.length > 0) { problems.push({ workOrderId: wo.id, workOrderNo: wo.workOrderNo ?? null, role: 'inherited', code: 'BATCH_REQUIRED_FIELDS', message: own.join(' ') }); continue; }
+    if (own.length > 0) { problems.push({ workOrderId: wo.id, workOrderNo: wo.workOrderNo ?? null, role: 'inherited', code: 'BATCH_REQUIRED_FIELDS', message: Array.from(new Set(own)).join(' ') }); continue; }
     const payload = { ...memberPayload(fill, shared, meters, actor), ...b1Statuses(fill, body, b1Links) };
     payloads.set(wo.id, payload);
     if (problems.some((p) => p.role === 'master')) continue; // the copied details are not valid yet
