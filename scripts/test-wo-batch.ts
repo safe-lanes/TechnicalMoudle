@@ -158,8 +158,7 @@ async function cleanup() {
     SELECT r.ruid, m.muid, true, false, ${edit}, false, false FROM admn_role_master r CROSS JOIN adm_menumaster_ac m
     WHERE r.assigned_role='${role}' AND m.name='pms-work-orders'
     ON CONFLICT (role_ruid, menu_muid) DO UPDATE SET can_view=true, can_edit=${edit}, is_deleted=false;`);
-  const rightsBefore = shipSql(`SELECT a.id FROM adm_role_menu_access a JOIN admn_role_master r ON r.ruid=a.role_ruid WHERE r.assigned_role IN ('Vessel Admin','Vessel User','Vessel User 4')`).split('
-').filter(Boolean);
+  const rightsBefore = shipSql(`SELECT a.id FROM adm_role_menu_access a JOIN admn_role_master r ON r.ruid=a.role_ruid WHERE r.assigned_role IN ('Vessel Admin','Vessel User','Vessel User 4')`).split('\n').filter(Boolean);
   shipRestore.push(`DELETE FROM adm_role_menu_access WHERE role_ruid IN (SELECT ruid FROM admn_role_master WHERE assigned_role IN ('Vessel Admin','Vessel User','Vessel User 4'))${rightsBefore.length ? ` AND id NOT IN (${rightsBefore.join(',')})` : ''};`);
   shipQuiet(`DELETE FROM adm_role_menu_access WHERE role_ruid IN (SELECT ruid FROM admn_role_master WHERE assigned_role='Vessel User 4');`);
   grant('Vessel Admin', true); grant('Vessel User', false);
