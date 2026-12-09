@@ -43,6 +43,13 @@ export async function bulkApprove(workOrderIds: string[], approver?: string, app
         await assertVesselApproverMayApprove(existingWO.wouuid);
       }
 
+      // Work Order Batching: a work order of a batch is decided in the batch approval (each through the single approval).
+      {
+        const { batchDecisionBlock } = await import('./workOrderBatchFillService');
+        const block = await batchDecisionBlock(existingWO);
+        if (block) { results.failed.push({ id: workOrderId, error: block }); continue; }
+      }
+
       // Only approve work orders in 'Pending Approval' status
       if (existingWO.status !== 'Pending Approval') {
         results.failed.push({ id: workOrderId, error: `Work order is not pending approval (status: ${existingWO.status})` });
@@ -368,7 +375,7 @@ export async function reviewerApprove(workOrderId: string, reviewerComments?: st
 
 // ── Reviewer Reopen (Level 2 Office Review → send back for rework) ──
 
-export async function reviewerReopen(workOrderId: string, reviewerComments?: string, reviewedByUuid?: string, opts: { viaWorkflow?: boolean } = {}) {
+export async function reviewerReopen(workOrderId: string, reviewerComments?: string, reviewedByUuid?: string, opts: { viaWorkflow?: boolean; batchCascade?: boolean } = {}) {
   const existingWO = await repo.findById(workOrderId);
   if (!existingWO) {
     throw new ValidationError('Work order not found');
@@ -425,6 +432,12 @@ export async function reviewerReopen(workOrderId: string, reviewerComments?: str
     console.error('Failed to create audit log for reviewer reopen:', auditError);
   }
 
+  // Work Order Batching: an Inherited work order sent back leaves its batch; a Master takes the waiting ones with it.
+  if (!opts.batchCascade) {
+    const { onWorkOrderSentBack } = await import('./workOrderBatchDecisionService');
+    await onWorkOrderSentBack(existingWO.wouuid, 'office_review', reviewerComments ?? null, reviewedByUuid ?? null);
+  }
+
   invalidateComplianceCache();
   console.log(`🔄 Reviewer reopened work order: ${workOrderId}`);
   return { message: 'Work order sent back for rework by reviewer', workOrderId };
@@ -450,6 +463,12 @@ export async function bulkReject(workOrderIds: string[], approver?: string, reje
       if (!existingWO) {
         results.failed.push({ id: workOrderId, error: "Work order not found" });
         continue;
+      }
+
+      {
+        const { batchDecisionBlock } = await import('./workOrderBatchFillService');
+        const block = await batchDecisionBlock(existingWO);
+        if (block) { results.failed.push({ id: workOrderId, error: block }); continue; }
       }
 
       // Only reject work orders in 'Pending Approval' status

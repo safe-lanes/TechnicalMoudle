@@ -19,7 +19,7 @@ import { requiresWoCompletionRh } from '@shared/workOrders/woCompletionRhRequire
 import * as repo from '../repositories/workOrderRepository';
 import * as links from '../repositories/workOrderLinkRepository';
 import { NotFoundError, ValidationError } from '../../shared/errors';
-import { statusBlockReason, type BatchActor, type BatchRole } from './workOrderBatchService';
+import { BATCH_DONE_STATUSES, workBlockReason, type BatchActor, type BatchRole } from './workOrderBatchService';
 
 const code = (c: string, message: string, extra: Record<string, unknown> = {}) => new ValidationError(message, { code: c, ...extra });
 const text = (v: unknown) => (v === null || v === undefined ? '' : String(v));
@@ -58,6 +58,8 @@ export interface BatchFillMember {
   meterName: string | null;
   meterCurrent: string | null;
   sameMeterAsMaster: boolean;
+  /** This work order's own details can still be entered (it is not submitted / completed). */
+  editable: boolean;
   lastDoneRh: string | null;
   requiredSpareParts: unknown[];
   fill: MemberFill;
@@ -107,7 +109,7 @@ function fillOf(wo: WorkOrder): MemberFill {
   return {
     jobExperienceNotes: pick('jobExperienceNotes'),
     woCompletionRh: pick('woCompletionRh'),
-    currentReading: text(draft.currentReading ?? draft.runningHours ?? row.currentReading ?? ''),
+    currentReading: text(draft.currentReading ?? draft.runningHours ?? row.currentReading ?? row.runningHours ?? ''),
     currentReadingDate: pick('currentReadingDate'),
     consumedSpareParts: Array.isArray(spares) ? (spares as FillSpareLine[]) : [],
   };
@@ -143,12 +145,13 @@ export async function getBatchFill(woRef: string): Promise<BatchFillView | null>
       completionRhRequired: requiresWoCompletionRh(basis, meter.counterType),
       meterId: meter.meterId, meterName: meter.meterName, meterCurrent: meter.meterCurrent,
       sameMeterAsMaster: !!meter.meterId && meter.meterId === masterMeter.meterId,
+      editable: workBlockReason(mw) === null,
       lastDoneRh: job && (job as { lastDoneRH?: string | number | null }).lastDoneRH != null ? String((job as { lastDoneRH?: string | number | null }).lastDoneRH) : null,
       requiredSpareParts: Array.isArray((mw as { requiredSpareParts?: unknown }).requiredSpareParts) ? ((mw as { requiredSpareParts?: unknown[] }).requiredSpareParts as unknown[]) : [],
       fill: fillOf(mw),
     });
   }
-  const reason = statusBlockReason(m);
+  const reason = workBlockReason(m);
   return {
     role: wo.wouuid === m.wouuid ? 'master' : 'inherited',
     canFill: reason === null,
@@ -211,7 +214,7 @@ export async function saveBatchFill(
   const master = await mustFind(masterRef);
   const active = await links.findActiveByMaster(master.wouuid);
   if (active.length === 0) throw code('BATCH_NOT_FOUND', `Work order ${master.workOrderNo ?? ''} has no batch.`);
-  const reason = statusBlockReason(master);
+  const reason = workBlockReason(master);
   if (reason) throw code('BATCH_LOCKED', `The details can no longer be changed: the Master work order ${master.workOrderNo ?? ''} is not open. ${reason}`);
   const wanted = input?.members && typeof input.members === 'object' ? input.members : {};
 
@@ -222,6 +225,8 @@ export async function saveBatchFill(
     if (!active.some((l: WorkOrderLink) => l.inheritedWoId === wo.wouuid)) {
       throw code('BATCH_NOT_A_MEMBER', `Work order ${wo.workOrderNo ?? ''} is not in the batch of ${master.workOrderNo ?? ''}.`);
     }
+    // A work order of the batch that is already submitted / completed keeps what it has (the Master may be reworked alone).
+    if (BATCH_DONE_STATUSES.includes(String(wo.status ?? ''))) continue;
     const meter = await meterOf(wo);
     const clean = cleanFill(wo.workOrderNo ?? wo.id, fields ?? {});
     if (!meter.readingApplies || meter.meterId === masterMeter.meterId) { delete clean.currentReading; delete clean.currentReadingDate; }
@@ -260,8 +265,18 @@ export async function saveBatchFill(
 
 async function activeRoles(wo: { wouuid: string }) {
   const touching = await links.findActiveTouching([wo.wouuid]);
+  let inheritedLink = touching.find((l) => l.inheritedWoId === wo.wouuid) ?? null;
+  if (inheritedLink) {
+    // A Master that no longer exists (removed / cancelled) must not keep its work orders locked: the link ends.
+    const master = await repo.findById(inheritedLink.masterWoId);
+    if (!master || (master as { isDeleted?: boolean | null }).isDeleted) {
+      const { releaseLink } = await import('./workOrderBatchService');
+      await releaseLink(inheritedLink, 'master_removed', { uuid: null, name: null });
+      inheritedLink = null;
+    }
+  }
   return {
-    inheritedLink: touching.find((l) => l.inheritedWoId === wo.wouuid) ?? null,
+    inheritedLink,
     members: touching.filter((l) => l.masterWoId === wo.wouuid),
   };
 }
@@ -275,6 +290,8 @@ async function masterNo(link: WorkOrderLink): Promise<string> {
  * filled, submitted and approved through its Master — and a Master cannot be submitted on its own.
  */
 export async function assertBatchAllowsDirectUpdate(wo: WorkOrder, body: Record<string, unknown>): Promise<void> {
+  // Office actions on one work order that is waiting for approval stay per work order.
+  if (body?.superintendentAck || body?.partBOfficeEdit) return;
   const roles = await activeRoles(wo);
   if (roles.inheritedLink && wo.status !== 'Completed') {
     throw code('BATCH_INHERITED_LOCKED',
@@ -282,6 +299,12 @@ export async function assertBatchAllowsDirectUpdate(wo: WorkOrder, body: Record<
       { masterWoId: roles.inheritedLink.masterWoId });
   }
   if (roles.members.length > 0) {
+    const deciding = body?.approvalAction === 'approved' || body?.approvalAction === 'rejected'
+      || (wo.status === 'Pending Approval' && (body?.status === 'Completed' || body?.status === 'Rejected'));
+    if (deciding) {
+      throw code('BATCH_DECIDE_AS_BATCH',
+        `Work order ${wo.workOrderNo ?? ''} is the Master of a batch. Approve or reject it from the batch approval, where every work order of the batch is listed.`);
+    }
     const submitting = body?.status === 'Pending Approval' || body?.approvalAction === 'submitted' || body?.approvalAction === 'submit'
       || (body?.status === undefined && (body?.completionDateTime !== undefined || body?.dateOfCompletion !== undefined) && body?.draftExecutionData === undefined);
     if (submitting) {
@@ -289,6 +312,17 @@ export async function assertBatchAllowsDirectUpdate(wo: WorkOrder, body: Record<
         `Work order ${wo.workOrderNo ?? ''} is the Master of a batch of ${roles.members.length + 1} work orders. Submit the batch, not the Master on its own.`);
     }
   }
+}
+
+/**
+ * Bulk Approve / Bulk Reject (dashboard) do not go through the normal save: a work order of a batch is
+ * decided in the batch approval only. Returns the reason to refuse, or null.
+ */
+export async function batchDecisionBlock(wo: { wouuid: string; workOrderNo?: string | null }): Promise<string | null> {
+  const roles = await activeRoles(wo);
+  if (!roles.inheritedLink && roles.members.length === 0) return null;
+  const master = roles.inheritedLink ? await masterNo(roles.inheritedLink) : wo.workOrderNo ?? '';
+  return `Work order ${wo.workOrderNo ?? ''} is in the batch of ${master}. Approve or reject it from the batch approval.`;
 }
 
 /** Complete / postpone and similar actions on a single work order: not allowed on an Inherited work order. */

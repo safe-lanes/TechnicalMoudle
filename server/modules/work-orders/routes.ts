@@ -47,6 +47,11 @@ router.get('/work-order-batches/candidates/:masterId', batchEdit, asyncHandler(b
 router.get('/work-order-batches/marks/:vesselId', batchView, asyncHandler(batchCtrl.listMarks));
 router.get('/work-order-batches/fill/:workOrderId', batchView, asyncHandler(batchCtrl.getBatchFill));
 router.post('/work-order-batches/:masterId/fill', batchEdit, asyncHandler(batchCtrl.saveBatchFill));
+// Stage 3: submit the batch, approve / reject it on board, office review of the batch.
+router.get('/work-order-batches/decision/:workOrderId', batchView, asyncHandler(batchCtrl.getBatchDecision));
+router.post('/work-order-batches/:masterId/submit', batchEdit, asyncHandler(batchCtrl.submitBatch));
+router.post('/work-order-batches/:masterId/decide', batchEdit, asyncHandler(batchCtrl.decideBatch));
+router.post('/work-order-batches/:masterId/office-review', requireRole(['Office', 'PMS Admin', 'Sail Admin']), asyncHandler(batchCtrl.decideBatchOfficeReview));
 router.post('/work-order-batches', batchEdit, asyncHandler(batchCtrl.linkWorkOrders));
 router.post('/work-order-batches/:masterId/remove', batchEdit, asyncHandler(batchCtrl.removeFromBatch));
 router.post('/work-order-batches/:masterId/cancel', batchEdit, asyncHandler(batchCtrl.cancelBatch));

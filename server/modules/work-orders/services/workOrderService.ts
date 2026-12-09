@@ -1057,7 +1057,13 @@ function sameStoredValue(stored: any, incoming: any): boolean {
   return String(stored) === String(incoming);
 }
 
-export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: boolean } = {}) {
+/**
+ * opts (Work Order Batching, 9-Dec-2026) — set only by the batch services:
+ *   viaBatch         the call comes from the batch submit / approval, so the "use the batch" guard is skipped;
+ *   checkOnly        run every check of this save and stop before anything is written (check-first submit);
+ *   allowZeroPersons an Inherited work order records 0 persons (the work is recorded on its Master).
+ */
+export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: boolean; checkOnly?: boolean; allowZeroPersons?: boolean } = {}) {
   // Log incoming data for debugging
   console.log('📝 PATCH work order request body keys:', Object.keys(body));
   // Approval and RH application are separate outcomes. A lower completion
@@ -1553,7 +1559,7 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
   if (updateData.woCompletionRh !== undefined) {
     validateNumericField(updateData.woCompletionRh, 'WO Completion RH', { maxDecimals: 2 });
   }
-  if (updateData.noOfPersons !== undefined) {
+  if (updateData.noOfPersons !== undefined && !(opts.allowZeroPersons && String(updateData.noOfPersons).trim() === '0')) {
     validateNumericField(updateData.noOfPersons, 'Number of Persons', { integerOnly: true });
   }
 
@@ -1790,7 +1796,7 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
     console.log(`📝 Layer 5: approvalTier=${tierResult.approvalTier}, daysLate=${tierResult.daysLate}, missedCycles=${tierMissedCycles}, backdatingDays=${tierBackdatingDays}`);
 
     // Create superintendent notification if needed
-    if (tierResult.approvalTier === 'superintendent_locked' || tierResult.approvalTier === 'superintendent_notification') {
+    if (!opts.checkOnly && (tierResult.approvalTier === 'superintendent_locked' || tierResult.approvalTier === 'superintendent_notification')) {
       const woForNotification = { ...existingWO, ...updateData };
       await createSuperintendentNotificationForWO(woForNotification, tierResult.daysLate, tierMissedCycles, tierResult.approvalTier, tierBackdatingDays);
     }
@@ -1978,6 +1984,11 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
   // It is deliberately before the completion RH/audit work below, so a
   // date-less final transition cannot leave those side effects behind.
   ensureCompletedWorkOrderDate(existingWO, updateData);
+
+  // Work Order Batching: check-first. Every check above has passed; nothing has been written.
+  if (opts.checkOnly) {
+    return { workOrder: existingWO, checkOnly: true as const, wouldBeStatus: updateData.status ?? existingWO.status };
+  }
 
   // === Task #240: MASTER RH Reading Sync (live completion path) ===
   // The web UI completes a WO via this PATCH approval transition (not POST /complete), so the
@@ -3039,6 +3050,9 @@ export async function rejectCompletedWorkOrder(
   const updatedWO = await repo.update(id, updatePayload);
   await recordWoEvent(existingWO, 'wo-completion', 'ts-rejected', { remarks: remarks.trim() });
 
+  // Work Order Batching: an Inherited work order sent back by the office leaves its batch (reworked on its own).
+  { const { onWorkOrderSentBack } = await import('./workOrderBatchDecisionService'); await onWorkOrderSentBack(existingWO.wouuid, 'completed', remarks.trim(), actorUserUuid); }
+
   // 4. Sync field-level change log — not wrapped: failures must surface for sync reliability
   await logFieldChanges(
     'work_orders',
@@ -3875,6 +3889,9 @@ export async function reopenCompletedWorkOrder(
   };
   const updatedWO = await repo.update(id, updatePayload);
   await recordWoEvent(existingWO, 'wo-completion', 'reopened', { remarks: remarks.trim() });
+
+  // Work Order Batching: an Inherited work order sent back by the office leaves its batch (reworked on its own).
+  { const { onWorkOrderSentBack } = await import('./workOrderBatchDecisionService'); await onWorkOrderSentBack(existingWO.wouuid, 'completed', remarks.trim(), actorUserUuid); }
 
   // 5. Sync field-level change log
   await logFieldChanges(

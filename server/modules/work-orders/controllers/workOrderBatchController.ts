@@ -4,6 +4,7 @@ import type { AuthenticatedRequest } from '../../../middleware/auth';
 import { AppError } from '../../shared/errors';
 import * as batch from '../services/workOrderBatchService';
 import * as fill from '../services/workOrderBatchFillService';
+import * as decision from '../services/workOrderBatchDecisionService';
 
 function actorOf(req: Request): batch.BatchActor {
   const user = (req as AuthenticatedRequest).user as Record<string, unknown> | undefined;
@@ -53,3 +54,25 @@ export const getBatchFill = (req: Request, res: Response) =>
 
 export const saveBatchFill = (req: Request, res: Response) =>
   answer(res, async () => ({ fill: await fill.saveBatchFill(req.params.masterId, { members: req.body?.members }, actorOf(req)) }));
+
+// Stage 3: submit, approve / reject on board, office review.
+function actionActorOf(req: Request): decision.BatchActionActor {
+  const user = (req as AuthenticatedRequest).user as Record<string, unknown> | undefined;
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const base = actorOf(req);
+  const firstLast = [text(user?.firstname), text(user?.lastname)].filter(Boolean).join(' ') || null;
+  // Same order as the normal work order save: rank first, then the person's name.
+  return { ...base, identity: text(user?.rank_name) ?? text(user?.fullName) ?? firstLast ?? text(user?.username) ?? text(user?.email), role: text(user?.role) };
+}
+
+export const submitBatch = (req: Request, res: Response) =>
+  answer(res, async () => decision.submitBatch(req.params.masterId, req.body?.master && typeof req.body.master === 'object' ? req.body.master : null, actionActorOf(req)));
+
+export const getBatchDecision = (req: Request, res: Response) =>
+  answer(res, async () => ({ decision: await decision.getBatchDecisionView(req.params.workOrderId) }));
+
+export const decideBatch = (req: Request, res: Response) =>
+  answer(res, async () => decision.decideBatch(req.params.masterId, req.body?.decisions && typeof req.body.decisions === 'object' ? req.body.decisions : {}, actionActorOf(req)));
+
+export const decideBatchOfficeReview = (req: Request, res: Response) =>
+  answer(res, async () => decision.decideBatchOfficeReview(req.params.masterId, req.body?.decisions && typeof req.body.decisions === 'object' ? req.body.decisions : {}, actionActorOf(req)));

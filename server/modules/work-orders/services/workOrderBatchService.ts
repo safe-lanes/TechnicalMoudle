@@ -78,6 +78,34 @@ export function statusBlockReason(wo: WorkOrder): string | null {
   return `Its status is "${s}".`;
 }
 
+/** Statuses in which a work order of a batch is already past the crew: submitted, in office review or completed. */
+export const BATCH_DONE_STATUSES: readonly string[] = ['Pending Approval', 'Pending Office Review', 'Completed', 'Approved'];
+/** Statuses, besides the open ones, in which a work order ALREADY in a batch can still be worked on by the crew. */
+const BATCH_REWORK_STATUSES: readonly string[] = ['Reopened', 'Rejected', 'Postponed', 'Postponement Approved'];
+
+/**
+ * Plain reason why the work of a work order that is already in a batch cannot be recorded or submitted, or
+ * null. Wider than statusBlockReason: a rejected / reopened work order is reworked, and a postponed Master
+ * keeps its batch ("Inherited work orders stay linked and wait") and is completed later.
+ */
+export function workBlockReason(wo: WorkOrder): string | null {
+  if (BATCH_REWORK_STATUSES.includes(String(wo.status ?? '')) && !(wo as { isDeleted?: boolean | null }).isDeleted) return null;
+  return statusBlockReason(wo);
+}
+
+/** Audit entry of a batch event (created, work order added / removed, cancelled, submitted, approved, rejected). */
+export async function auditBatch(master: WorkOrder, action: string, actor: BatchActor, payload: Record<string, unknown> = {}): Promise<void> {
+  try {
+    await repo.createAuditLog({
+      entityType: 'work_order_batch', entityId: master.wouuid, actionType: action,
+      userId: actor.name ?? actor.uuid ?? 'system', source: 'web_ui',
+      vesselCode: master.vesselId ?? null, componentCode: master.componentCode ?? null,
+      fieldName: null, oldValue: null, newValue: null,
+      payload: { masterWorkOrderNo: master.workOrderNo ?? null, ...payload },
+    });
+  } catch (e) { console.error('[work-order-batch] audit entry failed:', e); }
+}
+
 async function mustFind(ref: string): Promise<WorkOrder> {
   const wo = await repo.findById(ref);
   if (!wo || (wo as { isDeleted?: boolean | null }).isDeleted) throw new NotFoundError('Work order not found');
@@ -104,7 +132,7 @@ async function buildView(master: WorkOrder, active: WorkOrderLink[], askedWouuid
     members.push({ ...brief(wo as WorkOrder), linkId: link.woluuid, createdFrom: link.createdFrom,
       linkedAt: link.linkedAt ? new Date(link.linkedAt).toISOString() : null, linkedByName: link.linkedByName ?? null });
   }
-  const reason = statusBlockReason(master);
+  const reason = workBlockReason(master);
   return {
     role: askedWouuid === master.wouuid ? 'master' : 'inherited',
     master: brief(master), members,
@@ -184,7 +212,7 @@ export async function linkWorkOrders(
 ): Promise<BatchView> {
   const master = await mustFind(masterRef);
   if (!Array.isArray(inheritedRefs) || inheritedRefs.length === 0) throw code('BATCH_NOTHING_TO_LINK', 'Select at least one work order to link.');
-  const masterStatus = statusBlockReason(master);
+  const masterStatus = workBlockReason(master);
   if (masterStatus) throw code('BATCH_MASTER_NOT_OPEN', `The Master work order ${master.workOrderNo ?? ''} cannot take a batch: ${masterStatus}`);
 
   const wanted: WorkOrder[] = [];
@@ -202,7 +230,8 @@ export async function linkWorkOrders(
       `Cannot link: ${failed.map((f) => `${f.wo.workOrderNo ?? f.wo.id} — ${f.reason}`).join(' ')}`,
       { notAllowed: failed.map((f) => ({ workOrderId: f.wo.id, workOrderNo: f.wo.workOrderNo ?? null, reason: f.reason })) });
   }
-  const current = touching.filter((l) => l.masterWoId === master.wouuid).length;
+  const existing = touching.filter((l) => l.masterWoId === master.wouuid).length;
+  const current = existing;
   if (current + wanted.length > MAX_INHERITED) {
     throw code('BATCH_TOO_LARGE', `A batch can have at most ${MAX_INHERITED} Inherited work orders. This batch has ${current}; ${wanted.length} more would make ${current + wanted.length}.`, { max: MAX_INHERITED, current });
   }
@@ -224,10 +253,13 @@ export async function linkWorkOrders(
     // The Inherited work order follows the Master's planned date (also when the Master has none).
     if (key && previous !== masterDate) await savePlanned(key, masterDate);
   }
+  await auditBatch(master, existing === 0 ? 'batch_created' : 'batch_work_orders_added', actor,
+    { source, workOrders: wanted.map((w) => w.workOrderNo ?? w.id) });
   return buildView(master, await links.findActiveByMaster(master.wouuid), master.wouuid);
 }
 
-async function releaseLink(link: WorkOrderLink, reason: string, actor: BatchActor): Promise<boolean> {
+/** Release one link (the work order leaves the batch and gets its own planned date back). */
+export async function releaseLink(link: WorkOrderLink, reason: string, actor: BatchActor): Promise<boolean> {
   const removed = await links.markRemoved(link.woluuid, reason, actor);
   if (!removed) return false;
   const wo = await repo.findById(link.inheritedWoId);
@@ -248,10 +280,14 @@ export async function removeFromBatch(masterRef: string, woRef: string, actor: B
   const link = active.find((l) => l.inheritedWoId === wo.wouuid);
   if (!link) throw code('BATCH_NOT_A_MEMBER', `Work order ${wo.workOrderNo ?? ''} is not in the batch of ${master.workOrderNo ?? ''}.`);
   if (reason === 'removed') {
-    const masterStatus = statusBlockReason(master);
+    const masterStatus = workBlockReason(master);
     if (masterStatus) throw code('BATCH_LOCKED', `The batch can no longer be changed: the Master work order ${master.workOrderNo ?? ''} is not open. ${masterStatus}`);
+    if (BATCH_DONE_STATUSES.includes(String(wo.status ?? ''))) {
+      throw code('BATCH_LOCKED', `Work order ${wo.workOrderNo ?? ''} cannot be removed from the batch: ${statusBlockReason(wo)}`);
+    }
   }
   await releaseLink(link, reason, actor);
+  await auditBatch(master, 'batch_work_order_removed', actor, { workOrder: wo.workOrderNo ?? wo.id, reason });
   const left = await links.findActiveByMaster(master.wouuid);
   return left.length > 0 ? buildView(master, left, master.wouuid) : null;
 }
@@ -261,10 +297,17 @@ export async function cancelBatch(masterRef: string, actor: BatchActor): Promise
   const master = await mustFind(masterRef);
   const active = await links.findActiveByMaster(master.wouuid);
   if (active.length === 0) throw code('BATCH_NOT_FOUND', `Work order ${master.workOrderNo ?? ''} has no batch.`);
-  const masterStatus = statusBlockReason(master);
+  const masterStatus = workBlockReason(master);
   if (masterStatus) throw code('BATCH_LOCKED', `The batch can no longer be changed: the Master work order ${master.workOrderNo ?? ''} is not open. ${masterStatus}`);
+  for (const link of active) {
+    const wo = await repo.findById(link.inheritedWoId);
+    if (wo && BATCH_DONE_STATUSES.includes(String((wo as WorkOrder).status ?? ''))) {
+      throw code('BATCH_LOCKED', `The batch cannot be cancelled: work order ${(wo as WorkOrder).workOrderNo ?? ''} of it is already submitted or completed.`);
+    }
+  }
   let released = 0;
   for (const link of active) if (await releaseLink(link, 'batch_cancelled', actor)) released++;
+  await auditBatch(master, 'batch_cancelled', actor, { released });
   return { released };
 }
 
