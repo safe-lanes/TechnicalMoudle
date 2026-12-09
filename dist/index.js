@@ -12437,6 +12437,58 @@ var init_maintenanceHistoryPersistence = __esm({
   }
 });
 
+// shared/accessControlPolicy.ts
+function isViewOnlyMenuName(menuName) {
+  return !!menuName && VIEW_ONLY_MENU_NAMES.includes(menuName);
+}
+function normalizeViewOnlyGrants(grants, viewOnlyMuids) {
+  return grants.map(
+    (g) => viewOnlyMuids.has(g.menuMuid) ? { ...g, canCreate: false, canEdit: false, canDelete: false } : g
+  );
+}
+function grantHasAnyFlag(g) {
+  return g.canView === true || g.canCreate === true || g.canEdit === true || g.canDelete === true;
+}
+function planRoleMenuPermissionSave(existing, submitted) {
+  const wanted = /* @__PURE__ */ new Map();
+  for (const g of submitted) {
+    if (!g?.menuMuid) continue;
+    const norm3 = {
+      menuMuid: g.menuMuid,
+      canView: g.canView === true,
+      canCreate: g.canCreate === true,
+      canEdit: g.canEdit === true,
+      canDelete: g.canDelete === true
+    };
+    if (grantHasAnyFlag(norm3)) wanted.set(norm3.menuMuid, norm3);
+    else wanted.delete(norm3.menuMuid);
+  }
+  const existingByMuid = /* @__PURE__ */ new Map();
+  for (const row of existing) existingByMuid.set(row.menuMuid, row);
+  const plan = { insert: [], update: [], softDelete: [] };
+  wanted.forEach((g, muid) => {
+    const row = existingByMuid.get(muid);
+    if (!row) {
+      plan.insert.push(g);
+      return;
+    }
+    const changed = row.isDeleted === true || (row.canView ?? false) !== g.canView || (row.canCreate ?? false) !== g.canCreate || (row.canEdit ?? false) !== g.canEdit || (row.canDelete ?? false) !== g.canDelete;
+    if (changed) plan.update.push(g);
+  });
+  existingByMuid.forEach((row, muid) => {
+    if (row.isDeleted !== true && !wanted.has(muid)) plan.softDelete.push(muid);
+  });
+  return plan;
+}
+var RBAC_BYPASS_ROLE_NAMES, VIEW_ONLY_MENU_NAMES;
+var init_accessControlPolicy = __esm({
+  "shared/accessControlPolicy.ts"() {
+    "use strict";
+    RBAC_BYPASS_ROLE_NAMES = ["Sail Admin", "PMS Admin"];
+    VIEW_ONLY_MENU_NAMES = ["purchasing", "my-files"];
+  }
+});
+
 // shared/approvals/level.ts
 function normalizeLevel(level) {
   return String(level ?? "").trim().toLowerCase().replace(/\s+/g, "");
@@ -20728,8 +20780,9 @@ var DEFAULT_MOCK_RANK_NAME, RBAC_BYPASS_ROLES, requireAuth, requireRole, require
 var init_auth = __esm({
   "server/middleware/auth.ts"() {
     "use strict";
+    init_accessControlPolicy();
     DEFAULT_MOCK_RANK_NAME = "Chief Engineer";
-    RBAC_BYPASS_ROLES = /* @__PURE__ */ new Set(["Sail Admin", "PMS Admin"]);
+    RBAC_BYPASS_ROLES = new Set(RBAC_BYPASS_ROLE_NAMES);
     requireAuth = (req, res, next) => {
       if (!req.user) {
         return res.status(401).json({ error: "Unauthorized - Authentication required" });
@@ -20761,18 +20814,18 @@ var init_auth = __esm({
         try {
           const uuid5 = req.user.userUuid;
           if (uuid5) {
-            const [{ getPostgresClient: getPostgresClient3 }, { mocApprovers: mocApprovers3 }, { and: and65, eq: eq76 }, { getCurrentTenantContext: getCurrentTenantContext2 }] = await Promise.all([
+            const [{ getPostgresClient: getPostgresClient3 }, { mocApprovers: mocApprovers3 }, { and: and64, eq: eq75 }, { getCurrentTenantContext: getCurrentTenantContext2 }] = await Promise.all([
               Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
               Promise.resolve().then(() => (init_schema(), schema_exports)),
               import("drizzle-orm"),
               Promise.resolve().then(() => (init_asyncLocalStorage(), asyncLocalStorage_exports))
             ]);
             const db14 = getCurrentTenantContext2()?.db ?? getPostgresClient3().db;
-            const rows = await db14.select({ id: mocApprovers3.id }).from(mocApprovers3).where(and65(
-              eq76(mocApprovers3.userUuid, uuid5),
-              eq76(mocApprovers3.isActive, 1),
-              eq76(mocApprovers3.isDeleted, false),
-              eq76(mocApprovers3.modulename, "Technical")
+            const rows = await db14.select({ id: mocApprovers3.id }).from(mocApprovers3).where(and64(
+              eq75(mocApprovers3.userUuid, uuid5),
+              eq75(mocApprovers3.isActive, 1),
+              eq75(mocApprovers3.isDeleted, false),
+              eq75(mocApprovers3.modulename, "Technical")
             )).limit(1);
             if (rows.length > 0) return next();
           }
@@ -36471,7 +36524,7 @@ async function approvalArrivalSweep(vesselId) {
   const { getPostgresClient: getPostgresClient3 } = await Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports));
   const { db: db14 } = getPostgresClient3();
   const { changeRequest: changeRequest2, workOrders: workOrders2, workOrderPostponements: workOrderPostponements2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-  const { and: and65, eq: eq76 } = await import("drizzle-orm");
+  const { and: and64, eq: eq75 } = await import("drizzle-orm");
   let submitted = 0;
   try {
     const { processOpenWithdrawals: processOpenWithdrawals2 } = await Promise.resolve().then(() => (init_approvalWithdrawalService(), approvalWithdrawalService_exports));
@@ -36480,16 +36533,16 @@ async function approvalArrivalSweep(vesselId) {
   } catch (e) {
     console.error(`[approvals] withdrawal sweep failed for vessel ${vesselId} (non-fatal):`, e);
   }
-  const crs = await db14.select().from(changeRequest2).where(and65(eq76(changeRequest2.vesselId, vesselId), eq76(changeRequest2.status, "submitted")));
+  const crs = await db14.select().from(changeRequest2).where(and64(eq75(changeRequest2.vesselId, vesselId), eq75(changeRequest2.status, "submitted")));
   for (const cr of crs) {
     const cls = await (await Promise.resolve().then(() => (init_changeRequestsService(), changeRequestsService_exports))).classifyChangeRequestScope(cr);
     if (!cls.functionId) continue;
     const requuid = await maybeEngineSubmit(cls.functionId, cr.cruuid, { kind: "cr", targetType: cr.targetType, targetId: cr.targetId }, cr.vesselId, cr.requestedByUserId);
     if (requuid) submitted++;
   }
-  const wos = await db14.select().from(workOrders2).where(and65(eq76(workOrders2.vesselId, vesselId), eq76(workOrders2.status, "Awaiting Office Approval")));
+  const wos = await db14.select().from(workOrders2).where(and64(eq75(workOrders2.vesselId, vesselId), eq75(workOrders2.status, "Awaiting Office Approval")));
   for (const wo of wos) {
-    const rows = await db14.select().from(workOrderPostponements2).where(eq76(workOrderPostponements2.workOrderId, wo.wouuid));
+    const rows = await db14.select().from(workOrderPostponements2).where(eq75(workOrderPostponements2.workOrderId, wo.wouuid));
     const awaitingRows = rows.filter((r) => r.status === "Awaiting Approval");
     if (awaitingRows.length === 0) continue;
     const isRe = rows.some((r) => r.status === "Approved");
@@ -37970,7 +38023,7 @@ async function sweepDefectsForApproval(vesselId) {
   const ctx = getCurrentTenantContext2();
   const db14 = ctx ? ctx.db : getPostgresClient3().db;
   const { defects: defects2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-  const { and: and65, eq: eq76, or: or19, isNull: isNull16, sql: sql60 } = await import("drizzle-orm");
+  const { and: and64, eq: eq75, or: or19, isNull: isNull16, sql: sql60 } = await import("drizzle-orm");
   let submitted = 0;
   const rows = await db14.select({
     duuid: defects2.duuid,
@@ -37978,9 +38031,9 @@ async function sweepDefectsForApproval(vesselId) {
     targetDateExtensions: defects2.targetDateExtensions,
     confirmCompleted: defects2.confirmCompleted,
     verified: defects2.verified
-  }).from(defects2).where(and65(
-    eq76(defects2.vesselId, vesselId),
-    or19(eq76(defects2.isDeleted, false), isNull16(defects2.isDeleted)),
+  }).from(defects2).where(and64(
+    eq75(defects2.vesselId, vesselId),
+    or19(eq75(defects2.isDeleted, false), isNull16(defects2.isDeleted)),
     sql60`(
       ${defects2.targetDateExtensions}::jsonb @> '[{"status":"Requested"}]'::jsonb
       OR (${defects2.confirmCompleted} IS TRUE AND ${defects2.verified} IS NOT TRUE)
@@ -44213,7 +44266,7 @@ async function getPermState(req) {
 }
 function requirePermission(resource, action, options2 = {}) {
   const actions = Array.isArray(action) ? action : [action];
-  const denyUnconfigured = options2.unconfigured === "deny";
+  const denyUnconfigured = options2.unconfigured !== "allow";
   const enforce = options2.enforce === true;
   return async (req, res, next) => {
     try {
@@ -45890,6 +45943,7 @@ var init_postgresStorage = __esm({
     init_maintenanceHistoryPersistence();
     init_officeReviewer();
     init_officeReviewer();
+    init_accessControlPolicy();
     init_schema();
     init_level();
     init_db();
@@ -54244,23 +54298,43 @@ var init_postgresStorage = __esm({
       }
       async getRoleMenuPermissions(roleRuid) {
         const db14 = await getDb();
-        return db14.select().from(admRoleMenuAccess).where(eq30(admRoleMenuAccess.roleRuid, roleRuid));
+        return db14.select().from(admRoleMenuAccess).where(and24(
+          eq30(admRoleMenuAccess.roleRuid, roleRuid),
+          // Removed permissions are kept as soft-deleted rows (so sync can carry the removal
+          // to ships); every reader sees active rows only. NULL counts as not deleted.
+          or8(eq30(admRoleMenuAccess.isDeleted, false), isNull6(admRoleMenuAccess.isDeleted))
+        ));
       }
       async saveRoleMenuPermissions(roleRuid, permissions) {
         const db14 = await getDb();
         await db14.transaction(async (tx) => {
-          await tx.delete(admRoleMenuAccess).where(eq30(admRoleMenuAccess.roleRuid, roleRuid));
-          if (permissions.length > 0) {
-            const rows = permissions.map((p) => ({
+          const existing = await tx.select({
+            menuMuid: admRoleMenuAccess.menuMuid,
+            canView: admRoleMenuAccess.canView,
+            canCreate: admRoleMenuAccess.canCreate,
+            canEdit: admRoleMenuAccess.canEdit,
+            canDelete: admRoleMenuAccess.canDelete,
+            isDeleted: admRoleMenuAccess.isDeleted
+          }).from(admRoleMenuAccess).where(eq30(admRoleMenuAccess.roleRuid, roleRuid));
+          const plan = planRoleMenuPermissionSave(existing, permissions);
+          const now = /* @__PURE__ */ new Date();
+          if (plan.insert.length > 0) {
+            await tx.insert(admRoleMenuAccess).values(plan.insert.map((g) => ({
               roleRuid,
-              menuMuid: p.menuMuid,
-              canView: p.canView ?? false,
-              canCreate: p.canCreate ?? false,
-              canEdit: p.canEdit ?? false,
-              canDelete: p.canDelete ?? false,
-              updatedAt: /* @__PURE__ */ new Date()
-            }));
-            await tx.insert(admRoleMenuAccess).values(rows);
+              menuMuid: g.menuMuid,
+              canView: g.canView,
+              canCreate: g.canCreate,
+              canEdit: g.canEdit,
+              canDelete: g.canDelete,
+              isDeleted: false,
+              updatedAt: now
+            })));
+          }
+          for (const g of plan.update) {
+            await tx.update(admRoleMenuAccess).set({ canView: g.canView, canCreate: g.canCreate, canEdit: g.canEdit, canDelete: g.canDelete, isDeleted: false, updatedAt: now }).where(and24(eq30(admRoleMenuAccess.roleRuid, roleRuid), eq30(admRoleMenuAccess.menuMuid, g.menuMuid)));
+          }
+          if (plan.softDelete.length > 0) {
+            await tx.update(admRoleMenuAccess).set({ canView: false, canCreate: false, canEdit: false, canDelete: false, isDeleted: true, updatedAt: now }).where(and24(eq30(admRoleMenuAccess.roleRuid, roleRuid), inArray7(admRoleMenuAccess.menuMuid, plan.softDelete)));
           }
         });
         return { count: permissions.length };
@@ -55812,7 +55886,7 @@ __export(certificateRepository_exports, {
   insertCertificateData: () => insertCertificateData,
   updateCertificateData: () => updateCertificateData
 });
-import { eq as eq40, and as and33, asc as asc9, inArray as inArray10, or as or11, isNull as isNull9, sql as sql40 } from "drizzle-orm";
+import { eq as eq39, and as and32, asc as asc9, inArray as inArray10, or as or11, isNull as isNull9, sql as sql40 } from "drizzle-orm";
 function getDb3() {
   const postgres = getPostgresClient();
   if (!postgres) return null;
@@ -55829,37 +55903,37 @@ async function getCertificateListPage(filters) {
 async function getApplicableCertificates(db14 = getDb3()) {
   if (!db14) return null;
   return db14.select().from(vesselCertificateApplicability).where(
-    and33(
-      eq40(vesselCertificateApplicability.isApplicable, true),
-      or11(eq40(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
+    and32(
+      eq39(vesselCertificateApplicability.isApplicable, true),
+      or11(eq39(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
     )
   );
 }
 async function getMasterCertificatesByIds(masterIds, db14 = getDb3()) {
   if (!db14) return null;
   return db14.select().from(shipCertificatesMaster).where(
-    and33(
+    and32(
       inArray10(shipCertificatesMaster.masterId, masterIds),
-      eq40(shipCertificatesMaster.isActive, true),
-      or11(eq40(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
+      eq39(shipCertificatesMaster.isActive, true),
+      or11(eq39(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
     )
   ).orderBy(asc9(shipCertificatesMaster.companySequence));
 }
 async function getAllVesselCertificateData(db14 = getDb3()) {
   if (!db14) return null;
   return db14.select().from(vesselCertificateData).where(
-    or11(eq40(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
   );
 }
 async function getCertificateApplicability(vesselId, masterId) {
   const db14 = await getDb3();
   if (!db14) return null;
   return db14.select().from(vesselCertificateApplicability).where(
-    and33(
-      eq40(vesselCertificateApplicability.vesselId, vesselId),
-      eq40(vesselCertificateApplicability.masterId, masterId),
-      eq40(vesselCertificateApplicability.isApplicable, true),
-      or11(eq40(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
+    and32(
+      eq39(vesselCertificateApplicability.vesselId, vesselId),
+      eq39(vesselCertificateApplicability.masterId, masterId),
+      eq39(vesselCertificateApplicability.isApplicable, true),
+      or11(eq39(vesselCertificateApplicability.isDeleted, false), isNull9(vesselCertificateApplicability.isDeleted))
     )
   ).limit(1);
 }
@@ -55867,10 +55941,10 @@ async function getMasterCertificateById(masterId) {
   const db14 = await getDb3();
   if (!db14) return null;
   return db14.select().from(shipCertificatesMaster).where(
-    and33(
-      eq40(shipCertificatesMaster.masterId, masterId),
-      eq40(shipCertificatesMaster.isActive, true),
-      or11(eq40(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
+    and32(
+      eq39(shipCertificatesMaster.masterId, masterId),
+      eq39(shipCertificatesMaster.isActive, true),
+      or11(eq39(shipCertificatesMaster.isDeleted, false), isNull9(shipCertificatesMaster.isDeleted))
     )
   ).limit(1);
 }
@@ -55878,10 +55952,10 @@ async function getVesselCertificateDataByKey(vesselId, masterId) {
   const db14 = await getDb3();
   if (!db14) return null;
   return db14.select().from(vesselCertificateData).where(
-    and33(
-      eq40(vesselCertificateData.vesselId, vesselId),
-      eq40(vesselCertificateData.masterId, masterId),
-      or11(eq40(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    and32(
+      eq39(vesselCertificateData.vesselId, vesselId),
+      eq39(vesselCertificateData.masterId, masterId),
+      or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
     )
   ).limit(1);
 }
@@ -55889,10 +55963,10 @@ async function updateCertificateData(vesselId, masterId, updateData) {
   const db14 = await getDb3();
   if (!db14) return null;
   return db14.update(vesselCertificateData).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and33(
-      eq40(vesselCertificateData.vesselId, vesselId),
-      eq40(vesselCertificateData.masterId, masterId),
-      or11(eq40(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    and32(
+      eq39(vesselCertificateData.vesselId, vesselId),
+      eq39(vesselCertificateData.masterId, masterId),
+      or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
     )
   ).returning();
 }
@@ -55906,10 +55980,10 @@ async function insertCertificateData(data) {
   if (inserted.length > 0) return inserted;
   const { vesselId, masterId, vesselName: _ignored, ...updateData } = data;
   return db14.update(vesselCertificateData).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and33(
-      eq40(vesselCertificateData.vesselId, vesselId),
-      eq40(vesselCertificateData.masterId, masterId),
-      or11(eq40(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
+    and32(
+      eq39(vesselCertificateData.vesselId, vesselId),
+      eq39(vesselCertificateData.masterId, masterId),
+      or11(eq39(vesselCertificateData.isDeleted, false), isNull9(vesselCertificateData.isDeleted))
     )
   ).returning();
 }
@@ -56159,7 +56233,7 @@ __export(surveyRepository_exports, {
   insertSurveyData: () => insertSurveyData,
   updateSurveyData: () => updateSurveyData
 });
-import { eq as eq41, and as and34, asc as asc10, inArray as inArray11, or as or12, sql as sql42 } from "drizzle-orm";
+import { eq as eq40, and as and33, asc as asc10, inArray as inArray11, or as or12, sql as sql42 } from "drizzle-orm";
 function getDb4() {
   const postgres = getPostgresClient();
   if (!postgres) return null;
@@ -56175,17 +56249,17 @@ async function getSurveyListPage(filters) {
 }
 async function getApplicableSurveys(db14 = getDb4()) {
   if (!db14) return null;
-  return db14.select().from(vesselSurveyApplicability).where(and34(
-    eq41(vesselSurveyApplicability.isApplicable, true),
-    or12(eq41(vesselSurveyApplicability.isDeleted, false), sql42`${vesselSurveyApplicability.isDeleted} IS NULL`)
+  return db14.select().from(vesselSurveyApplicability).where(and33(
+    eq40(vesselSurveyApplicability.isApplicable, true),
+    or12(eq40(vesselSurveyApplicability.isDeleted, false), sql42`${vesselSurveyApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getMasterSurveysByIds(masterIds, db14 = getDb4()) {
   if (!db14) return null;
-  return db14.select().from(shipSurveysMaster).where(and34(
+  return db14.select().from(shipSurveysMaster).where(and33(
     inArray11(shipSurveysMaster.masterId, masterIds),
-    eq41(shipSurveysMaster.isDeleted, false),
-    eq41(shipSurveysMaster.isActive, true)
+    eq40(shipSurveysMaster.isDeleted, false),
+    eq40(shipSurveysMaster.isActive, true)
   )).orderBy(asc10(shipSurveysMaster.companySequence));
 }
 async function getAllVesselSurveyData(db14 = getDb4()) {
@@ -56196,9 +56270,9 @@ async function getSurveyApplicabilityByKey(vesselId, masterId) {
   const db14 = await getDb4();
   if (!db14) return null;
   return db14.select().from(vesselSurveyApplicability).where(
-    and34(
-      eq41(vesselSurveyApplicability.vesselId, vesselId),
-      eq41(vesselSurveyApplicability.masterId, masterId)
+    and33(
+      eq40(vesselSurveyApplicability.vesselId, vesselId),
+      eq40(vesselSurveyApplicability.masterId, masterId)
     )
   ).limit(1);
 }
@@ -56206,9 +56280,9 @@ async function getVesselSurveyDataByKey(vesselId, masterId) {
   const db14 = await getDb4();
   if (!db14) return null;
   return db14.select().from(vesselSurveyData).where(
-    and34(
-      eq41(vesselSurveyData.vesselId, vesselId),
-      eq41(vesselSurveyData.masterId, masterId)
+    and33(
+      eq40(vesselSurveyData.vesselId, vesselId),
+      eq40(vesselSurveyData.masterId, masterId)
     )
   ).limit(1);
 }
@@ -56216,9 +56290,9 @@ async function updateSurveyData(vesselId, masterId, updateData) {
   const db14 = await getDb4();
   if (!db14) return null;
   return db14.update(vesselSurveyData).set(updateData).where(
-    and34(
-      eq41(vesselSurveyData.vesselId, vesselId),
-      eq41(vesselSurveyData.masterId, masterId)
+    and33(
+      eq40(vesselSurveyData.vesselId, vesselId),
+      eq40(vesselSurveyData.masterId, masterId)
     )
   ).returning();
 }
@@ -56231,9 +56305,9 @@ async function insertSurveyData(data) {
   if (inserted.length > 0) return inserted;
   const { vesselId, masterId, vesselName: _ignored, ...updateData } = data;
   return db14.update(vesselSurveyData).set({ ...updateData, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and34(
-      eq41(vesselSurveyData.vesselId, vesselId),
-      eq41(vesselSurveyData.masterId, masterId)
+    and33(
+      eq40(vesselSurveyData.vesselId, vesselId),
+      eq40(vesselSurveyData.masterId, masterId)
     )
   ).returning();
 }
@@ -56485,7 +56559,7 @@ var init_attachmentService = __esm({
         return { vesselName: apps[0].vesselName, row: rows?.[0] };
       },
       async transaction(identity, work) {
-        const [{ getPostgresClient: getPostgresClient3 }, schema, { and: and65, eq: eq76, or: or19, isNull: isNull16, sql: sql60 }, { logFieldChanges: logFieldChanges2 }, { isShipInstanceId: isShipInstanceId2 }] = await Promise.all([
+        const [{ getPostgresClient: getPostgresClient3 }, schema, { and: and64, eq: eq75, or: or19, isNull: isNull16, sql: sql60 }, { logFieldChanges: logFieldChanges2 }, { isShipInstanceId: isShipInstanceId2 }] = await Promise.all([
           Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
           Promise.resolve().then(() => (init_schema(), schema_exports)),
           import("drizzle-orm"),
@@ -56495,10 +56569,10 @@ var init_attachmentService = __esm({
         const db14 = getPostgresClient3()?.db;
         if (!db14) throw attachmentError("Database not available", 500);
         const table = identity.kind === "certificate" ? schema.vesselCertificateData : schema.vesselSurveyData;
-        const where = and65(
-          eq76(table.vesselId, identity.vesselId),
-          eq76(table.masterId, identity.masterId),
-          identity.kind === "certificate" ? or19(eq76(table.isDeleted, false), isNull16(table.isDeleted)) : void 0
+        const where = and64(
+          eq75(table.vesselId, identity.vesselId),
+          eq75(table.masterId, identity.masterId),
+          identity.kind === "certificate" ? or19(eq75(table.isDeleted, false), isNull16(table.isDeleted)) : void 0
         );
         return db14.transaction(async (tx) => {
           await tx.execute(sql60`SELECT pg_advisory_xact_lock(hashtext(${JSON.stringify(identity)}))`);
@@ -56576,17 +56650,17 @@ var init_attachmentService = __esm({
         });
       },
       async pending(identity, key) {
-        const [{ getPostgresClient: getPostgresClient3 }, { syncFileQueue: syncFileQueue2 }, { and: and65, eq: eq76, inArray: inArray19 }] = await Promise.all([
+        const [{ getPostgresClient: getPostgresClient3 }, { syncFileQueue: syncFileQueue2 }, { and: and64, eq: eq75, inArray: inArray19 }] = await Promise.all([
           Promise.resolve().then(() => (init_postgresClient(), postgresClient_exports)),
           Promise.resolve().then(() => (init_schema(), schema_exports)),
           import("drizzle-orm")
         ]);
         const db14 = getPostgresClient3()?.db;
         if (!db14) return false;
-        const rows = await db14.select({ id: syncFileQueue2.queueUuid }).from(syncFileQueue2).where(and65(
-          eq76(syncFileQueue2.tableName, attachmentTable(identity.kind)),
-          eq76(syncFileQueue2.fileKey, key),
-          eq76(syncFileQueue2.vesselId, identity.vesselId),
+        const rows = await db14.select({ id: syncFileQueue2.queueUuid }).from(syncFileQueue2).where(and64(
+          eq75(syncFileQueue2.tableName, attachmentTable(identity.kind)),
+          eq75(syncFileQueue2.fileKey, key),
+          eq75(syncFileQueue2.vesselId, identity.vesselId),
           inArray19(syncFileQueue2.status, ["pending", "in_progress"])
         )).limit(1);
         return rows.length > 0;
@@ -56596,7 +56670,7 @@ var init_attachmentService = __esm({
 });
 
 // server/modules/reports/repositories/reportRepository.ts
-import { eq as eq46, and as and39, gte as gte4, desc as desc7, sql as sql45 } from "drizzle-orm";
+import { eq as eq45, and as and38, gte as gte4, desc as desc7, sql as sql45 } from "drizzle-orm";
 async function getVessels6() {
   return storage.getVessels();
 }
@@ -56673,7 +56747,7 @@ __export(monthlySnapshotService_exports, {
   getSnapshotDetail: () => getSnapshotDetail,
   regenerateSnapshots: () => regenerateSnapshots
 });
-import { eq as eq48, and as and41, sql as sql47 } from "drizzle-orm";
+import { eq as eq47, and as and40, sql as sql47 } from "drizzle-orm";
 function buildVesselGraceSettings2(vesselSettings) {
   if (!vesselSettings) {
     return {
@@ -56819,9 +56893,9 @@ async function computeSnapshotAtTimestamp(vesselId, snapshotDate) {
 async function ensureSnapshotsExist(vesselId, year2, month) {
   const db14 = await getDb();
   const { opening, closing, monthKey } = getMonthBoundaries(year2, month);
-  const existing = await db14.select().from(monthlySnapshots).where(and41(
-    eq48(monthlySnapshots.vesselId, vesselId),
-    eq48(monthlySnapshots.snapshotMonth, monthKey)
+  const existing = await db14.select().from(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey)
   ));
   const hasOpening = existing.some((s2) => s2.snapshotType === "opening");
   const hasClosing = existing.some((s2) => s2.snapshotType === "closing");
@@ -56870,9 +56944,9 @@ async function ensureSnapshotsExist(vesselId, year2, month) {
       });
     }
   }
-  return db14.select().from(monthlySnapshots).where(and41(
-    eq48(monthlySnapshots.vesselId, vesselId),
-    eq48(monthlySnapshots.snapshotMonth, monthKey)
+  return db14.select().from(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey)
   ));
 }
 async function computeMonthlyMovement(vesselId, year2, month) {
@@ -57047,11 +57121,11 @@ function buildDrilldownRows(woIds, allWorkOrders, jobsMap, componentsByCodeMap, 
 async function getSnapshotDetail(vesselId, year2, month, snapshotType, category) {
   const db14 = await getDb();
   const monthKey = `${year2}-${String(month).padStart(2, "0")}`;
-  const [snapshot] = await db14.select().from(monthlySnapshots).where(and41(
-    eq48(monthlySnapshots.vesselId, vesselId),
-    eq48(monthlySnapshots.snapshotMonth, monthKey),
-    eq48(monthlySnapshots.snapshotType, snapshotType),
-    eq48(monthlySnapshots.category, category)
+  const [snapshot] = await db14.select().from(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey),
+    eq47(monthlySnapshots.snapshotType, snapshotType),
+    eq47(monthlySnapshots.category, category)
   )).limit(1);
   if (!snapshot || !snapshot.workOrderIds || snapshot.workOrderIds.length === 0) {
     return [];
@@ -57089,9 +57163,9 @@ async function getMovementDetail(vesselId, year2, month, movementType) {
 async function regenerateSnapshots(vesselId, year2, month) {
   const db14 = await getDb();
   const monthKey = `${year2}-${String(month).padStart(2, "0")}`;
-  await db14.delete(monthlySnapshots).where(and41(
-    eq48(monthlySnapshots.vesselId, vesselId),
-    eq48(monthlySnapshots.snapshotMonth, monthKey)
+  await db14.delete(monthlySnapshots).where(and40(
+    eq47(monthlySnapshots.vesselId, vesselId),
+    eq47(monthlySnapshots.snapshotMonth, monthKey)
   ));
   return ensureSnapshotsExist(vesselId, year2, month);
 }
@@ -57890,14 +57964,14 @@ var init_identityGuard = __esm({
 });
 
 // server/modules/shipskart/repositories/shipskartRoleMappingRepository.ts
-import { eq as eq58 } from "drizzle-orm";
+import { eq as eq57 } from "drizzle-orm";
 async function getAllMappings() {
   const db14 = await getDb();
   return db14.select().from(shipskartRoleMappings).orderBy(shipskartRoleMappings.sailRole);
 }
 async function getMappingForSailRole(sailRole) {
   const db14 = await getDb();
-  const rows = await db14.select().from(shipskartRoleMappings).where(eq58(shipskartRoleMappings.sailRole, sailRole)).limit(1);
+  const rows = await db14.select().from(shipskartRoleMappings).where(eq57(shipskartRoleMappings.sailRole, sailRole)).limit(1);
   return rows[0];
 }
 async function upsertMapping2(sailRole, shipskartRole, updatedByUuid, shipskartRoleId) {
@@ -57909,7 +57983,7 @@ async function upsertMapping2(sailRole, shipskartRole, updatedByUuid, shipskartR
 }
 async function deleteMapping(sailRole) {
   const db14 = await getDb();
-  await db14.delete(shipskartRoleMappings).where(eq58(shipskartRoleMappings.sailRole, sailRole));
+  await db14.delete(shipskartRoleMappings).where(eq57(shipskartRoleMappings.sailRole, sailRole));
 }
 var init_shipskartRoleMappingRepository = __esm({
   "server/modules/shipskart/repositories/shipskartRoleMappingRepository.ts"() {
@@ -57938,10 +58012,10 @@ __export(shipskartB2bRepository_exports, {
   upsertUserLink: () => upsertUserLink,
   upsertVesselLink: () => upsertVesselLink
 });
-import { and as and51, eq as eq59, ne as ne2, notInArray as notInArray3 } from "drizzle-orm";
+import { and as and50, eq as eq58, ne as ne2, notInArray as notInArray3 } from "drizzle-orm";
 async function getTenantConfig(tenantId) {
   const db14 = await getDb();
-  const rows = await db14.select().from(shipskartTenantConfig).where(eq59(shipskartTenantConfig.tenantId, tenantId)).limit(1);
+  const rows = await db14.select().from(shipskartTenantConfig).where(eq58(shipskartTenantConfig.tenantId, tenantId)).limit(1);
   return rows[0];
 }
 async function upsertTokenState(tenantId, state) {
@@ -57976,7 +58050,7 @@ async function setReconcilerEnabled(tenantId, enabled) {
 }
 async function getUserLink(userUuid) {
   const db14 = await getDb();
-  const rows = await db14.select().from(shipskartUserLinks).where(eq59(shipskartUserLinks.userUuid, userUuid)).limit(1);
+  const rows = await db14.select().from(shipskartUserLinks).where(eq58(shipskartUserLinks.userUuid, userUuid)).limit(1);
   return rows[0];
 }
 async function upsertUserLink(userUuid, patch) {
@@ -58006,7 +58080,7 @@ async function upsertUserLink(userUuid, patch) {
 }
 async function getVesselLink(vesselVuuid) {
   const db14 = await getDb();
-  const rows = await db14.select().from(shipskartVesselLinks).where(eq59(shipskartVesselLinks.vesselVuuid, vesselVuuid)).limit(1);
+  const rows = await db14.select().from(shipskartVesselLinks).where(eq58(shipskartVesselLinks.vesselVuuid, vesselVuuid)).limit(1);
   return rows[0];
 }
 async function upsertVesselLink(vesselVuuid, patch) {
@@ -58034,7 +58108,7 @@ async function upsertVesselLink(vesselVuuid, patch) {
 }
 async function getAssignment(userUuid, vesselId) {
   const db14 = await getDb();
-  const rows = await db14.select().from(masterUserVessels).where(and51(eq59(masterUserVessels.userUuid, userUuid), eq59(masterUserVessels.vesselId, vesselId))).limit(1);
+  const rows = await db14.select().from(masterUserVessels).where(and50(eq58(masterUserVessels.userUuid, userUuid), eq58(masterUserVessels.vesselId, vesselId))).limit(1);
   return rows[0];
 }
 async function upsertAssignment(userUuid, vesselId, patch) {
@@ -58079,21 +58153,21 @@ async function replaceAssignmentsForUser(userUuid, vesselVuuids) {
     activated++;
   }
   const keep = vesselVuuids.length > 0 ? vesselVuuids : ["__none__"];
-  const deactivatedRows = await db14.update(masterUserVessels).set({ isActive: false, mapStatus: "revoked", mapAttempts: 0, lastAttemptAt: null, updatedAt: now }).where(and51(
-    eq59(masterUserVessels.userUuid, userUuid),
-    eq59(masterUserVessels.isActive, true),
+  const deactivatedRows = await db14.update(masterUserVessels).set({ isActive: false, mapStatus: "revoked", mapAttempts: 0, lastAttemptAt: null, updatedAt: now }).where(and50(
+    eq58(masterUserVessels.userUuid, userUuid),
+    eq58(masterUserVessels.isActive, true),
     notInArray3(masterUserVessels.vesselId, keep)
   )).returning({ id: masterUserVessels.id });
   return { activated, deactivated: deactivatedRows.length };
 }
 async function getActiveVesselIdsForUser(userUuid) {
   const db14 = await getDb();
-  const rows = await db14.select({ v: masterUserVessels.vesselId }).from(masterUserVessels).where(and51(eq59(masterUserVessels.userUuid, userUuid), eq59(masterUserVessels.isActive, true)));
+  const rows = await db14.select({ v: masterUserVessels.vesselId }).from(masterUserVessels).where(and50(eq58(masterUserVessels.userUuid, userUuid), eq58(masterUserVessels.isActive, true)));
   return rows.map((r) => r.v);
 }
 async function getPendingAssignmentWork(userUuid) {
   const db14 = await getDb();
-  const rows = await db14.select().from(masterUserVessels).where(eq59(masterUserVessels.userUuid, userUuid));
+  const rows = await db14.select().from(masterUserVessels).where(eq58(masterUserVessels.userUuid, userUuid));
   return {
     // 'error' is IN this list on purpose (migration 164): a transient failure — rate
     // limit, 5xx, network — used to strand the row forever, because NO retry path
@@ -58123,7 +58197,7 @@ async function failingRows(limit = 100) {
     vesselId: masterUserVessels.vesselId,
     mapStatus: masterUserVessels.mapStatus,
     lastError: masterUserVessels.lastError
-  }).from(masterUserVessels).where(and51(eq59(masterUserVessels.isActive, true), ne2(masterUserVessels.mapStatus, "mapped"))).limit(limit);
+  }).from(masterUserVessels).where(and50(eq58(masterUserVessels.isActive, true), ne2(masterUserVessels.mapStatus, "mapped"))).limit(limit);
   return { users: users2, vessels: vessels2, assignments };
 }
 async function resetForRetry(kind, id) {
@@ -58132,13 +58206,13 @@ async function resetForRetry(kind, id) {
     const existing2 = await getUserLink(id);
     if (!existing2) return { reset: false, reason: "no link row" };
     if (existing2.shipskartUserId) return { reset: false, reason: "already has a Shipskart id \u2014 re-pushing would duplicate" };
-    await db14.update(shipskartUserLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq59(shipskartUserLinks.userUuid, id));
+    await db14.update(shipskartUserLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq58(shipskartUserLinks.userUuid, id));
     return { reset: true };
   }
   const existing = await getVesselLink(id);
   if (!existing) return { reset: false, reason: "no link row" };
   if (existing.shipskartVesselId) return { reset: false, reason: "already has a Shipskart id \u2014 re-pushing would duplicate" };
-  await db14.update(shipskartVesselLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq59(shipskartVesselLinks.vesselVuuid, id));
+  await db14.update(shipskartVesselLinks).set({ pushStatus: "pending", lastError: null, updatedAt: /* @__PURE__ */ new Date() }).where(eq58(shipskartVesselLinks.vesselVuuid, id));
   return { reset: true };
 }
 async function linkStatusCounts() {
@@ -58511,7 +58585,7 @@ __export(shipskartReconcilerService_exports, {
   settleAssignmentChanges: () => settleAssignmentChanges
 });
 import crypto6 from "crypto";
-import { inArray as inArray14, eq as eq60, and as and52 } from "drizzle-orm";
+import { inArray as inArray14, eq as eq59, and as and51 } from "drizzle-orm";
 function resolveCallSign(v) {
   return v.imoNumber;
 }
@@ -58637,7 +58711,7 @@ async function diagnoseUserBlock(userUuid, sailRole) {
       email: masterUsers.email,
       role: masterUsers.role,
       fullName: masterUsers.fullName
-    }).from(masterUsers).where(eq60(masterUsers.id, userUuid)).limit(1);
+    }).from(masterUsers).where(eq59(masterUsers.id, userUuid)).limit(1);
     const mu = rows[0];
     if (!mu) {
       return {
@@ -58871,7 +58945,7 @@ async function ensureUserPushed(userUuid, sailRole) {
     email: masterUsers.email,
     role: masterUsers.role,
     designation: masterUsers.designation
-  }).from(masterUsers).where(eq60(masterUsers.id, userUuid)).limit(1);
+  }).from(masterUsers).where(eq59(masterUsers.id, userUuid)).limit(1);
   const mu = rows[0];
   if (!mu) {
     await upsertUserLink(userUuid, {
@@ -58934,14 +59008,14 @@ async function runReconciliationInner(opts = {}) {
   }
   summary.ran = true;
   const db14 = await getDb();
-  const pushedVessels = await db14.select({ v: shipskartVesselLinks.vesselVuuid }).from(shipskartVesselLinks).where(eq60(shipskartVesselLinks.pushStatus, "pushed"));
+  const pushedVessels = await db14.select({ v: shipskartVesselLinks.vesselVuuid }).from(shipskartVesselLinks).where(eq59(shipskartVesselLinks.pushStatus, "pushed"));
   const pushedVesselSet = new Set(pushedVessels.map((r) => r.v));
   const vesselRows = await db14.select({
     vuuid: vessels.vuuid,
     name: vessels.name,
     imoNumber: vessels.imoNumber,
     vesselType: vessels.vesselType
-  }).from(vessels).where(eq60(vessels.isActive, true));
+  }).from(vessels).where(eq59(vessels.isActive, true));
   for (const v of vesselRows.filter((r) => !pushedVesselSet.has(r.vuuid)).slice(0, limit)) {
     const st = (await pushVessel(v)).status;
     tally(summary.vessels, st);
@@ -58956,7 +59030,7 @@ async function runReconciliationInner(opts = {}) {
     email: masterUsers.email,
     role: masterUsers.role,
     designation: masterUsers.designation
-  }).from(masterUsers).where(eq60(masterUsers.isDeleted, false));
+  }).from(masterUsers).where(eq59(masterUsers.isDeleted, false));
   for (const mu of userRows.filter((r) => retryUuids.has(r.id)).slice(0, limit)) {
     const st = (await pushUser(mu)).status;
     if (st === "pushed" || st === "already_pushed") clearJitAttempts(mu.id);
@@ -58971,7 +59045,7 @@ async function runReconciliationInner(opts = {}) {
   const linkedUserUuids = new Set(allUserLinks.map((r) => r.u));
   const now = /* @__PURE__ */ new Date();
   const pendingAssignments = orderAssignmentsForRetry(
-    (await db14.select().from(masterUserVessels).where(and52(eq60(masterUserVessels.isActive, true), inArray14(masterUserVessels.mapStatus, RETRYABLE_MAP_STATUSES)))).filter((a) => linkedUserUuids.has(a.userUuid) && isAssignmentRetryDue(a, now))
+    (await db14.select().from(masterUserVessels).where(and51(eq59(masterUserVessels.isActive, true), inArray14(masterUserVessels.mapStatus, RETRYABLE_MAP_STATUSES)))).filter((a) => linkedUserUuids.has(a.userUuid) && isAssignmentRetryDue(a, now))
   );
   for (const a of pendingAssignments.slice(0, limit)) {
     const st = (await mapUserToVessel(a.userUuid, a.vesselId)).status;
@@ -58979,7 +59053,7 @@ async function runReconciliationInner(opts = {}) {
     if (API_HIT_STATUSES.has(st)) await paceB2b();
   }
   const revokedAssignments = orderAssignmentsForRetry(
-    (await db14.select().from(masterUserVessels).where(and52(eq60(masterUserVessels.isActive, false), eq60(masterUserVessels.mapStatus, "revoked")))).filter((a) => isAssignmentRetryDue(a, now))
+    (await db14.select().from(masterUserVessels).where(and51(eq59(masterUserVessels.isActive, false), eq59(masterUserVessels.mapStatus, "revoked")))).filter((a) => isAssignmentRetryDue(a, now))
   );
   for (const a of revokedAssignments.slice(0, limit)) {
     if (!a.shipskartMappingId) {
@@ -60096,7 +60170,7 @@ var alertEngine_exports = {};
 __export(alertEngine_exports, {
   generateAlerts: () => generateAlerts
 });
-import { eq as eq63, and as and54, isNull as isNull12, ne as ne3, desc as desc11, inArray as inArray16 } from "drizzle-orm";
+import { eq as eq62, and as and53, isNull as isNull12, ne as ne3, desc as desc11, inArray as inArray16 } from "drizzle-orm";
 async function generateAlerts(report) {
   const [consumed, cleared] = await Promise.all([
     evaluateRules(report),
@@ -60118,7 +60192,7 @@ async function ruleConsumptionSpike(report) {
   const db14 = await getDb();
   const todayTotal = (toNum2(report.hfoConsumption) ?? 0) + (toNum2(report.lsmgoConsumption) ?? 0) + (toNum2(report.mgoConsumption) ?? 0) + (toNum2(report.vlsfoConsumption) ?? 0) + (toNum2(report.lpgConsumption) ?? 0);
   if (todayTotal <= 0) return;
-  const robRows = await db14.select().from(nrFuelRob).where(eq63(nrFuelRob.vesselId, report.vesselId));
+  const robRows = await db14.select().from(nrFuelRob).where(eq62(nrFuelRob.vesselId, report.vesselId));
   const avg7Day = robRows.map((r) => toNum2(r.avg7Day) ?? 0).reduce((a, b) => a + b, 0);
   if (avg7Day <= 0) return;
   const pctAbove = (todayTotal - avg7Day) / avg7Day;
@@ -60148,7 +60222,7 @@ async function ruleConsumptionSpike(report) {
 }
 async function ruleRobEndurance(report) {
   const db14 = await getDb();
-  const robRows = await db14.select().from(nrFuelRob).where(eq63(nrFuelRob.vesselId, report.vesselId));
+  const robRows = await db14.select().from(nrFuelRob).where(eq62(nrFuelRob.vesselId, report.vesselId));
   const totalRob = robRows.map((r) => toNum2(r.currentRob) ?? 0).reduce((a, b) => a + b, 0);
   const totalAvg7Day = robRows.map((r) => toNum2(r.avg7Day) ?? 0).reduce((a, b) => a + b, 0);
   if (totalAvg7Day <= 0) return;
@@ -60181,9 +60255,9 @@ async function ruleAeHoursSpike(report) {
   const db14 = await getDb();
   const currentAeHours = toNum2(report.aeRunningHours);
   if (currentAeHours === null || currentAeHours <= 0) return;
-  const prior = await db14.select({ aeRunningHours: nrNoonReports.aeRunningHours }).from(nrNoonReports).where(and54(
-    eq63(nrNoonReports.vesselId, report.vesselId),
-    eq63(nrNoonReports.status, "submitted"),
+  const prior = await db14.select({ aeRunningHours: nrNoonReports.aeRunningHours }).from(nrNoonReports).where(and53(
+    eq62(nrNoonReports.vesselId, report.vesselId),
+    eq62(nrNoonReports.status, "submitted"),
     ne3(nrNoonReports.id, report.id)
   )).orderBy(desc11(nrNoonReports.reportDate)).limit(7);
   const priorHours = prior.map((r) => toNum2(r.aeRunningHours)).filter((v) => v !== null && v > 0);
@@ -60206,7 +60280,7 @@ async function ruleAeHoursSpike(report) {
 async function ruleCiiBandDrop(report) {
   const db14 = await getDb();
   const year2 = new Date(report.reportDate).getFullYear();
-  const ciiRows = await db14.select().from(nrCiiTracking).where(and54(eq63(nrCiiTracking.vesselId, report.vesselId), eq63(nrCiiTracking.year, year2))).limit(1);
+  const ciiRows = await db14.select().from(nrCiiTracking).where(and53(eq62(nrCiiTracking.vesselId, report.vesselId), eq62(nrCiiTracking.year, year2))).limit(1);
   const row = ciiRows[0] ?? null;
   if (!row || !row.ciiRating || !row.previousCiiRating) return;
   const prevOrder = CII_ORDER[row.previousCiiRating] ?? 0;
@@ -60250,7 +60324,7 @@ async function ruleNegativeRobRisk(report) {
 }
 async function autoResolveCleared(report) {
   const db14 = await getDb();
-  const robRows = await db14.select().from(nrFuelRob).where(eq63(nrFuelRob.vesselId, report.vesselId));
+  const robRows = await db14.select().from(nrFuelRob).where(eq62(nrFuelRob.vesselId, report.vesselId));
   const totalRob = robRows.map((r) => toNum2(r.currentRob) ?? 0).reduce((a, b) => a + b, 0);
   const totalAvg7Day = robRows.map((r) => toNum2(r.avg7Day) ?? 0).reduce((a, b) => a + b, 0);
   const enduranceDays = totalAvg7Day > 0 ? totalRob / totalAvg7Day : null;
@@ -60273,25 +60347,25 @@ async function autoResolveCleared(report) {
   await db14.update(nrAlerts).set({
     acknowledgedAt: /* @__PURE__ */ new Date(),
     acknowledgedBy: "system"
-  }).where(and54(
-    eq63(nrAlerts.vesselId, report.vesselId),
+  }).where(and53(
+    eq62(nrAlerts.vesselId, report.vesselId),
     isNull12(nrAlerts.acknowledgedAt),
     inArray16(nrAlerts.alertType, toResolve)
   ));
 }
 async function resolveOpenAlert(vesselId, alertType) {
   const db14 = await getDb();
-  await db14.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy: "system" }).where(and54(
-    eq63(nrAlerts.vesselId, vesselId),
-    eq63(nrAlerts.alertType, alertType),
+  await db14.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy: "system" }).where(and53(
+    eq62(nrAlerts.vesselId, vesselId),
+    eq62(nrAlerts.alertType, alertType),
     isNull12(nrAlerts.acknowledgedAt)
   ));
 }
 async function upsertAlert(vesselId, reportId, alertType, severity, message, metricValue, thresholdValue) {
   const db14 = await getDb();
-  const existing = await db14.select({ id: nrAlerts.id }).from(nrAlerts).where(and54(
-    eq63(nrAlerts.vesselId, vesselId),
-    eq63(nrAlerts.alertType, alertType),
+  const existing = await db14.select({ id: nrAlerts.id }).from(nrAlerts).where(and53(
+    eq62(nrAlerts.vesselId, vesselId),
+    eq62(nrAlerts.alertType, alertType),
     isNull12(nrAlerts.acknowledgedAt)
   )).limit(1);
   if (existing.length > 0) {
@@ -60301,7 +60375,7 @@ async function upsertAlert(vesselId, reportId, alertType, severity, message, met
       message,
       metricValue: metricValue !== null ? String(metricValue) : null,
       thresholdValue: thresholdValue !== null ? String(thresholdValue) : null
-    }).where(eq63(nrAlerts.id, existing[0].id));
+    }).where(eq62(nrAlerts.id, existing[0].id));
   } else {
     await db14.insert(nrAlerts).values({
       vesselId,
@@ -60454,7 +60528,7 @@ var init_sesEmailTransport = __esm({
 });
 
 // server/modules/approvals/approvalNotifier.ts
-import { eq as eq67, inArray as inArray17 } from "drizzle-orm";
+import { eq as eq66, inArray as inArray17 } from "drizzle-orm";
 async function approvalEmailToggleEnabled() {
   try {
     const row = (await db7().select({ enabled: companyApprovalSettings.approvalEmailEnabled }).from(companyApprovalSettings).limit(1))[0];
@@ -60472,18 +60546,18 @@ async function subjectLine(scope4, subjectRef, vesselId) {
   let name2 = "";
   try {
     if (scope4.screenId.endsWith("-cr")) {
-      const r = (await db7().select({ t: changeRequest.title }).from(changeRequest).where(eq67(changeRequest.cruuid, subjectRef)).limit(1))[0];
+      const r = (await db7().select({ t: changeRequest.title }).from(changeRequest).where(eq66(changeRequest.cruuid, subjectRef)).limit(1))[0];
       name2 = r?.t ?? subjectRef;
     } else if (scope4.moduleId === "defects") {
       const { defects: defects2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-      const r = (await db7().select({ id: defects2.id, d: defects2.description }).from(defects2).where(eq67(defects2.duuid, subjectRef)).limit(1))[0];
+      const r = (await db7().select({ id: defects2.id, d: defects2.description }).from(defects2).where(eq66(defects2.duuid, subjectRef)).limit(1))[0];
       name2 = r ? `${r.id} \u2014 ${String(r.d ?? "").slice(0, 80)}` : subjectRef;
     } else {
-      const r = (await db7().select({ no: workOrders.workOrderNo, jt: workOrders.jobTitle }).from(workOrders).where(eq67(workOrders.wouuid, subjectRef)).limit(1))[0];
+      const r = (await db7().select({ no: workOrders.workOrderNo, jt: workOrders.jobTitle }).from(workOrders).where(eq66(workOrders.wouuid, subjectRef)).limit(1))[0];
       name2 = r ? `${r.no} \u2014 ${r.jt}` : subjectRef;
     }
     if (vesselId) {
-      const v = (await db7().select({ n: vessels.name }).from(vessels).where(eq67(vessels.vuuid, vesselId)).limit(1))[0];
+      const v = (await db7().select({ n: vessels.name }).from(vessels).where(eq66(vessels.vuuid, vesselId)).limit(1))[0];
       if (v?.n) name2 += ` (${v.n})`;
     }
   } catch {
@@ -60539,11 +60613,11 @@ async function notifyUsers(userIds, base) {
     if (emailStatus !== "queued" || !sesCfg || !to) continue;
     try {
       const messageId = await sendApprovalEmail(sesCfg, to, base.title, base.message);
-      await db7().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq67(approvalNotifications.anuuid, anuuid));
+      await db7().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq66(approvalNotifications.anuuid, anuuid));
       console.log(`[approvals] email sent anuuid=${anuuid} sesMessageId=${messageId}`);
     } catch (e) {
       const msg = String(e?.message ?? e).slice(0, 300);
-      await db7().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq67(approvalNotifications.anuuid, anuuid)).catch((u) => console.error("[approvals] email status update failed:", u));
+      await db7().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq66(approvalNotifications.anuuid, anuuid)).catch((u) => console.error("[approvals] email status update failed:", u));
       console.error(`[approvals] email failed anuuid=${anuuid} to=${to}: ${msg}`);
     }
   }
@@ -60685,7 +60759,7 @@ var init_approvalNotifier = __esm({
 });
 
 // server/modules/approvals/stalledApprovalWarning.ts
-import { and as and58, eq as eq68 } from "drizzle-orm";
+import { and as and57, eq as eq67 } from "drizzle-orm";
 function findStalledSteps(requests, now, warnMs) {
   const out = [];
   for (const r of requests) {
@@ -60710,7 +60784,7 @@ async function runStalledApprovalWarningPass(now = /* @__PURE__ */ new Date()) {
   const pending = await listPendingEngineRequests();
   const stalled = findStalledSteps(pending, now, warnMs);
   if (stalled.length === 0) return { warned: 0 };
-  const admins = (await db8().select({ id: masterUsers.id }).from(masterUsers).where(and58(eq68(masterUsers.role, "Sail Admin"), eq68(masterUsers.isDeleted, false)))).map((u) => u.id);
+  const admins = (await db8().select({ id: masterUsers.id }).from(masterUsers).where(and57(eq67(masterUsers.role, "Sail Admin"), eq67(masterUsers.isDeleted, false)))).map((u) => u.id);
   if (admins.length === 0) {
     console.warn(`[approvals] ${stalled.length} approval step(s) stalled with nobody to approve \u2014 no Sail Admin user to warn`);
     return { warned: 0 };
@@ -60720,10 +60794,10 @@ async function runStalledApprovalWarningPass(now = /* @__PURE__ */ new Date()) {
     const req = pending.find((p) => p.requuid === s2.requuid);
     if (!req) continue;
     const title = `Approval waiting with nobody to approve (step ${s2.nodeKey})`;
-    const already = await db8().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and58(
-      eq68(approvalNotifications.requuid, s2.requuid),
-      eq68(approvalNotifications.kind, "stalled-no-approver"),
-      eq68(approvalNotifications.title, title)
+    const already = await db8().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and57(
+      eq67(approvalNotifications.requuid, s2.requuid),
+      eq67(approvalNotifications.kind, "stalled-no-approver"),
+      eq67(approvalNotifications.title, title)
     )).limit(1);
     if (already.length > 0) continue;
     const subject = await subjectLine(req.scope, req.subjectRef, req.vesselId);
@@ -61211,7 +61285,7 @@ var init_shipskartReconcilerScheduler = __esm({
 });
 
 // server/modules/approvals/approvalReminders.ts
-import { and as and62, eq as eq73 } from "drizzle-orm";
+import { and as and61, eq as eq72 } from "drizzle-orm";
 function findDueReminders(requests, sent, now, afterMs) {
   const out = [];
   for (const r of requests) {
@@ -61241,7 +61315,7 @@ async function runApprovalReminderPass(now = /* @__PURE__ */ new Date()) {
   if (pending.length === 0) return { reminded: 0 };
   const sent = /* @__PURE__ */ new Map();
   for (const r of pending) {
-    const rows = await db12().select({ title: approvalNotifications.title, createdAt: approvalNotifications.createdAt }).from(approvalNotifications).where(and62(eq73(approvalNotifications.requuid, r.requuid), eq73(approvalNotifications.kind, "approval-reminder")));
+    const rows = await db12().select({ title: approvalNotifications.title, createdAt: approvalNotifications.createdAt }).from(approvalNotifications).where(and61(eq72(approvalNotifications.requuid, r.requuid), eq72(approvalNotifications.kind, "approval-reminder")));
     if (rows.length === 0) continue;
     const lastAt = rows.reduce((max2, row) => !max2 || row.createdAt > max2 ? row.createdAt : max2, null);
     sent.set(r.requuid, { count: new Set(rows.map((row) => row.title)).size, lastAt });
@@ -61314,13 +61388,13 @@ __export(approvalEmailRetryScheduler_exports, {
   approvalEmailRetryScheduler: () => approvalEmailRetryScheduler,
   runApprovalEmailRetryPass: () => runApprovalEmailRetryPass
 });
-import { and as and63, eq as eq74, inArray as inArray18, lt as lt3, gt as gt4, sql as sql58 } from "drizzle-orm";
+import { and as and62, eq as eq73, inArray as inArray18, lt as lt3, gt as gt4, sql as sql58 } from "drizzle-orm";
 async function runApprovalEmailRetryPass(batch = DEFAULT_BATCH) {
   const summary = { finalised: 0, resent: 0, invalid: 0, stillFailing: 0, skipped: null };
   const now = Date.now();
   const windowStart = new Date(now - RETRY_WINDOW_MS);
   const queuedCutoff = new Date(now - QUEUED_STALE_MS);
-  const expired = await db13().update(approvalNotifications).set({ emailStatus: "failed", emailError: sql58`COALESCE(${approvalNotifications.emailError}, '') || ' [retry window expired]'` }).where(and63(inArray18(approvalNotifications.emailStatus, ["error", "queued"]), lt3(approvalNotifications.createdAt, windowStart))).returning({ anuuid: approvalNotifications.anuuid });
+  const expired = await db13().update(approvalNotifications).set({ emailStatus: "failed", emailError: sql58`COALESCE(${approvalNotifications.emailError}, '') || ' [retry window expired]'` }).where(and62(inArray18(approvalNotifications.emailStatus, ["error", "queued"]), lt3(approvalNotifications.createdAt, windowStart))).returning({ anuuid: approvalNotifications.anuuid });
   summary.finalised = expired.length;
   for (const r of expired) console.log(`[ApprovalEmailRetry] anuuid=${r.anuuid} finalised 'failed' (24h retry window expired)`);
   const cfg = sesEmailConfig();
@@ -61339,7 +61413,7 @@ async function runApprovalEmailRetryPass(batch = DEFAULT_BATCH) {
     message: approvalNotifications.message,
     emailStatus: approvalNotifications.emailStatus,
     createdAt: approvalNotifications.createdAt
-  }).from(approvalNotifications).where(and63(
+  }).from(approvalNotifications).where(and62(
     gt4(approvalNotifications.createdAt, windowStart),
     sql58`(${approvalNotifications.emailStatus} = 'error' OR (${approvalNotifications.emailStatus} = 'queued' AND ${approvalNotifications.createdAt} < ${queuedCutoff}))`
   )).limit(batch);
@@ -61350,18 +61424,18 @@ async function runApprovalEmailRetryPass(batch = DEFAULT_BATCH) {
   for (const row of rows) {
     const to = emailByUser.get(row.userUuid);
     if (!to || !isValidEmailAddress(to)) {
-      await db13().update(approvalNotifications).set({ emailStatus: "invalid-address", emailError: to ? "address failed syntax validation \u2014 never sent" : "no email on master_users" }).where(eq74(approvalNotifications.anuuid, row.anuuid));
+      await db13().update(approvalNotifications).set({ emailStatus: "invalid-address", emailError: to ? "address failed syntax validation \u2014 never sent" : "no email on master_users" }).where(eq73(approvalNotifications.anuuid, row.anuuid));
       summary.invalid++;
       continue;
     }
     try {
       const messageId = await sendApprovalEmail(cfg, to, row.title, row.message);
-      await db13().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq74(approvalNotifications.anuuid, row.anuuid));
+      await db13().update(approvalNotifications).set({ emailStatus: "sent", emailError: null }).where(eq73(approvalNotifications.anuuid, row.anuuid));
       summary.resent++;
       console.log(`[ApprovalEmailRetry] anuuid=${row.anuuid} RESENT sesMessageId=${messageId}`);
     } catch (e) {
       const msg = String(e?.message ?? e).slice(0, 300);
-      await db13().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq74(approvalNotifications.anuuid, row.anuuid)).catch((u) => console.error("[ApprovalEmailRetry] status update failed:", u));
+      await db13().update(approvalNotifications).set({ emailStatus: "error", emailError: msg }).where(eq73(approvalNotifications.anuuid, row.anuuid)).catch((u) => console.error("[ApprovalEmailRetry] status update failed:", u));
       summary.stillFailing++;
       console.warn(`[ApprovalEmailRetry] anuuid=${row.anuuid} still failing: ${msg}`);
     }
@@ -63135,9 +63209,6 @@ async function deleteEquipmentCategory3(req, res) {
 
 // server/modules/components/services/classRegulatoryAccess.ts
 init_errors();
-init_schema();
-init_db();
-import { and as and25, eq as eq31 } from "drizzle-orm";
 import jwt2 from "jsonwebtoken";
 
 // server/middleware/tenantMiddleware.ts
@@ -63469,22 +63540,14 @@ function requireSectionHOffice(req, res, next) {
 async function sectionHCanEdit(actor4) {
   return sectionHOfficeCanManage(actor4);
 }
-async function assertSectionHScope(actor4, vesselId) {
+async function assertSectionHScope(_actor, vesselId) {
   if (!vesselId) throw new ForbiddenError("This component has no valid vessel scope.");
-  if (actor4.userType === "Office") return;
-  const db14 = await getDb();
-  const assignments = await db14.select({ id: masterUserVessels.id }).from(masterUserVessels).where(and25(
-    eq31(masterUserVessels.userUuid, actor4.userId),
-    eq31(masterUserVessels.vesselId, vesselId),
-    eq31(masterUserVessels.isActive, true)
-  )).limit(1);
-  if (!assignments.length) throw new ForbiddenError("You do not have an active assignment to this vessel.");
 }
 
 // server/modules/components/services/classRegulatoryService.ts
 init_schema();
 import { randomUUID as randomUUID14 } from "node:crypto";
-import { and as and26, asc as asc6, eq as eq32, inArray as inArray8, isNull as isNull7, or as or9, sql as sql24 } from "drizzle-orm";
+import { and as and25, asc as asc6, eq as eq31, inArray as inArray8, isNull as isNull7, or as or9, sql as sql24 } from "drizzle-orm";
 
 // shared/classRegulatory.ts
 import { z as z6 } from "zod";
@@ -63538,7 +63601,7 @@ var classRegulatoryInput = z6.object({
 // server/modules/components/services/classRegulatoryService.ts
 init_db();
 init_errors();
-var active = or9(isNull7(componentClassRegulatory.isDeleted), eq32(componentClassRegulatory.isDeleted, false));
+var active = or9(isNull7(componentClassRegulatory.isDeleted), eq31(componentClassRegulatory.isDeleted, false));
 var ClassRegulatoryValidationError = class extends AppError {
   constructor(fieldErrors) {
     super(400, "Please correct the highlighted Classification & Regulatory fields.");
@@ -63546,11 +63609,11 @@ var ClassRegulatoryValidationError = class extends AppError {
   }
 };
 async function parent(db14, componentId, actor4) {
-  const [component] = await db14.select().from(components).where(eq32(components.cuuid, componentId)).limit(1);
+  const [component] = await db14.select().from(components).where(eq31(components.cuuid, componentId)).limit(1);
   if (!component || component.isDeleted) throw new NotFoundError("Component not found");
   await assertSectionHScope(actor4, component.vesselId);
   if (actor4.userType === "Ship" && component.isActive === false) throw new NotFoundError("Component not found");
-  const [vessel] = await db14.select().from(vessels).where(eq32(vessels.vuuid, component.vesselId)).limit(1);
+  const [vessel] = await db14.select().from(vessels).where(eq31(vessels.vuuid, component.vesselId)).limit(1);
   if (!vessel || vessel.isDeleted) throw new NotFoundError("Vessel not found");
   return { component, vessel };
 }
@@ -63558,9 +63621,9 @@ async function listClassEntries(componentId, actor4, includeDeleted = false) {
   const db14 = await getDb();
   await parent(db14, componentId, actor4);
   if (includeDeleted && !sectionHOfficeCanManage(actor4)) throw new ForbiddenError("A verified Office session is required to view removed entries.");
-  const rows = await db14.select().from(componentClassRegulatory).where(and26(eq32(componentClassRegulatory.componentId, componentId), includeDeleted ? void 0 : active)).orderBy(asc6(componentClassRegulatory.sortOrder), asc6(componentClassRegulatory.ccruuid), asc6(componentClassRegulatory.id));
+  const rows = await db14.select().from(componentClassRegulatory).where(and25(eq31(componentClassRegulatory.componentId, componentId), includeDeleted ? void 0 : active)).orderBy(asc6(componentClassRegulatory.sortOrder), asc6(componentClassRegulatory.ccruuid), asc6(componentClassRegulatory.id));
   const keys = Array.from(new Set(rows.map((row) => row.surveyTypeKey).filter((key) => !!key)));
-  const masters = keys.length ? await db14.select({ key: masterLists.listKey, category: masterLists.category }).from(masterLists).where(and26(eq32(masterLists.listType, "surveyType"), inArray8(masterLists.listKey, keys))) : [];
+  const masters = keys.length ? await db14.select({ key: masterLists.listKey, category: masterLists.category }).from(masterLists).where(and25(eq31(masterLists.listType, "surveyType"), inArray8(masterLists.listKey, keys))) : [];
   return rows.map((row) => {
     const matches = masters.filter((master2) => master2.key === row.surveyTypeKey);
     return { ...row, surveyTypeCategory: matches.length === 1 ? matches[0].category : null };
@@ -63591,11 +63654,11 @@ async function classRegulatoryBusinessFields(db14, raw3, existing, refreshMaster
       errors[keyField] = `Select a ${label3}`;
       continue;
     }
-    const [master2] = await db14.select().from(masterLists).where(and26(
-      eq32(masterLists.listType, type),
-      eq32(masterLists.listKey, key),
-      eq32(masterLists.isActive, true),
-      or9(isNull7(masterLists.isDeleted), eq32(masterLists.isDeleted, false))
+    const [master2] = await db14.select().from(masterLists).where(and25(
+      eq31(masterLists.listType, type),
+      eq31(masterLists.listKey, key),
+      eq31(masterLists.isActive, true),
+      or9(isNull7(masterLists.isDeleted), eq31(masterLists.isDeleted, false))
     )).limit(1);
     if (!master2) {
       errors[keyField] = `Select an active ${label3}`;
@@ -63646,7 +63709,7 @@ async function writeClassEntryInTransaction(tx, componentId, raw3, actor4, exist
       updatedByUuid: actor4.userId,
       updatedAt: /* @__PURE__ */ new Date(),
       isSync: false
-    }).where(eq32(componentClassRegulatory.id, existing.id)).returning();
+    }).where(eq31(componentClassRegulatory.id, existing.id)).returning();
   } else {
     [saved2] = await tx.insert(componentClassRegulatory).values({
       ...values3,
@@ -63679,7 +63742,7 @@ async function mutateClassEntry(id, raw3, action, actor4) {
   assertWrite(actor4);
   const db14 = await getDb();
   return db14.transaction(async (tx) => {
-    const [existing] = await tx.select().from(componentClassRegulatory).where(eq32(componentClassRegulatory.id, id)).for("update");
+    const [existing] = await tx.select().from(componentClassRegulatory).where(eq31(componentClassRegulatory.id, id)).for("update");
     if (!existing) throw new NotFoundError("Classification & Regulatory entry not found");
     await parent(tx, existing.componentId, actor4);
     await assertReconciled(tx);
@@ -63698,7 +63761,7 @@ async function mutateClassEntry(id, raw3, action, actor4) {
       updatedByUuid: actor4.userId,
       updatedAt: now,
       isSync: false
-    }).where(eq32(componentClassRegulatory.id, id)).returning();
+    }).where(eq31(componentClassRegulatory.id, id)).returning();
     await audit(tx, actor4, action, saved2, existing);
     return saved2;
   });
@@ -63778,7 +63841,7 @@ init_sectionHAttachments();
 init_db();
 init_errors();
 import { createHash as createHash10, randomUUID as randomUUID15 } from "node:crypto";
-import { and as and27, asc as asc7, eq as eq33 } from "drizzle-orm";
+import { and as and26, asc as asc7, eq as eq32 } from "drizzle-orm";
 init_syncRole();
 init_developmentUser();
 
@@ -63895,10 +63958,10 @@ init_sectionHAttachmentStorage();
 init_fileScanService();
 async function owner(db14, entryUuid, actor4, lock2 = false, allowRemoved = false) {
   if (!SECTION_H_UUID.test(entryUuid)) throw new ValidationError("Save the entry with a canonical identity before attaching files.");
-  const q = db14.select().from(componentClassRegulatory).where(eq33(componentClassRegulatory.ccruuid, entryUuid)).limit(1);
+  const q = db14.select().from(componentClassRegulatory).where(eq32(componentClassRegulatory.ccruuid, entryUuid)).limit(1);
   const [entry] = lock2 ? await q.for("update") : await q;
   if (!entry || entry.isDeleted && !allowRemoved) throw new NotFoundError("Active classification entry not found.");
-  if (lock2) await db14.select({ id: components.cuuid }).from(components).where(eq33(components.cuuid, entry.componentId)).for("update");
+  if (lock2) await db14.select({ id: components.cuuid }).from(components).where(eq32(components.cuuid, entry.componentId)).for("update");
   const result = await parent(db14, entry.componentId, actor4);
   return { ...result, entry };
 }
@@ -63922,7 +63985,7 @@ function safeFile(row, available) {
   };
 }
 async function quota(tx, entryUuid, size) {
-  const active3 = await tx.select({ size: componentClassRegulatoryAttachments.fileSize }).from(componentClassRegulatoryAttachments).where(and27(eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq33(componentClassRegulatoryAttachments.isDeleted, false)));
+  const active3 = await tx.select({ size: componentClassRegulatoryAttachments.fileSize }).from(componentClassRegulatoryAttachments).where(and26(eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq32(componentClassRegulatoryAttachments.isDeleted, false)));
   try {
     assertAttachmentQuota(active3.length, active3.reduce((sum2, f) => sum2 + f.size, 0), size);
   } catch (error) {
@@ -63935,7 +63998,7 @@ async function label(actor4) {
     return user2.fullName || user2.username;
   }
   const db14 = await getDb();
-  const [user] = await db14.select({ fullName: masterUsers.fullName }).from(masterUsers).where(eq33(masterUsers.id, actor4.userId)).limit(1);
+  const [user] = await db14.select({ fullName: masterUsers.fullName }).from(masterUsers).where(eq32(masterUsers.id, actor4.userId)).limit(1);
   return user?.fullName || actor4.userId;
 }
 async function audit2(tx, actor4, action, row, before) {
@@ -63973,9 +64036,9 @@ async function list2(entryUuid, actor4, includeDeleted) {
   if (includeDeleted && !sectionHOfficeCanManage(actor4)) throw new ForbiddenError("Office access is required to view removed files.");
   const db14 = await getDb();
   const { entry } = await owner(db14, entryUuid, actor4, false, includeDeleted);
-  const rows = await db14.select().from(componentClassRegulatoryAttachments).where(and27(
-    eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid),
-    includeDeleted ? void 0 : eq33(componentClassRegulatoryAttachments.isDeleted, false)
+  const rows = await db14.select().from(componentClassRegulatoryAttachments).where(and26(
+    eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid),
+    includeDeleted ? void 0 : eq32(componentClassRegulatoryAttachments.isDeleted, false)
   )).orderBy(asc7(componentClassRegulatoryAttachments.uploadedAt), asc7(componentClassRegulatoryAttachments.ccrauuid));
   const active3 = rows.filter((row) => !row.isDeleted);
   return {
@@ -63993,7 +64056,7 @@ async function upload(entryUuid, attachmentUuid, file, actor4, feedback) {
   const actorLabel = await label(actor4), instanceId2 = await getEffectiveInstanceId();
   const hash2 = createHash10("sha256").update(file.buffer).digest("hex");
   async function committed(database, vesselId) {
-    const [existing] = await database.select().from(componentClassRegulatoryAttachments).where(eq33(componentClassRegulatoryAttachments.ccrauuid, attachmentUuid));
+    const [existing] = await database.select().from(componentClassRegulatoryAttachments).where(eq32(componentClassRegulatoryAttachments.ccrauuid, attachmentUuid));
     if (!existing) return;
     if (existing.classRegulatoryUuid !== entryUuid || existing.vesselId !== vesselId || existing.originalFilename !== name2 || existing.fileSize !== file.size || existing.isDeleted)
       throw new ConflictError("This upload identity was already used for a different attachment.");
@@ -64064,7 +64127,7 @@ async function mutate(entryUuid, uuid5, restore5, actor4) {
   const db14 = await getDb(), actorLabel = await label(actor4), instanceId2 = await getEffectiveInstanceId();
   return db14.transaction(async (tx) => {
     await owner(tx, entryUuid, actor4, true);
-    const [row] = await tx.select().from(componentClassRegulatoryAttachments).where(and27(eq33(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid))).for("update");
+    const [row] = await tx.select().from(componentClassRegulatoryAttachments).where(and26(eq32(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid))).for("update");
     if (!row) throw new NotFoundError("Attachment not found on this entry.");
     if (row.isDeleted === !restore5) return safeFile(row, !row.isDeleted);
     let hash2;
@@ -64088,7 +64151,7 @@ async function mutate(entryUuid, uuid5, restore5, actor4) {
       updatedBy: actorLabel,
       updatedByUuid: actor4.userId,
       isSync: false
-    }).where(eq33(componentClassRegulatoryAttachments.ccrauuid, uuid5)).returning();
+    }).where(eq32(componentClassRegulatoryAttachments.ccrauuid, uuid5)).returning();
     await audit2(tx, actor4, restore5 ? "restore" : "delete", saved2, row);
     if (restore5) await queue(tx, saved2, instanceId2, hash2);
     return safeFile(saved2, restore5);
@@ -64097,7 +64160,7 @@ async function mutate(entryUuid, uuid5, restore5, actor4) {
 async function download2(entryUuid, uuid5, actor4) {
   const db14 = await getDb();
   await owner(db14, entryUuid, actor4);
-  const [row] = await db14.select().from(componentClassRegulatoryAttachments).where(and27(eq33(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq33(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq33(componentClassRegulatoryAttachments.isDeleted, false)));
+  const [row] = await db14.select().from(componentClassRegulatoryAttachments).where(and26(eq32(componentClassRegulatoryAttachments.ccrauuid, uuid5), eq32(componentClassRegulatoryAttachments.classRegulatoryUuid, entryUuid), eq32(componentClassRegulatoryAttachments.isDeleted, false)));
   if (!row) throw new NotFoundError("Attachment not found.");
   try {
     const bytes = await readSectionHFile(row.fileKey, row.storageBackend);
@@ -67648,7 +67711,7 @@ init_db();
 init_schema();
 init_storage();
 init_sync();
-import { eq as eq34, and as and28 } from "drizzle-orm";
+import { eq as eq33, and as and27 } from "drizzle-orm";
 import { randomUUID as randomUUID16 } from "crypto";
 var RH_PER_DAY = 24;
 function buildVesselGraceSettings(vesselSettings) {
@@ -67703,7 +67766,7 @@ async function getWorkOrderPlannerData(filters) {
     }
   }
   const database = await getDb();
-  const savedPlannerDates = await database.select().from(plannerDates).where(eq34(plannerDates.vesselId, vesselId));
+  const savedPlannerDates = await database.select().from(plannerDates).where(eq33(plannerDates.vesselId, vesselId));
   const plannerDateMap = /* @__PURE__ */ new Map();
   for (const pd of savedPlannerDates) {
     plannerDateMap.set(`${pd.jobId}::${pd.componentId}`, pd.plannedDate || "");
@@ -67879,19 +67942,19 @@ async function savePlannedDate(vesselId, jobId, componentId, plannedDate) {
   }
   const database = await getDb();
   const existing = await database.select().from(plannerDates).where(
-    and28(
-      eq34(plannerDates.vesselId, vesselId),
-      eq34(plannerDates.jobId, jobId),
-      eq34(plannerDates.componentId, componentId)
+    and27(
+      eq33(plannerDates.vesselId, vesselId),
+      eq33(plannerDates.jobId, jobId),
+      eq33(plannerDates.componentId, componentId)
     )
   );
   if (existing.length > 0) {
     const oldRow = existing[0];
     await database.update(plannerDates).set({ plannedDate: plannedDate || null }).where(
-      and28(
-        eq34(plannerDates.vesselId, vesselId),
-        eq34(plannerDates.jobId, jobId),
-        eq34(plannerDates.componentId, componentId)
+      and27(
+        eq33(plannerDates.vesselId, vesselId),
+        eq33(plannerDates.jobId, jobId),
+        eq33(plannerDates.componentId, componentId)
       )
     );
     await logFieldChanges("planner_dates", oldRow.pduuid, vesselId, oldRow, { ...oldRow, plannedDate: plannedDate || null }, null);
@@ -67935,19 +67998,19 @@ async function bulkSavePlannedDate(vesselId, items, plannedDate) {
     for (const item of items) {
       if (!item.jobId || !item.componentId) continue;
       const existing = await tx.select().from(plannerDates).where(
-        and28(
-          eq34(plannerDates.vesselId, vesselId),
-          eq34(plannerDates.jobId, item.jobId),
-          eq34(plannerDates.componentId, item.componentId)
+        and27(
+          eq33(plannerDates.vesselId, vesselId),
+          eq33(plannerDates.jobId, item.jobId),
+          eq33(plannerDates.componentId, item.componentId)
         )
       );
       if (existing.length > 0) {
         const oldRow = existing[0];
         await tx.update(plannerDates).set({ plannedDate }).where(
-          and28(
-            eq34(plannerDates.vesselId, vesselId),
-            eq34(plannerDates.jobId, item.jobId),
-            eq34(plannerDates.componentId, item.componentId)
+          and27(
+            eq33(plannerDates.vesselId, vesselId),
+            eq33(plannerDates.jobId, item.jobId),
+            eq33(plannerDates.componentId, item.componentId)
           )
         );
         await logFieldChanges("planner_dates", oldRow.pduuid, vesselId, oldRow, { ...oldRow, plannedDate }, null, tx);
@@ -68277,18 +68340,18 @@ init_dateUtils();
 init_workOrderPartADates();
 init_db();
 init_workOrderPagingProjection();
-import { sql as sql28, getTableColumns as getTableColumns2, eq as eq35 } from "drizzle-orm";
+import { sql as sql28, getTableColumns as getTableColumns2, eq as eq34 } from "drizzle-orm";
 var raw2 = sql28.raw;
-var and29 = (parts) => sql28`(${sql28.join(parts, sql28` AND `)})`;
+var and28 = (parts) => sql28`(${sql28.join(parts, sql28` AND `)})`;
 function workOrderTabPredicate(tab) {
   const executionAllowed = sql28`(is_execution IS DISTINCT FROM TRUE OR status='Rejected')`;
   switch (tab) {
     case "Planned":
       return sql28`(is_execution IS DISTINCT FROM TRUE AND work_order_type IS DISTINCT FROM 'Unplanned' AND _effective='Active')`;
     case "Due":
-      return and29([executionAllowed, sql28`_effective IN ('Due','Due (Grace P)')`]);
+      return and28([executionAllowed, sql28`_effective IN ('Due','Due (Grace P)')`]);
     case "Overdue":
-      return and29([executionAllowed, sql28`_effective='Overdue'`]);
+      return and28([executionAllowed, sql28`_effective='Overdue'`]);
     case "Completed":
       return sql28`(work_order_type IS DISTINCT FROM 'Unplanned' AND _effective='Completed')`;
     case "Postponed":
@@ -68355,7 +68418,7 @@ function workOrderFilterPredicate(q) {
     parts.push(sql28`(${sql28.join(options2, sql28` OR `)})`);
   }
   if (q.period) parts.push(periodPredicate(q.period, q.timeZone));
-  return and29(parts);
+  return and28(parts);
 }
 var defaultPriority = raw2(`CASE _computed WHEN 'Overdue' THEN 1 WHEN 'Due (Grace P)' THEN 2
   WHEN 'Due' THEN 3 WHEN 'Due Soon' THEN 4 WHEN 'Planned' THEN 5 WHEN 'Postponed' THEN 6
@@ -68452,7 +68515,7 @@ async function withWorkOrderReadSnapshot(scope4, q, action, reference = /* @__PU
   return db14.transaction(async (tx) => {
     await tx.execute(sql28`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`);
     const company = await tx.select().from(companyStandardGraceSettings).limit(1);
-    const rankRows = await tx.select().from(admAvailableRanks).where(eq35(admAvailableRanks.isDeleted, false)).orderBy(admAvailableRanks.sortOrder);
+    const rankRows = await tx.select().from(admAvailableRanks).where(eq34(admAvailableRanks.isDeleted, false)).orderBy(admAvailableRanks.sortOrder);
     const ranks = /* @__PURE__ */ new Map();
     for (const rank of rankRows) {
       for (const label3 of [rank.name, rank.label]) {
@@ -71667,14 +71730,14 @@ import sharp from "sharp";
 // server/modules/work-orders/repositories/documentRepository.ts
 init_db();
 init_schema();
-import { eq as eq36, and as and30, sql as sql32 } from "drizzle-orm";
+import { eq as eq35, and as and29, sql as sql32 } from "drizzle-orm";
 async function findByWorkOrderId(workOrderId) {
   const db14 = await getDb();
-  return db14.select().from(workOrderDocuments).where(eq36(workOrderDocuments.workOrderId, workOrderId));
+  return db14.select().from(workOrderDocuments).where(eq35(workOrderDocuments.workOrderId, workOrderId));
 }
 async function findById4(id) {
   const db14 = await getDb();
-  const [doc] = await db14.select().from(workOrderDocuments).where(eq36(workOrderDocuments.id, id));
+  const [doc] = await db14.select().from(workOrderDocuments).where(eq35(workOrderDocuments.id, id));
   return doc;
 }
 async function create8(data) {
@@ -71684,13 +71747,13 @@ async function create8(data) {
 }
 async function deleteById(id) {
   const db14 = await getDb();
-  await db14.delete(workOrderDocuments).where(eq36(workOrderDocuments.id, id));
+  await db14.delete(workOrderDocuments).where(eq35(workOrderDocuments.id, id));
 }
 async function countByWorkOrderAndType(workOrderId, documentType) {
   const db14 = await getDb();
-  const [result] = await db14.select({ count: sql32`count(*)::int` }).from(workOrderDocuments).where(and30(
-    eq36(workOrderDocuments.workOrderId, workOrderId),
-    eq36(workOrderDocuments.documentType, documentType)
+  const [result] = await db14.select({ count: sql32`count(*)::int` }).from(workOrderDocuments).where(and29(
+    eq35(workOrderDocuments.workOrderId, workOrderId),
+    eq35(workOrderDocuments.documentType, documentType)
   ));
   return result?.count ?? 0;
 }
@@ -76029,7 +76092,7 @@ import { z as z19 } from "zod";
 init_schema();
 init_defectStatus();
 init_db();
-import { and as and31, or as or10, asc as asc8, desc as desc6, eq as eq37, getTableColumns as getTableColumns4, inArray as inArray9, lt as lt2, gt as gt3, gte as gte3, isNull as isNull8, isNotNull as isNotNull2, sql as sql38 } from "drizzle-orm";
+import { and as and30, or as or10, asc as asc8, desc as desc6, eq as eq36, getTableColumns as getTableColumns4, inArray as inArray9, lt as lt2, gt as gt3, gte as gte3, isNull as isNull8, isNotNull as isNotNull2, sql as sql38 } from "drizzle-orm";
 
 // server/modules/defects/paging/compatibility.ts
 import { parseFragment, defaultTreeAdapter } from "parse5";
@@ -76159,7 +76222,7 @@ var DEFECT_LOG_BATCH_SIZE = 500;
 function logEligibility(input) {
   const conditions = [inArray9(defects.status, ACTIVE_STATUSES)];
   if (input.vesselId && input.vesselId !== "all") {
-    conditions.push(eq37(defects.vesselId, input.vesselId));
+    conditions.push(eq36(defects.vesselId, input.vesselId));
   } else if (input.vesselIds?.length) {
     conditions.push(inArray9(defects.vesselId, input.vesselIds));
   }
@@ -76173,7 +76236,7 @@ function logEligibility(input) {
   } else if (input.match.dueOverdue === "due") {
     conditions.push(gte3(defects.targetCloseDate, backendDay));
   }
-  return and31(...conditions);
+  return and30(...conditions);
 }
 function needsLogMatching(input) {
   return Boolean(input.match.selectedVessel && input.match.selectedVessel !== "all" || input.match.selectedVesselNames?.length || input.match.search?.trim() || input.match.periodValue || input.match.dueOverdue && input.match.dueOverdue !== "all");
@@ -76202,9 +76265,9 @@ function logScanFields(input) {
 }
 function afterLogCursor(cursor) {
   if (!cursor) return void 0;
-  return cursor.issueDate === null ? or10(and31(isNull8(defects.issueDate), gt3(defects.duuid, cursor.duuid)), isNotNull2(defects.issueDate)) : or10(
+  return cursor.issueDate === null ? or10(and30(isNull8(defects.issueDate), gt3(defects.duuid, cursor.duuid)), isNotNull2(defects.issueDate)) : or10(
     lt2(defects.issueDate, cursor.issueDate),
-    and31(eq37(defects.issueDate, cursor.issueDate), gt3(defects.duuid, cursor.duuid))
+    and30(eq36(defects.issueDate, cursor.issueDate), gt3(defects.duuid, cursor.duuid))
   );
 }
 function firstActionDescription(row) {
@@ -76231,7 +76294,7 @@ async function readDefectLog(input, exporting = false) {
   return db14.transaction(async (tx) => {
     const where = logEligibility(input);
     const order = [desc6(defects.issueDate), asc8(defects.duuid)];
-    const detail = (ids) => tx.select(getTableColumns4(defects)).from(defects).where(and31(where, inArray9(defects.duuid, ids))).orderBy(...order).limit(ids.length);
+    const detail = (ids) => tx.select(getTableColumns4(defects)).from(defects).where(and30(where, inArray9(defects.duuid, ids))).orderBy(...order).limit(ids.length);
     const matching = needsLogMatching(input);
     if (!matching && !exporting) {
       const [{ total: total2 }] = await tx.select({ total: sql38`count(*)::int` }).from(defects).where(where);
@@ -76239,7 +76302,7 @@ async function readDefectLog(input, exporting = false) {
       const totalPages2 = Math.max(1, Math.ceil(total2 / input.pageSize));
       const page5 = Math.min(input.page, totalPages2);
       const selected = tx.select({ duuid: defects.duuid }).from(defects).where(where).orderBy(...order).limit(input.pageSize).offset((page5 - 1) * input.pageSize).as("defect_log_page");
-      const rows2 = await tx.select(getTableColumns4(defects)).from(defects).innerJoin(selected, eq37(defects.duuid, selected.duuid)).orderBy(...order);
+      const rows2 = await tx.select(getTableColumns4(defects)).from(defects).innerJoin(selected, eq36(defects.duuid, selected.duuid)).orderBy(...order);
       input.signal?.throwIfAborted();
       return { items: rows2.map(listActionDescription), total: total2, page: page5, pageSize: input.pageSize, totalPages: totalPages2 };
     }
@@ -76257,7 +76320,7 @@ async function readDefectLog(input, exporting = false) {
     };
     for (; ; ) {
       input.signal?.throwIfAborted();
-      const batch = await tx.select(logScanFields(input)).from(defects).where(and31(where, afterLogCursor(cursor))).orderBy(...order).limit(DEFECT_LOG_BATCH_SIZE);
+      const batch = await tx.select(logScanFields(input)).from(defects).where(and30(where, afterLogCursor(cursor))).orderBy(...order).limit(DEFECT_LOG_BATCH_SIZE);
       input.signal?.throwIfAborted();
       for (const row of batch) {
         if (matching && !matches(row)) continue;
@@ -76342,7 +76405,7 @@ async function getDefectLogPage(req, res) {
 // server/modules/defects/repositories/defectAdminRepository.ts
 init_postgresClient();
 init_schema();
-import { eq as eq38 } from "drizzle-orm";
+import { eq as eq37 } from "drizzle-orm";
 async function getCategories() {
   const { db: db14 } = getPostgresClient();
   return db14.select().from(defectCategories).orderBy(defectCategories.sortOrder);
@@ -76358,21 +76421,21 @@ async function createCategory(data) {
 }
 async function updateCategory(id, updates) {
   const { db: db14 } = getPostgresClient();
-  const existing = await db14.select().from(defectCategories).where(eq38(defectCategories.id, id)).limit(1);
+  const existing = await db14.select().from(defectCategories).where(eq37(defectCategories.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
   const existingCategory = existing[0];
-  const [category] = await db14.update(defectCategories).set(updates).where(eq38(defectCategories.id, id)).returning();
+  const [category] = await db14.update(defectCategories).set(updates).where(eq37(defectCategories.id, id)).returning();
   return category;
 }
 async function deleteCategory(id) {
   const { db: db14 } = getPostgresClient();
-  const existing = await db14.select().from(defectCategories).where(eq38(defectCategories.id, id)).limit(1);
+  const existing = await db14.select().from(defectCategories).where(eq37(defectCategories.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
-  const [deleted] = await db14.delete(defectCategories).where(eq38(defectCategories.id, id)).returning();
+  const [deleted] = await db14.delete(defectCategories).where(eq37(defectCategories.id, id)).returning();
   return deleted;
 }
 async function getTypes() {
@@ -76390,21 +76453,21 @@ async function createType(data) {
 }
 async function updateType(id, updates) {
   const { db: db14 } = getPostgresClient();
-  const existing = await db14.select().from(defectTypes).where(eq38(defectTypes.id, id)).limit(1);
+  const existing = await db14.select().from(defectTypes).where(eq37(defectTypes.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
   const existingType = existing[0];
-  const [defectType] = await db14.update(defectTypes).set(updates).where(eq38(defectTypes.id, id)).returning();
+  const [defectType] = await db14.update(defectTypes).set(updates).where(eq37(defectTypes.id, id)).returning();
   return defectType;
 }
 async function deleteType(id) {
   const { db: db14 } = getPostgresClient();
-  const existing = await db14.select().from(defectTypes).where(eq38(defectTypes.id, id)).limit(1);
+  const existing = await db14.select().from(defectTypes).where(eq37(defectTypes.id, id)).limit(1);
   if (!existing[0]) {
     return void 0;
   }
-  const [deleted] = await db14.delete(defectTypes).where(eq38(defectTypes.id, id)).returning();
+  const [deleted] = await db14.delete(defectTypes).where(eq37(defectTypes.id, id)).returning();
   return deleted;
 }
 
@@ -76621,7 +76684,7 @@ init_db();
 init_defectFileAccess();
 init_defectFileStorage();
 init_defectsRepository();
-import { and as and32, eq as eq39 } from "drizzle-orm";
+import { and as and31, eq as eq38 } from "drizzle-orm";
 async function defectFileContent(actor4, defectId, section, attachmentId, statusOnly = false) {
   const current = await getDefect(defectId);
   if (!current) throw fileError("Defect not found.", 404);
@@ -76642,10 +76705,10 @@ async function defectFileContent(actor4, defectId, section, attachmentId, status
     throw fileError("The file identity does not belong to this defect and section.", 403);
   }
   if (statusOnly) {
-    const rows = await (await getDb()).select({ status: syncFileQueue.status }).from(syncFileQueue).where(and32(
-      eq39(syncFileQueue.tableName, "defects"),
-      eq39(syncFileQueue.rowUuid, current.duuid),
-      eq39(syncFileQueue.fileKey, file.fileKey)
+    const rows = await (await getDb()).select({ status: syncFileQueue.status }).from(syncFileQueue).where(and31(
+      eq38(syncFileQueue.tableName, "defects"),
+      eq38(syncFileQueue.rowUuid, current.duuid),
+      eq38(syncFileQueue.fileKey, file.fileKey)
     ));
     if (rows.some((q) => ["failed", "dead_letter", "unsendable"].includes(q.status))) throw fileError("Transfer failed \u2013 contact support", 409, "DEFECT_FILE_TRANSFER_FAILED");
   }
@@ -76654,10 +76717,10 @@ async function defectFileContent(actor4, defectId, section, attachmentId, status
   } catch (error) {
     if (error.code !== "ENOENT" && error.code !== 404) throw error;
     const db14 = await getDb();
-    const queues = await db14.select({ status: syncFileQueue.status }).from(syncFileQueue).where(and32(
-      eq39(syncFileQueue.tableName, "defects"),
-      eq39(syncFileQueue.rowUuid, current.duuid),
-      eq39(syncFileQueue.fileKey, file.fileKey)
+    const queues = await db14.select({ status: syncFileQueue.status }).from(syncFileQueue).where(and31(
+      eq38(syncFileQueue.tableName, "defects"),
+      eq38(syncFileQueue.rowUuid, current.duuid),
+      eq38(syncFileQueue.fileKey, file.fileKey)
     ));
     const failed = queues.some((row) => ["failed", "dead_letter", "unsendable"].includes(row.status));
     throw fileError(
@@ -77292,7 +77355,7 @@ async function createSurvey3(req, res) {
 // server/modules/cert-surveys/repositories/certAdminRepository.ts
 init_postgresClient();
 init_schema();
-import { eq as eq42, and as and35, inArray as inArray12, or as or13, like as like2, sql as sql43 } from "drizzle-orm";
+import { eq as eq41, and as and34, inArray as inArray12, or as or13, like as like2, sql as sql43 } from "drizzle-orm";
 function getDb5(tx) {
   if (tx) return tx;
   const postgres = getPostgresClient();
@@ -77302,22 +77365,22 @@ function getDb5(tx) {
 async function getMasterCertificates() {
   const db14 = await getDb5();
   if (!db14) return null;
-  return db14.select().from(shipCertificatesMaster).where(eq42(shipCertificatesMaster.isDeleted, false)).orderBy(shipCertificatesMaster.sequence);
+  return db14.select().from(shipCertificatesMaster).where(eq41(shipCertificatesMaster.isDeleted, false)).orderBy(shipCertificatesMaster.sequence);
 }
 async function getMasterCertificateByMasterId(masterId, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.select().from(shipCertificatesMaster).where(eq42(shipCertificatesMaster.masterId, masterId)).limit(1);
+  return db14.select().from(shipCertificatesMaster).where(eq41(shipCertificatesMaster.masterId, masterId)).limit(1);
 }
 async function getMasterCertificateSystemFlag(masterId, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.select({ id: shipCertificatesMaster.id, isSystemDefined: shipCertificatesMaster.isSystemDefined }).from(shipCertificatesMaster).where(and35(eq42(shipCertificatesMaster.masterId, masterId), eq42(shipCertificatesMaster.isDeleted, false))).limit(1);
+  return db14.select({ id: shipCertificatesMaster.id, isSystemDefined: shipCertificatesMaster.isSystemDefined }).from(shipCertificatesMaster).where(and34(eq41(shipCertificatesMaster.masterId, masterId), eq41(shipCertificatesMaster.isDeleted, false))).limit(1);
 }
 async function updateMasterCertificate(masterId, data, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.update(shipCertificatesMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq42(shipCertificatesMaster.masterId, masterId));
+  return db14.update(shipCertificatesMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq41(shipCertificatesMaster.masterId, masterId));
 }
 async function insertMasterCertificate(data, tx) {
   const db14 = getDb5(tx);
@@ -77327,7 +77390,7 @@ async function insertMasterCertificate(data, tx) {
 async function deleteMasterCertificate(masterId, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.update(shipCertificatesMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq42(shipCertificatesMaster.masterId, masterId));
+  return db14.update(shipCertificatesMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq41(shipCertificatesMaster.masterId, masterId));
 }
 async function getCertificateLabels() {
   const db14 = await getDb5();
@@ -77337,7 +77400,7 @@ async function getCertificateLabels() {
 async function deleteCertificateLabelsByType(configType) {
   const db14 = await getDb5();
   if (!db14) return null;
-  return db14.delete(shipCertificatesLabelsConfig).where(eq42(shipCertificatesLabelsConfig.configType, configType));
+  return db14.delete(shipCertificatesLabelsConfig).where(eq41(shipCertificatesLabelsConfig.configType, configType));
 }
 async function insertCertificateLabels(data) {
   const db14 = await getDb5();
@@ -77347,26 +77410,26 @@ async function insertCertificateLabels(data) {
 async function getApplicabilityByVesselIds(vesselIdList) {
   const db14 = await getDb5();
   if (!db14) return null;
-  return db14.select().from(vesselCertificateApplicability).where(and35(
+  return db14.select().from(vesselCertificateApplicability).where(and34(
     inArray12(vesselCertificateApplicability.vesselId, vesselIdList),
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getApplicabilityByVesselId(vesselId) {
   const db14 = await getDb5();
   if (!db14) return null;
-  return db14.select().from(vesselCertificateApplicability).where(and35(
-    eq42(vesselCertificateApplicability.vesselId, vesselId),
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+  return db14.select().from(vesselCertificateApplicability).where(and34(
+    eq41(vesselCertificateApplicability.vesselId, vesselId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getApplicabilityByVesselAndMaster(vesselId, masterId, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.select().from(vesselCertificateApplicability).where(and35(
-    eq42(vesselCertificateApplicability.vesselId, vesselId),
-    eq42(vesselCertificateApplicability.masterId, masterId),
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+  return db14.select().from(vesselCertificateApplicability).where(and34(
+    eq41(vesselCertificateApplicability.vesselId, vesselId),
+    eq41(vesselCertificateApplicability.masterId, masterId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function insertApplicability(data, tx) {
@@ -77388,19 +77451,19 @@ async function insertApplicabilityBulk(data, tx) {
 async function updateApplicability(vesselId, masterId, isApplicable, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and35(
-    eq42(vesselCertificateApplicability.vesselId, vesselId),
-    eq42(vesselCertificateApplicability.masterId, masterId),
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+  return db14.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and34(
+    eq41(vesselCertificateApplicability.vesselId, vesselId),
+    eq41(vesselCertificateApplicability.masterId, masterId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   )).returning();
 }
 async function bulkUpdateApplicability(vesselIds, masterId, isApplicable, tx) {
   const db14 = getDb5(tx);
   if (!db14) return null;
-  return db14.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and35(
+  return db14.update(vesselCertificateApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and34(
     inArray12(vesselCertificateApplicability.vesselId, vesselIds),
-    eq42(vesselCertificateApplicability.masterId, masterId),
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    eq41(vesselCertificateApplicability.masterId, masterId),
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   )).returning();
 }
 async function getApplicabilityByMasterIds(masterIds, tx) {
@@ -77409,9 +77472,9 @@ async function getApplicabilityByMasterIds(masterIds, tx) {
   return db14.select({
     vesselId: vesselCertificateApplicability.vesselId,
     masterId: vesselCertificateApplicability.masterId
-  }).from(vesselCertificateApplicability).where(and35(
+  }).from(vesselCertificateApplicability).where(and34(
     inArray12(vesselCertificateApplicability.masterId, masterIds),
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getAllVessels(tx) {
@@ -77420,16 +77483,16 @@ async function getAllVessels(tx) {
   return db14.select({
     vesselId: vessels.vuuid,
     vesselName: vessels.name
-  }).from(vessels).where(eq42(vessels.isActive, true));
+  }).from(vessels).where(eq41(vessels.isActive, true));
 }
 async function getCompanyCertificates() {
   const db14 = await getDb5();
   if (!db14) return null;
   return db14.select().from(shipCertificatesMaster).where(
-    and35(
-      eq42(shipCertificatesMaster.isDeleted, false),
+    and34(
+      eq41(shipCertificatesMaster.isDeleted, false),
       or13(
-        eq42(shipCertificatesMaster.applicableToCompany, true),
+        eq41(shipCertificatesMaster.applicableToCompany, true),
         like2(shipCertificatesMaster.masterId, "CMP-%")
       )
     )
@@ -77441,11 +77504,11 @@ async function getCompanyApplicableMasterIds(tx) {
   return db14.select({
     masterId: shipCertificatesMaster.masterId
   }).from(shipCertificatesMaster).where(
-    and35(
-      eq42(shipCertificatesMaster.isActive, true),
-      eq42(shipCertificatesMaster.isDeleted, false),
+    and34(
+      eq41(shipCertificatesMaster.isActive, true),
+      eq41(shipCertificatesMaster.isDeleted, false),
       or13(
-        eq42(shipCertificatesMaster.applicableToCompany, true),
+        eq41(shipCertificatesMaster.applicableToCompany, true),
         like2(shipCertificatesMaster.masterId, "CMP-%"),
         like2(shipCertificatesMaster.masterId, "VES-%")
       )
@@ -77459,7 +77522,7 @@ async function getAllApplicabilityRecords(tx) {
     vesselId: vesselCertificateApplicability.vesselId,
     masterId: vesselCertificateApplicability.masterId
   }).from(vesselCertificateApplicability).where(
-    or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+    or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
   );
 }
 async function softDeleteApplicabilityByMasterIds(masterIds, tx) {
@@ -77467,9 +77530,9 @@ async function softDeleteApplicabilityByMasterIds(masterIds, tx) {
   if (!db14) return null;
   if (masterIds.length === 0) return [];
   return db14.update(vesselCertificateApplicability).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and35(
+    and34(
       inArray12(vesselCertificateApplicability.masterId, masterIds),
-      or13(eq42(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
+      or13(eq41(vesselCertificateApplicability.isDeleted, false), sql43`${vesselCertificateApplicability.isDeleted} IS NULL`)
     )
   ).returning({ masterId: vesselCertificateApplicability.masterId });
 }
@@ -78046,7 +78109,7 @@ async function bulkUpdateApplicability3(req, res) {
 // server/modules/cert-surveys/repositories/surveyAdminRepository.ts
 init_postgresClient();
 init_schema();
-import { eq as eq43, and as and36, inArray as inArray13, or as or14, like as like3, sql as sql44 } from "drizzle-orm";
+import { eq as eq42, and as and35, inArray as inArray13, or as or14, like as like3, sql as sql44 } from "drizzle-orm";
 function getDb6() {
   const postgres = getPostgresClient();
   if (!postgres) return null;
@@ -78055,20 +78118,20 @@ function getDb6() {
 async function getMasterSurveys() {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.select().from(shipSurveysMaster).where(eq43(shipSurveysMaster.isDeleted, false)).orderBy(shipSurveysMaster.sequence);
+  return db14.select().from(shipSurveysMaster).where(eq42(shipSurveysMaster.isDeleted, false)).orderBy(shipSurveysMaster.sequence);
 }
 async function getMasterSurveyByMasterId(masterId) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.select().from(shipSurveysMaster).where(and36(
-    eq43(shipSurveysMaster.masterId, masterId),
-    eq43(shipSurveysMaster.isDeleted, false)
+  return db14.select().from(shipSurveysMaster).where(and35(
+    eq42(shipSurveysMaster.masterId, masterId),
+    eq42(shipSurveysMaster.isDeleted, false)
   )).limit(1);
 }
 async function updateMasterSurvey(masterId, data) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.update(shipSurveysMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq43(shipSurveysMaster.masterId, masterId));
+  return db14.update(shipSurveysMaster).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq42(shipSurveysMaster.masterId, masterId));
 }
 async function insertMasterSurvey(data) {
   const db14 = await getDb6();
@@ -78095,7 +78158,7 @@ async function insertMasterSurvey(data) {
 async function deleteMasterSurvey(masterId) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.update(shipSurveysMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq43(shipSurveysMaster.masterId, masterId));
+  return db14.update(shipSurveysMaster).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(eq42(shipSurveysMaster.masterId, masterId));
 }
 async function getSurveyLabels() {
   const db14 = await getDb6();
@@ -78105,7 +78168,7 @@ async function getSurveyLabels() {
 async function deleteSurveyLabelsByType(configType) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.delete(shipSurveysLabelsConfig).where(eq43(shipSurveysLabelsConfig.configType, configType));
+  return db14.delete(shipSurveysLabelsConfig).where(eq42(shipSurveysLabelsConfig.configType, configType));
 }
 async function insertSurveyLabels(data) {
   const db14 = await getDb6();
@@ -78115,17 +78178,17 @@ async function insertSurveyLabels(data) {
 async function getApplicabilityByVesselIds2(vesselIdList) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.select().from(vesselSurveyApplicability).where(and36(
+  return db14.select().from(vesselSurveyApplicability).where(and35(
     inArray13(vesselSurveyApplicability.vesselId, vesselIdList),
-    or14(eq43(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   ));
 }
 async function getApplicabilityByVesselId2(vesselId) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.select().from(vesselSurveyApplicability).where(and36(
-    eq43(vesselSurveyApplicability.vesselId, vesselId),
-    or14(eq43(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+  return db14.select().from(vesselSurveyApplicability).where(and35(
+    eq42(vesselSurveyApplicability.vesselId, vesselId),
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   ));
 }
 async function insertApplicabilityBulk2(data) {
@@ -78139,10 +78202,10 @@ async function insertApplicabilityBulk2(data) {
 async function bulkUpdateApplicability4(vesselIds, masterId, isApplicable) {
   const db14 = await getDb6();
   if (!db14) return null;
-  return db14.update(vesselSurveyApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and36(
+  return db14.update(vesselSurveyApplicability).set({ isApplicable, updatedAt: /* @__PURE__ */ new Date() }).where(and35(
     inArray13(vesselSurveyApplicability.vesselId, vesselIds),
-    eq43(vesselSurveyApplicability.masterId, masterId),
-    or14(eq43(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    eq42(vesselSurveyApplicability.masterId, masterId),
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   )).returning();
 }
 async function getAllApplicability() {
@@ -78152,7 +78215,7 @@ async function getAllApplicability() {
     vesselId: vesselSurveyApplicability.vesselId,
     masterId: vesselSurveyApplicability.masterId
   }).from(vesselSurveyApplicability).where(
-    or14(eq43(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   );
 }
 async function getAllVessels2() {
@@ -78161,16 +78224,16 @@ async function getAllVessels2() {
   return db14.select({
     vesselId: vessels.vuuid,
     vesselName: vessels.name
-  }).from(vessels).where(eq43(vessels.isActive, true));
+  }).from(vessels).where(eq42(vessels.isActive, true));
 }
 async function getCompanySurveys() {
   const db14 = await getDb6();
   if (!db14) return null;
   return db14.select().from(shipSurveysMaster).where(
-    and36(
-      eq43(shipSurveysMaster.isDeleted, false),
+    and35(
+      eq42(shipSurveysMaster.isDeleted, false),
       or14(
-        eq43(shipSurveysMaster.applicableToCompany, true),
+        eq42(shipSurveysMaster.applicableToCompany, true),
         like3(shipSurveysMaster.masterId, "CMP-%")
       )
     )
@@ -78182,11 +78245,11 @@ async function getCompanyApplicableMasterIds2() {
   return db14.select({
     masterId: shipSurveysMaster.masterId
   }).from(shipSurveysMaster).where(
-    and36(
-      eq43(shipSurveysMaster.isActive, true),
-      eq43(shipSurveysMaster.isDeleted, false),
+    and35(
+      eq42(shipSurveysMaster.isActive, true),
+      eq42(shipSurveysMaster.isDeleted, false),
       or14(
-        eq43(shipSurveysMaster.applicableToCompany, true),
+        eq42(shipSurveysMaster.applicableToCompany, true),
         like3(shipSurveysMaster.masterId, "CMP-%"),
         like3(shipSurveysMaster.masterId, "VES-%")
       )
@@ -78200,7 +78263,7 @@ async function getAllApplicabilityRecords2() {
     vesselId: vesselSurveyApplicability.vesselId,
     masterId: vesselSurveyApplicability.masterId
   }).from(vesselSurveyApplicability).where(
-    or14(eq43(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+    or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
   );
 }
 async function softDeleteApplicabilityByMasterIds2(masterIds) {
@@ -78208,9 +78271,9 @@ async function softDeleteApplicabilityByMasterIds2(masterIds) {
   if (!db14) return null;
   if (masterIds.length === 0) return [];
   return db14.update(vesselSurveyApplicability).set({ isDeleted: true, updatedAt: /* @__PURE__ */ new Date() }).where(
-    and36(
+    and35(
       inArray13(vesselSurveyApplicability.masterId, masterIds),
-      or14(eq43(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
+      or14(eq42(vesselSurveyApplicability.isDeleted, false), sql44`${vesselSurveyApplicability.isDeleted} IS NULL`)
     )
   ).returning({ masterId: vesselSurveyApplicability.masterId });
 }
@@ -79852,7 +79915,7 @@ import { z as z22 } from "zod";
 init_schema();
 import { z as z21 } from "zod";
 import { randomUUID as randomUUID20 } from "crypto";
-import { eq as eq45, and as and38 } from "drizzle-orm";
+import { eq as eq44, and as and37 } from "drizzle-orm";
 
 // server/modules/fleet/repositories/fleetAdminRepository.ts
 var fleetAdminRepository_exports = {};
@@ -79920,7 +79983,7 @@ __export(fleetAdminRepository_exports, {
 init_storage();
 init_db();
 init_schema();
-import { eq as eq44, and as and37, like as like4, or as or15 } from "drizzle-orm";
+import { eq as eq43, and as and36, like as like4, or as or15 } from "drizzle-orm";
 async function getMasterDataList() {
   return storage.getMasterDataList();
 }
@@ -80044,10 +80107,10 @@ async function getFleetAdminMetrics() {
 }
 async function getDashboardStatsData() {
   const db14 = await getDb();
-  const allComponents = await db14.select().from(fleetComponents).where(eq44(fleetComponents.isDeleted, false));
-  const allJobs = await db14.select().from(fleetJobs).where(eq44(fleetJobs.isDeleted, false));
-  const allSpares = await db14.select().from(fleetSpares).where(eq44(fleetSpares.isDeleted, false));
-  const allMakers = await db14.select().from(makerList).where(eq44(makerList.isDeleted, false));
+  const allComponents = await db14.select().from(fleetComponents).where(eq43(fleetComponents.isDeleted, false));
+  const allJobs = await db14.select().from(fleetJobs).where(eq43(fleetJobs.isDeleted, false));
+  const allSpares = await db14.select().from(fleetSpares).where(eq43(fleetSpares.isDeleted, false));
+  const allMakers = await db14.select().from(makerList).where(eq43(makerList.isDeleted, false));
   return { allComponents, allJobs, allSpares, allMakers };
 }
 async function getCopyVesselDb() {
@@ -80061,11 +80124,11 @@ async function getVesselComponentsByFleetEquipmentPrefix(vesselCode, fleetEquipm
     name: components.name,
     fleetEquipmentCode: components.fleetEquipmentCode,
     fleetEquipmentName: components.fleetEquipmentName
-  }).from(components).where(and37(
-    eq44(components.vesselCode, vesselCode),
-    eq44(components.dataScope, "vessel"),
+  }).from(components).where(and36(
+    eq43(components.vesselCode, vesselCode),
+    eq43(components.dataScope, "vessel"),
     or15(
-      eq44(components.fleetEquipmentCode, fleetEquipmentCode),
+      eq43(components.fleetEquipmentCode, fleetEquipmentCode),
       like4(components.fleetEquipmentCode, fleetEquipmentCode + ".%")
     )
   ));
@@ -80073,85 +80136,85 @@ async function getVesselComponentsByFleetEquipmentPrefix(vesselCode, fleetEquipm
 async function getActiveComponentMappingsForVessel(vesselCode, fleetEquipmentCode) {
   const db14 = await getDb();
   const conditions = [
-    eq44(fleetComponentMapping.vesselCode, vesselCode),
-    eq44(fleetComponentMapping.isActive, true)
+    eq43(fleetComponentMapping.vesselCode, vesselCode),
+    eq43(fleetComponentMapping.isActive, true)
   ];
   if (fleetEquipmentCode) {
-    conditions.push(eq44(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode));
+    conditions.push(eq43(fleetComponentMapping.fleetEquipmentCode, fleetEquipmentCode));
   }
-  return db14.select().from(fleetComponentMapping).where(and37(...conditions));
+  return db14.select().from(fleetComponentMapping).where(and36(...conditions));
 }
 async function getActiveFleetComponentByCode(code) {
   const db14 = await getDb();
-  const rows = await db14.select().from(fleetComponents).where(and37(
-    eq44(fleetComponents.fleetEquipmentCode, code),
-    eq44(fleetComponents.isActive, true),
-    eq44(fleetComponents.isDeleted, false)
+  const rows = await db14.select().from(fleetComponents).where(and36(
+    eq43(fleetComponents.fleetEquipmentCode, code),
+    eq43(fleetComponents.isActive, true),
+    eq43(fleetComponents.isDeleted, false)
   ));
   return rows[0] || null;
 }
 async function getComponentByCuuid(cuuid) {
   const db14 = await getDb();
-  const rows = await db14.select().from(components).where(eq44(components.cuuid, cuuid));
+  const rows = await db14.select().from(components).where(eq43(components.cuuid, cuuid));
   return rows[0] || null;
 }
 async function updateComponentResyncFields(cuuid, fields3) {
   const db14 = await getDb();
-  await db14.update(components).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq44(components.cuuid, cuuid));
+  await db14.update(components).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq43(components.cuuid, cuuid));
 }
 async function getActiveJobMappingsForVessel(vesselCode, fleetEquipmentCode) {
   const db14 = await getDb();
   const conditions = [
-    eq44(fleetJobVesselMapping.vesselCode, vesselCode),
-    eq44(fleetJobVesselMapping.isActive, true)
+    eq43(fleetJobVesselMapping.vesselCode, vesselCode),
+    eq43(fleetJobVesselMapping.isActive, true)
   ];
   if (fleetEquipmentCode) {
-    conditions.push(eq44(fleetJobVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
+    conditions.push(eq43(fleetJobVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
   }
-  return db14.select().from(fleetJobVesselMapping).where(and37(...conditions));
+  return db14.select().from(fleetJobVesselMapping).where(and36(...conditions));
 }
 async function getFleetJobByCode(jobCode) {
   const db14 = await getDb();
-  const rows = await db14.select().from(fleetJobs).where(and37(
-    eq44(fleetJobs.jobCode, jobCode),
-    eq44(fleetJobs.isActive, true),
-    eq44(fleetJobs.isDeleted, false)
+  const rows = await db14.select().from(fleetJobs).where(and36(
+    eq43(fleetJobs.jobCode, jobCode),
+    eq43(fleetJobs.isActive, true),
+    eq43(fleetJobs.isDeleted, false)
   ));
   return rows[0] || null;
 }
 async function getJobByJuuid(juuid) {
   const db14 = await getDb();
-  const rows = await db14.select().from(jobs).where(eq44(jobs.juuid, juuid));
+  const rows = await db14.select().from(jobs).where(eq43(jobs.juuid, juuid));
   return rows[0] || null;
 }
 async function updateJobResyncFields(juuid, fields3) {
   const db14 = await getDb();
-  await db14.update(jobs).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq44(jobs.juuid, juuid));
+  await db14.update(jobs).set({ ...fields3, updatedAt: /* @__PURE__ */ new Date() }).where(eq43(jobs.juuid, juuid));
 }
 async function getActiveSpareMappingsForVessel(vesselCode, fleetEquipmentCode) {
   const db14 = await getDb();
   const conditions = [
-    eq44(fleetSpareVesselMapping.vesselCode, vesselCode),
-    eq44(fleetSpareVesselMapping.isActive, true)
+    eq43(fleetSpareVesselMapping.vesselCode, vesselCode),
+    eq43(fleetSpareVesselMapping.isActive, true)
   ];
   if (fleetEquipmentCode) {
-    conditions.push(eq44(fleetSpareVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
+    conditions.push(eq43(fleetSpareVesselMapping.fleetEquipmentCode, fleetEquipmentCode));
   }
-  return db14.select().from(fleetSpareVesselMapping).where(and37(...conditions));
+  return db14.select().from(fleetSpareVesselMapping).where(and36(...conditions));
 }
 async function getFleetSpareByIdentity(partCode, fleetEquipmentCode) {
   const db14 = await getDb();
-  const rows = await db14.select().from(fleetSpares).where(and37(
-    eq44(fleetSpares.partCode, partCode),
-    eq44(fleetSpares.fleetEquipmentCode, fleetEquipmentCode),
-    eq44(fleetSpares.isActive, true),
-    eq44(fleetSpares.isDeleted, false)
+  const rows = await db14.select().from(fleetSpares).where(and36(
+    eq43(fleetSpares.partCode, partCode),
+    eq43(fleetSpares.fleetEquipmentCode, fleetEquipmentCode),
+    eq43(fleetSpares.isActive, true),
+    eq43(fleetSpares.isDeleted, false)
   ));
   return rows[0] || null;
 }
 async function getSpareBySuuid(suuid) {
   const db14 = await getDb();
-  const rows = await db14.select().from(spares).where(eq44(spares.suuid, suuid));
+  const rows = await db14.select().from(spares).where(eq43(spares.suuid, suuid));
   return rows[0] || null;
 }
 async function updateSpareResyncFields(suuid, fields3) {
@@ -80766,8 +80829,8 @@ async function copyVessel(body) {
     return `${prefix2}-${Date.now()}-${Math.random().toString(36).substring(2, 13)}`;
   };
   if (data.copyComponents) {
-    const sourceComps = await db14.select().from(components2).where(eq45(components2.vesselId, data.sourceVesselCode));
-    const targetComps = await db14.select().from(components2).where(eq45(components2.vesselId, data.targetVesselCode));
+    const sourceComps = await db14.select().from(components2).where(eq44(components2.vesselId, data.sourceVesselCode));
+    const targetComps = await db14.select().from(components2).where(eq44(components2.vesselId, data.targetVesselCode));
     const existingCodeToId = /* @__PURE__ */ new Map();
     for (const c of targetComps) {
       if (c.componentCode) existingCodeToId.set(c.componentCode, c.cuuid);
@@ -80831,15 +80894,15 @@ async function copyVessel(body) {
     }
   }
   if (data.copyJobs) {
-    const sourceJobList = await db14.select().from(jobs2).where(eq45(jobs2.vesselId, data.sourceVesselCode));
-    const targetJobList = await db14.select().from(jobs2).where(eq45(jobs2.vesselId, data.targetVesselCode));
+    const sourceJobList = await db14.select().from(jobs2).where(eq44(jobs2.vesselId, data.sourceVesselCode));
+    const targetJobList = await db14.select().from(jobs2).where(eq44(jobs2.vesselId, data.targetVesselCode));
     const existingJobNos = new Set(targetJobList.map((j) => j.jobNo));
     for (const job of sourceJobList) {
       if (existingJobNos.has(job.jobNo)) continue;
       const newId = generateId("JOB");
       const newComponentId = componentIdMap.get(job.componentId || "") || job.componentId;
       if (job.maintenanceBasis === "Dual Frequency" && newComponentId) {
-        const [targetComp] = await db14.select().from(components2).where(eq45(components2.cuuid, newComponentId));
+        const [targetComp] = await db14.select().from(components2).where(eq44(components2.cuuid, newComponentId));
         const targetRhType = (targetComp?.rhCounterType || "").toUpperCase();
         if (!targetComp || targetRhType !== "MASTER" && targetRhType !== "INHERITED") {
           const compName = targetComp?.name || job.componentName || newComponentId;
@@ -80898,11 +80961,11 @@ async function copyVessel(body) {
     }
   }
   if (data.copySpares) {
-    const sourceSpareList = await db14.select().from(spares2).where(and38(
-      eq45(spares2.vesselId, data.sourceVesselCode),
-      eq45(spares2.deleted, false)
+    const sourceSpareList = await db14.select().from(spares2).where(and37(
+      eq44(spares2.vesselId, data.sourceVesselCode),
+      eq44(spares2.deleted, false)
     ));
-    const targetSpareList = await db14.select().from(spares2).where(eq45(spares2.vesselId, data.targetVesselCode));
+    const targetSpareList = await db14.select().from(spares2).where(eq44(spares2.vesselId, data.targetVesselCode));
     const existingSpareKeyMap = /* @__PURE__ */ new Map();
     const existingSpareUuidMap = /* @__PURE__ */ new Map();
     for (const s2 of targetSpareList) {
@@ -80959,8 +81022,8 @@ async function copyVessel(body) {
         copyResults.errors.push(`Spare ${spare.partCode}: ${e.message}`);
       }
     }
-    const sourceLinks = await db14.select().from(spareComponentLinks2).where(eq45(spareComponentLinks2.vesselId, data.sourceVesselCode));
-    const targetLinks = await db14.select().from(spareComponentLinks2).where(eq45(spareComponentLinks2.vesselId, data.targetVesselCode));
+    const sourceLinks = await db14.select().from(spareComponentLinks2).where(eq44(spareComponentLinks2.vesselId, data.sourceVesselCode));
+    const targetLinks = await db14.select().from(spareComponentLinks2).where(eq44(spareComponentLinks2.vesselId, data.targetVesselCode));
     const existingLinkKeys = new Set(
       targetLinks.map((l) => `${l.spareId}|${l.componentId}`)
     );
@@ -80987,11 +81050,11 @@ async function copyVessel(body) {
     }
   }
   if (data.copyStores) {
-    const sourceStoreList = await db14.select().from(storesItems2).where(and38(
-      eq45(storesItems2.vesselId, data.sourceVesselCode),
-      eq45(storesItems2.deleted, false)
+    const sourceStoreList = await db14.select().from(storesItems2).where(and37(
+      eq44(storesItems2.vesselId, data.sourceVesselCode),
+      eq44(storesItems2.deleted, false)
     ));
-    const targetStoreList = await db14.select().from(storesItems2).where(eq45(storesItems2.vesselId, data.targetVesselCode));
+    const targetStoreList = await db14.select().from(storesItems2).where(eq44(storesItems2.vesselId, data.targetVesselCode));
     const existingStoreCodes = new Set(
       targetStoreList.map((s2) => `${s2.itemCode}|${s2.itemType}`)
     );
@@ -83746,7 +83809,7 @@ import ExcelJS6 from "exceljs";
 init_storage();
 init_db();
 init_schema();
-import { eq as eq47, and as and40, gte as gte5, sql as sql46, desc as desc8 } from "drizzle-orm";
+import { eq as eq46, and as and39, gte as gte5, sql as sql46, desc as desc8 } from "drizzle-orm";
 var LowStockReportService = class {
   async computeReport(vesselId, filters) {
     const allItems = await storage.getStoresItems(vesselId);
@@ -83760,9 +83823,9 @@ var LowStockReportService = class {
       totalConsumed: sql46`COALESCE(SUM(ABS(${storesLedger.qtyChangeBase})), 0)`,
       eventCount: sql46`COUNT(*)`,
       lastConsumed: sql46`MAX(${storesLedger.timestampUTC})`
-    }).from(storesLedger).where(and40(
-      eq47(storesLedger.vesselId, vesselId),
-      eq47(storesLedger.eventType, "CONSUME"),
+    }).from(storesLedger).where(and39(
+      eq46(storesLedger.vesselId, vesselId),
+      eq46(storesLedger.eventType, "CONSUME"),
       gte5(storesLedger.timestampUTC, ninetyDaysAgo)
     )).groupBy(storesLedger.itemId);
     const consumptionMap = /* @__PURE__ */ new Map();
@@ -83881,8 +83944,8 @@ var LowStockReportService = class {
   }
   async getSnapshots(vesselId, reportType, startDate, endDate, limit = 50) {
     const db14 = await getDb();
-    const conditions = [eq47(reportSnapshots.vesselId, vesselId)];
-    if (reportType) conditions.push(eq47(reportSnapshots.reportType, reportType));
+    const conditions = [eq46(reportSnapshots.vesselId, vesselId)];
+    if (reportType) conditions.push(eq46(reportSnapshots.reportType, reportType));
     if (startDate) conditions.push(gte5(reportSnapshots.generatedAt, startDate));
     if (endDate) {
       const { lte: lte4 } = await import("drizzle-orm");
@@ -83898,12 +83961,12 @@ var LowStockReportService = class {
       itemCount: reportSnapshots.itemCount,
       filtersApplied: reportSnapshots.filtersApplied,
       summaryData: reportSnapshots.summaryData
-    }).from(reportSnapshots).where(and40(...conditions)).orderBy(desc8(reportSnapshots.generatedAt)).limit(limit);
+    }).from(reportSnapshots).where(and39(...conditions)).orderBy(desc8(reportSnapshots.generatedAt)).limit(limit);
     return results;
   }
   async getSnapshotDetail(snapshotId) {
     const db14 = await getDb();
-    const [snapshot] = await db14.select().from(reportSnapshots).where(eq47(reportSnapshots.id, snapshotId)).limit(1);
+    const [snapshot] = await db14.select().from(reportSnapshots).where(eq46(reportSnapshots.id, snapshotId)).limit(1);
     return snapshot || null;
   }
 };
@@ -91192,7 +91255,7 @@ async function exportChangeRequestsExcel2(req, res) {
 // server/modules/reports/controllers/favoritesController.ts
 init_schema();
 init_db();
-import { eq as eq49, and as and42 } from "drizzle-orm";
+import { eq as eq48, and as and41 } from "drizzle-orm";
 function getUserUuid(req) {
   return req.user?.userUuid || null;
 }
@@ -91204,9 +91267,9 @@ async function getFavorites(req, res) {
     }
     const db14 = await getDb();
     const favorites = await db14.select({ reportId: reportFavorites.reportId }).from(reportFavorites).where(
-      and42(
-        eq49(reportFavorites.createdByUuid, userUuid),
-        eq49(reportFavorites.isDeleted, false)
+      and41(
+        eq48(reportFavorites.createdByUuid, userUuid),
+        eq48(reportFavorites.isDeleted, false)
       )
     );
     res.json({ reportIds: favorites.map((f) => f.reportId) });
@@ -91227,9 +91290,9 @@ async function addFavorite(req, res) {
     }
     const db14 = await getDb();
     const existing = await db14.select().from(reportFavorites).where(
-      and42(
-        eq49(reportFavorites.createdByUuid, userUuid),
-        eq49(reportFavorites.reportId, reportId)
+      and41(
+        eq48(reportFavorites.createdByUuid, userUuid),
+        eq48(reportFavorites.reportId, reportId)
       )
     ).limit(1);
     if (existing.length > 0) {
@@ -91237,7 +91300,7 @@ async function addFavorite(req, res) {
         await db14.update(reportFavorites).set({
           isDeleted: false,
           updatedByUuid: userUuid
-        }).where(eq49(reportFavorites.id, existing[0].id));
+        }).where(eq48(reportFavorites.id, existing[0].id));
       }
       return res.json({ success: true, reportId });
     }
@@ -91267,9 +91330,9 @@ async function removeFavorite(req, res) {
       isDeleted: true,
       updatedByUuid: userUuid
     }).where(
-      and42(
-        eq49(reportFavorites.createdByUuid, userUuid),
-        eq49(reportFavorites.reportId, reportId)
+      and41(
+        eq48(reportFavorites.createdByUuid, userUuid),
+        eq48(reportFavorites.reportId, reportId)
       )
     );
     res.json({ success: true, reportId });
@@ -91488,7 +91551,7 @@ import Papa from "papaparse";
 import { v4 as uuidv42 } from "uuid";
 import path17 from "path";
 import { promises as fsPromises2 } from "fs";
-import { eq as eq51, and as and44 } from "drizzle-orm";
+import { eq as eq50, and as and43 } from "drizzle-orm";
 
 // server/services/fileBasedImportHistory.ts
 import path16 from "path";
@@ -93589,10 +93652,10 @@ init_asyncLocalStorage();
 init_schema();
 init_db();
 import ExcelJS13 from "exceljs";
-import { and as and43, eq as eq50 } from "drizzle-orm";
+import { and as and42, eq as eq49 } from "drizzle-orm";
 async function loadActiveDepartmentKeys() {
   const db14 = await getDb();
-  const rows = await db14.select({ listKey: masterLists.listKey }).from(masterLists).where(and43(eq50(masterLists.listType, "department"), eq50(masterLists.isActive, true)));
+  const rows = await db14.select({ listKey: masterLists.listKey }).from(masterLists).where(and42(eq49(masterLists.listType, "department"), eq49(masterLists.isActive, true)));
   return rows.map(({ listKey }) => listKey);
 }
 function validateComponentDepartment(options2) {
@@ -99274,7 +99337,7 @@ async function dryRun(req, res) {
     }
     try {
       const db14 = await getDb();
-      const mlItems = await db14.select({ listKey: masterLists.listKey, listValue: masterLists.listValue }).from(masterLists).where(and44(eq51(masterLists.listType, "componentCategory"), eq51(masterLists.isActive, true)));
+      const mlItems = await db14.select({ listKey: masterLists.listKey, listValue: masterLists.listValue }).from(masterLists).where(and43(eq50(masterLists.listType, "componentCategory"), eq50(masterLists.isActive, true)));
       if (mlItems.length > 0) {
         setDynamicComponentCategories(mlItems);
         const effectiveCats = getEffectiveComponentCategories();
@@ -99776,7 +99839,7 @@ async function undoImport(req, res) {
   const { historyId } = req.params;
   try {
     const { importHistory: importHistory2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-    const [protectedImport] = await (await getDb()).select({ type: importHistory2.type }).from(importHistory2).where(eq51(importHistory2.id, historyId));
+    const [protectedImport] = await (await getDb()).select({ type: importHistory2.type }).from(importHistory2).where(eq50(importHistory2.id, historyId));
     if (protectedImport?.type === "class-regulatory") {
       return res.status(400).json({ error: "Undo is not available for this import type." });
     }
@@ -100828,12 +100891,12 @@ import * as XLSX6 from "xlsx";
 import { randomUUID as randomUUID22 } from "node:crypto";
 import { promises as fs14 } from "node:fs";
 import path18 from "node:path";
-import { and as and47, desc as desc9, eq as eq54 } from "drizzle-orm";
+import { and as and46, desc as desc9, eq as eq53 } from "drizzle-orm";
 
 // server/modules/bulk-upload/services/classRegulatoryImport.ts
 init_schema();
 import { createHash as createHash15, randomUUID as randomUUID21 } from "node:crypto";
-import { and as and45, eq as eq52, isNull as isNull10, or as or16, sql as sql50 } from "drizzle-orm";
+import { and as and44, eq as eq51, isNull as isNull10, or as or16, sql as sql50 } from "drizzle-orm";
 
 // shared/bulkImportTemplateFields.ts
 var CLASS_REGULATORY_TEMPLATE_FIELDS = [
@@ -100923,7 +100986,7 @@ var TTL = 60 * 60 * 1e3;
 var MAX_CACHED_BYTES = 64 * 1024 * 1024;
 var uuid3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var fingerprint = (value) => createHash15("sha256").update(JSON.stringify(value)).digest("hex");
-var active2 = (table) => or16(isNull10(table.isDeleted), eq52(table.isDeleted, false));
+var active2 = (table) => or16(isNull10(table.isDeleted), eq51(table.isDeleted, false));
 function assertOffice2(actor4) {
   if (!sectionHOfficeCanManage(actor4)) throw new ForbiddenError("Only an authorized Office user can import Classification & Regulatory Data.");
 }
@@ -100936,15 +100999,15 @@ function importMode(value) {
 }
 async function importVessel(db14, vesselId) {
   if (typeof vesselId !== "string" || !uuid3.test(vesselId)) throw new ValidationError("Select a valid vessel UUID.");
-  const [vessel] = await db14.select().from(vessels).where(and45(eq52(vessels.vuuid, vesselId), active2(vessels)));
+  const [vessel] = await db14.select().from(vessels).where(and44(eq51(vessels.vuuid, vesselId), active2(vessels)));
   if (!vessel) throw new ValidationError("The selected vessel does not exist or has been removed.");
   return vessel;
 }
 async function resolveImportComponent(db14, vesselId, code, lock2 = false) {
-  const query = db14.select().from(components).where(and45(
-    eq52(components.vesselId, vesselId),
-    eq52(components.componentCode, code),
-    eq52(components.dataScope, "vessel"),
+  const query = db14.select().from(components).where(and44(
+    eq51(components.vesselId, vesselId),
+    eq51(components.componentCode, code),
+    eq51(components.dataScope, "vessel"),
     active2(components)
   ));
   const matches = await (lock2 ? query.for("update") : query);
@@ -100959,7 +101022,7 @@ function entryFingerprint(entry) {
   return fingerprint(business);
 }
 async function master(db14, type, value, lock2 = false) {
-  const query = db14.select().from(masterLists).where(type === "surveyType" ? eq52(masterLists.listType, type) : and45(eq52(masterLists.listType, type), or16(eq52(masterLists.listKey, value), eq52(masterLists.listValue, value))));
+  const query = db14.select().from(masterLists).where(type === "surveyType" ? eq51(masterLists.listType, type) : and44(eq51(masterLists.listType, type), or16(eq51(masterLists.listKey, value), eq51(masterLists.listValue, value))));
   const matches = await (lock2 ? query.for("share") : query);
   const codes = matches.filter((row) => row.listKey === value);
   const eligible = matches.filter((row) => row.isActive && !row.isDeleted);
@@ -100979,8 +101042,8 @@ async function evaluate(db14, values3, vesselId, mode, lock2 = false) {
   if (!values3.certificateNumber || values3.certificateNumber.length > 100)
     throw new ValidationError("Certificate Number is required and must not exceed 100 characters.");
   const component = await resolveImportComponent(db14, vesselId, values3.componentCode, lock2);
-  const query = db14.select().from(componentClassRegulatory).where(and45(
-    eq52(componentClassRegulatory.componentId, component.cuuid),
+  const query = db14.select().from(componentClassRegulatory).where(and44(
+    eq51(componentClassRegulatory.componentId, component.cuuid),
     sql50`btrim(${componentClassRegulatory.certificateNumber}, ${trimCharacters3}) = ${values3.certificateNumber}`
   ));
   const candidates = await (lock2 ? query.for("update") : query);
@@ -100998,9 +101061,9 @@ async function evaluate(db14, values3, vesselId, mode, lock2 = false) {
   const selectedMasters = [];
   let surveyTypeValue = target?.surveyType ? surveyTypeCategoryLabel(target.surveyType) : void 0;
   if (!values3.surveyType && target?.surveyTypeKey) {
-    const query2 = db14.select().from(masterLists).where(and45(
-      eq52(masterLists.listType, "surveyType"),
-      eq52(masterLists.listKey, target.surveyTypeKey)
+    const query2 = db14.select().from(masterLists).where(and44(
+      eq51(masterLists.listType, "surveyType"),
+      eq51(masterLists.listKey, target.surveyTypeKey)
     ));
     const retained = await (lock2 ? query2.for("share") : query2);
     surveyTypeValue = surveyTypeCategoryLabel(target.surveyType, retained.length === 1 ? retained[0].category : null);
@@ -101211,7 +101274,7 @@ async function commitSectionHImport(actor4, body, storeFile, progress) {
       const row = selected[index3];
       try {
         const outcome = await db14.transaction(async (tx) => {
-          await tx.select({ id: vessels.vuuid }).from(vessels).where(eq52(vessels.vuuid, preview.vesselId)).for("share");
+          await tx.select({ id: vessels.vuuid }).from(vessels).where(eq51(vessels.vuuid, preview.vesselId)).for("share");
           const live = await evaluate(tx, row.values, preview.vesselId, preview.mode, true);
           if (live.vessel.code !== preview.vesselCode || live.component.cuuid !== row.componentUuid || live.proposed !== row.proposed || live.target?.id !== row.target?.id || live.target && entryFingerprint(live.target) !== row.targetFingerprint || live.masterFingerprint !== row.masterFingerprint)
             throw new ConflictError("Component, matching record or reference master changed after validation; run dry-run again.");
@@ -101245,7 +101308,7 @@ async function commitSectionHImport(actor4, body, storeFile, progress) {
         updated: result.updated,
         skipped: result.skipped,
         errorMessage: result.errors.length ? JSON.stringify(result.errors) : null
-      }).where(eq52(importHistory.id, id));
+      }).where(eq51(importHistory.id, id));
       progress({
         historyId: id,
         processed: index3 + 1,
@@ -101275,14 +101338,14 @@ async function commitSectionHImport(actor4, body, storeFile, progress) {
         finishedAt: /* @__PURE__ */ new Date(),
         status: status2,
         errorMessage: result.errors.length ? JSON.stringify(result.errors) : null
-      }).where(eq52(importHistory.id, id));
+      }).where(eq51(importHistory.id, id));
       await tx.update(bulkImportHistory).set({
         successCount: result.created + result.updated,
         skippedCount: result.skipped,
         failedCount: failures.length,
         status: status2 === "complete" ? "completed" : status2,
         processingTimeMs: Date.now() - startedAt.getTime()
-      }).where(eq52(bulkImportHistory.biuuid, id));
+      }).where(eq51(bulkImportHistory.biuuid, id));
     });
     return result;
   } catch (error) {
@@ -101290,13 +101353,13 @@ async function commitSectionHImport(actor4, body, storeFile, progress) {
       status: "failed",
       finishedAt: /* @__PURE__ */ new Date(),
       errorMessage: "Import interrupted. Review committed row counts and validate again."
-    }).where(eq52(importHistory.id, id));
+    }).where(eq51(importHistory.id, id));
     if (bulkId) await db14.update(bulkImportHistory).set({
       status: "failed",
       successCount: result.created + result.updated,
       skippedCount: result.skipped,
       failedCount: result.failed
-    }).where(eq52(bulkImportHistory.id, bulkId));
+    }).where(eq51(bulkImportHistory.id, bulkId));
     throw error;
   } finally {
     preview.state = "done";
@@ -101309,14 +101372,14 @@ function previewErrorRows(actor4, token, vesselId) {
 // server/modules/bulk-upload/services/classRegulatoryTemplate.ts
 init_schema();
 import ExcelJS15 from "exceljs";
-import { and as and46, eq as eq53, isNull as isNull11, or as or17 } from "drizzle-orm";
+import { and as and45, eq as eq52, isNull as isNull11, or as or17 } from "drizzle-orm";
 init_db();
 async function classRegulatoryTemplate(vesselId) {
   const db14 = await getDb();
   const vessel = vesselId.trim() ? await importVessel(db14, vesselId) : void 0;
-  const masters = await db14.select().from(masterLists).where(and46(
-    eq53(masterLists.isActive, true),
-    or17(isNull11(masterLists.isDeleted), eq53(masterLists.isDeleted, false))
+  const masters = await db14.select().from(masterLists).where(and45(
+    eq52(masterLists.isActive, true),
+    or17(isNull11(masterLists.isDeleted), eq52(masterLists.isDeleted, false))
   ));
   const workbook = new ExcelJS15.Workbook();
   const sheet = workbook.addWorksheet("Classification Regulatory");
@@ -101462,9 +101525,9 @@ data: ${JSON.stringify(data)}
 }));
 async function historyEntry(req) {
   const db14 = await getDb();
-  const [entry] = await db14.select().from(importHistory).where(and47(
-    eq54(importHistory.id, req.params.id),
-    eq54(importHistory.type, SECTION_H_IMPORT_TYPE)
+  const [entry] = await db14.select().from(importHistory).where(and46(
+    eq53(importHistory.id, req.params.id),
+    eq53(importHistory.type, SECTION_H_IMPORT_TYPE)
   ));
   if (!entry || !entry.vesselId) throw new NotFoundError("Import history not found.");
   await importVessel(db14, entry.vesselId);
@@ -101479,16 +101542,16 @@ router15.get(`${prefix}/history`, run(async (req, res) => {
   const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 50));
   const offset = Math.max(0, Number(req.query.offset) || 0);
   if (global) {
-    const rows2 = await db14.select().from(bulkImportHistory).where(and47(
-      req.query.moduleType === SECTION_H_IMPORT_TYPE ? eq54(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE) : void 0,
-      vesselId ? eq54(bulkImportHistory.vesselCode, vesselId) : void 0
+    const rows2 = await db14.select().from(bulkImportHistory).where(and46(
+      req.query.moduleType === SECTION_H_IMPORT_TYPE ? eq53(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE) : void 0,
+      vesselId ? eq53(bulkImportHistory.vesselCode, vesselId) : void 0
     )).orderBy(desc9(bulkImportHistory.uploadedAt));
     const filtered = req.query.status && req.query.status !== "all" ? rows2.filter((r) => r.status === req.query.status) : rows2;
     return res.json({ items: filtered.slice(offset, offset + limit), total: filtered.length });
   }
-  const rows = await db14.select().from(importHistory).where(and47(
-    eq54(importHistory.type, SECTION_H_IMPORT_TYPE),
-    eq54(importHistory.vesselId, vesselId)
+  const rows = await db14.select().from(importHistory).where(and46(
+    eq53(importHistory.type, SECTION_H_IMPORT_TYPE),
+    eq53(importHistory.vesselId, vesselId)
   )).orderBy(desc9(importHistory.startedAt));
   return res.json({ items: rows.slice(offset, offset + limit).map((row) => ({
     ...row,
@@ -101533,7 +101596,7 @@ router15.get(`${prefix}/history/:id/errors`, run(async (req, res) => {
   const db14 = await getDb();
   if (/^[0-9a-f-]{36}$/i.test(req.params.id)) {
     const entry = await historyEntry(req);
-    const errors = await db14.select().from(bulkImportErrors).where(eq54(bulkImportErrors.importUuid, entry.id));
+    const errors = await db14.select().from(bulkImportErrors).where(eq53(bulkImportErrors.importUuid, entry.id));
     return xlsx(
       res,
       await classRegulatoryErrorWorkbook(errors.map((e) => ({ row: e.rowNumber, errors: [e.errorDescription] }))),
@@ -101541,18 +101604,18 @@ router15.get(`${prefix}/history/:id/errors`, run(async (req, res) => {
     );
   }
   if (!/^\d+$/.test(req.params.id)) throw new NotFoundError("Import history not found.");
-  const [bulk] = await db14.select().from(bulkImportHistory).where(and47(
-    eq54(bulkImportHistory.id, Number(req.params.id)),
-    eq54(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE)
+  const [bulk] = await db14.select().from(bulkImportHistory).where(and46(
+    eq53(bulkImportHistory.id, Number(req.params.id)),
+    eq53(bulkImportHistory.moduleType, SECTION_H_IMPORT_TYPE)
   ));
   if (!bulk?.vesselCode) throw new NotFoundError("Import history not found.");
   await importVessel(db14, bulk.vesselCode);
-  return res.json(await db14.select().from(bulkImportErrors).where(eq54(bulkImportErrors.importUuid, bulk.biuuid)));
+  return res.json(await db14.select().from(bulkImportErrors).where(eq53(bulkImportErrors.importUuid, bulk.biuuid)));
 }));
 router15.get(`${prefix}/history/:id/:fileType`, run(async (req, res) => {
   const entry = await historyEntry(req);
   if (!["errors", "error-report", "error"].includes(req.params.fileType)) throw new NotFoundError("Unknown report.");
-  const errors = await (await getDb()).select().from(bulkImportErrors).where(eq54(bulkImportErrors.importUuid, entry.id));
+  const errors = await (await getDb()).select().from(bulkImportErrors).where(eq53(bulkImportErrors.importUuid, entry.id));
   return xlsx(
     res,
     await classRegulatoryErrorWorkbook(errors.map((e) => ({ row: e.rowNumber, errors: [e.errorDescription] }))),
@@ -102097,7 +102160,7 @@ init_db();
 init_schema();
 init_auth();
 import OpenAI from "openai";
-import { eq as eq55, and as and48 } from "drizzle-orm";
+import { eq as eq54, and as and47 } from "drizzle-orm";
 async function loadWorkOrders(vesselId) {
   const { getWorkOrdersWithComputedStatus: getWorkOrdersWithComputedStatus2 } = await Promise.resolve().then(() => (init_workOrderService2(), workOrderService_exports));
   return getWorkOrdersWithComputedStatus2(vesselId);
@@ -104197,7 +104260,7 @@ async function executeTool(toolName, args, storage2, access2) {
         let surveyAlerts = [];
         try {
           const db14 = await getDb();
-          const certData = await db14.select().from(vesselCertificateData).where(eq55(vesselCertificateData.vesselId, args.vesselId));
+          const certData = await db14.select().from(vesselCertificateData).where(eq54(vesselCertificateData.vesselId, args.vesselId));
           const certMasters = await db14.select().from(shipCertificatesMaster);
           const certMasterMap = new Map(certMasters.map((m) => [m.masterId, m]));
           for (const cert of certData) {
@@ -104225,8 +104288,8 @@ async function executeTool(toolName, args, storage2, access2) {
               });
             }
           }
-          const surveyData = await db14.select().from(vesselSurveyData).where(eq55(vesselSurveyData.vesselId, args.vesselId));
-          const surveyMasters = await db14.select().from(shipSurveysMaster).where(and48(eq55(shipSurveysMaster.isDeleted, false), eq55(shipSurveysMaster.isActive, true)));
+          const surveyData = await db14.select().from(vesselSurveyData).where(eq54(vesselSurveyData.vesselId, args.vesselId));
+          const surveyMasters = await db14.select().from(shipSurveysMaster).where(and47(eq54(shipSurveysMaster.isDeleted, false), eq54(shipSurveysMaster.isActive, true)));
           const surveyMasterMap = new Map(surveyMasters.map((m) => [m.masterId, m]));
           for (const survey of surveyData) {
             if (!survey.dueDate) continue;
@@ -104668,7 +104731,7 @@ init_externalApi();
 init_sync();
 init_completedWorkOrderDate();
 init_schema();
-import { sql as sql51, eq as eq56 } from "drizzle-orm";
+import { sql as sql51, eq as eq55 } from "drizzle-orm";
 function normalizeSourceDeletionState(value) {
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value === 1;
@@ -104685,7 +104748,7 @@ function getSourceDeletionState(entry) {
   return normalizeSourceDeletionState(entry?.is_deleted);
 }
 async function upsertMasterRecord(db14, table, id, insertValues, updateValues, isDeleted, stats) {
-  const existing = await db14.select({ id: table.id }).from(table).where(eq56(table.id, id)).limit(1);
+  const existing = await db14.select({ id: table.id }).from(table).where(eq55(table.id, id)).limit(1);
   await db14.insert(table).values(insertValues).onConflictDoUpdate({
     target: table.id,
     set: updateValues
@@ -105604,7 +105667,7 @@ async function repairRhTracking(req, res) {
         const storedNextDueReading = parseFloat(wo.nextDueReading || "0");
         if (storedNextDueReading !== correctNextDue) {
           if (!dryRun2) {
-            await db14.update(workOrders).set({ nextDueReading: correctNextDue.toString() }).where(eq56(workOrders.id, wo.id));
+            await db14.update(workOrders).set({ nextDueReading: correctNextDue.toString() }).where(eq55(workOrders.id, wo.id));
           }
           wosRepaired++;
           repairs.push({
@@ -105643,7 +105706,7 @@ async function repairRhTracking(req, res) {
         const storedNextDueReading = parseFloat(wo.nextDueReading || "0");
         if (storedNextDueReading !== jobLevelNextDue) {
           if (!dryRun2) {
-            await db14.update(workOrders).set({ nextDueReading: jobLevelNextDue.toString() }).where(eq56(workOrders.id, wo.id));
+            await db14.update(workOrders).set({ nextDueReading: jobLevelNextDue.toString() }).where(eq55(workOrders.id, wo.id));
           }
           wosRepaired++;
           repairs.push({
@@ -105664,7 +105727,7 @@ async function repairRhTracking(req, res) {
           await db14.update(jobs).set({
             lastDoneRH: jobLevelLastDone.toString(),
             nextDueRH: jobLevelNextDue.toString()
-          }).where(eq56(jobs.juuid, job.juuid));
+          }).where(eq55(jobs.juuid, job.juuid));
         }
         jobsRepaired++;
         repairs.push({
@@ -105713,6 +105776,7 @@ var routes_default19 = router20;
 // server/modules/access-control/routes.ts
 init_storage();
 init_auth();
+init_accessControlPolicy();
 import { Router as Router22 } from "express";
 
 // server/modules/access-control/controllers/viewModeController.ts
@@ -105721,10 +105785,10 @@ init_syncRole();
 // server/modules/access-control/repositories/viewModeRepository.ts
 init_db();
 init_schema();
-import { eq as eq57, and as and50, asc as asc11, sql as sql52 } from "drizzle-orm";
+import { eq as eq56, and as and49, asc as asc11, sql as sql52 } from "drizzle-orm";
 async function getActiveViewModes() {
   const db14 = await getDb();
-  return db14.select().from(viewModesMaster).where(and50(eq57(viewModesMaster.isDeleted, false), eq57(viewModesMaster.isActive, true))).orderBy(asc11(viewModesMaster.sortOrder), asc11(viewModesMaster.code));
+  return db14.select().from(viewModesMaster).where(and49(eq56(viewModesMaster.isDeleted, false), eq56(viewModesMaster.isActive, true))).orderBy(asc11(viewModesMaster.sortOrder), asc11(viewModesMaster.code));
 }
 async function getRolesWithMappings() {
   const db14 = await getDb();
@@ -105735,11 +105799,11 @@ async function getRolesWithMappings() {
     viewModeCode: roleViewModeMapping.viewModeCode
   }).from(admnRoleMaster).leftJoin(
     roleViewModeMapping,
-    and50(
+    and49(
       sql52`${roleViewModeMapping.roleRuid} = ${admnRoleMaster.ruid}::text`,
-      eq57(roleViewModeMapping.isDeleted, false)
+      eq56(roleViewModeMapping.isDeleted, false)
     )
-  ).where(and50(eq57(admnRoleMaster.isActive, true), eq57(admnRoleMaster.isDeleted, false))).orderBy(asc11(admnRoleMaster.roletype), asc11(admnRoleMaster.assignedRole));
+  ).where(and49(eq56(admnRoleMaster.isActive, true), eq56(admnRoleMaster.isDeleted, false))).orderBy(asc11(admnRoleMaster.roletype), asc11(admnRoleMaster.assignedRole));
   return rows;
 }
 async function getActiveRoleByTypeAndName(roletype, assignedRole) {
@@ -105749,11 +105813,11 @@ async function getActiveRoleByTypeAndName(roletype, assignedRole) {
     assignedRole: admnRoleMaster.assignedRole,
     roletype: admnRoleMaster.roletype
   }).from(admnRoleMaster).where(
-    and50(
-      eq57(admnRoleMaster.roletype, roletype),
-      eq57(admnRoleMaster.assignedRole, assignedRole),
-      eq57(admnRoleMaster.isActive, true),
-      eq57(admnRoleMaster.isDeleted, false)
+    and49(
+      eq56(admnRoleMaster.roletype, roletype),
+      eq56(admnRoleMaster.assignedRole, assignedRole),
+      eq56(admnRoleMaster.isActive, true),
+      eq56(admnRoleMaster.isDeleted, false)
     )
   ).limit(1);
   return rows[0];
@@ -105765,10 +105829,10 @@ async function getActiveRoleByRuid(roleRuid) {
     assignedRole: admnRoleMaster.assignedRole,
     roletype: admnRoleMaster.roletype
   }).from(admnRoleMaster).where(
-    and50(
+    and49(
       sql52`${admnRoleMaster.ruid}::text = ${roleRuid}`,
-      eq57(admnRoleMaster.isActive, true),
-      eq57(admnRoleMaster.isDeleted, false)
+      eq56(admnRoleMaster.isActive, true),
+      eq56(admnRoleMaster.isDeleted, false)
     )
   ).limit(1);
   return rows[0];
@@ -105776,7 +105840,7 @@ async function getActiveRoleByRuid(roleRuid) {
 async function getMappingByRoleRuid(roleRuid) {
   const db14 = await getDb();
   const rows = await db14.select().from(roleViewModeMapping).where(
-    and50(eq57(roleViewModeMapping.roleRuid, roleRuid), eq57(roleViewModeMapping.isDeleted, false))
+    and49(eq56(roleViewModeMapping.roleRuid, roleRuid), eq56(roleViewModeMapping.isDeleted, false))
   ).limit(1);
   return rows[0];
 }
@@ -105794,7 +105858,7 @@ async function upsertMapping(roleRuid, viewModeCode, updatedByUuid) {
 }
 async function softDeleteMapping(roleRuid, updatedByUuid) {
   const db14 = await getDb();
-  await db14.update(roleViewModeMapping).set({ isDeleted: true, updatedByUuid, updatedAt: /* @__PURE__ */ new Date() }).where(eq57(roleViewModeMapping.roleRuid, roleRuid));
+  await db14.update(roleViewModeMapping).set({ isDeleted: true, updatedByUuid, updatedAt: /* @__PURE__ */ new Date() }).where(eq56(roleViewModeMapping.roleRuid, roleRuid));
 }
 
 // server/modules/access-control/services/viewModeService.ts
@@ -105980,6 +106044,10 @@ router21.put("/admin/access-control/:roleRuid", requirePMSAdmin, async (req, res
     if (!Array.isArray(permissions)) {
       return res.status(400).json({ error: "permissions must be an array" });
     }
+    const viewOnlyMuids = new Set(
+      (await storage.getActiveMenuItems()).filter((m) => isViewOnlyMenuName(m.name)).map((m) => m.muid)
+    );
+    const grants = normalizeViewOnlyGrants(permissions, viewOnlyMuids);
     const normGrant = (p) => ({
       menuMuid: p.menuMuid,
       canView: p.canView ?? false,
@@ -105992,9 +106060,9 @@ router21.put("/admin/access-control/:roleRuid", requirePMSAdmin, async (req, res
       beforeGrants = (await storage.getRoleMenuPermissions(roleRuid)).map(normGrant);
     } catch {
     }
-    const result = await storage.saveRoleMenuPermissions(roleRuid, permissions);
+    const result = await storage.saveRoleMenuPermissions(roleRuid, grants);
     try {
-      const afterGrants = permissions.map(normGrant);
+      const afterGrants = grants.map(normGrant);
       const beforeByMenu = {};
       beforeGrants.forEach((g) => {
         beforeByMenu[g.menuMuid] = g;
@@ -108209,21 +108277,21 @@ init_permissions();
 // server/modules/noon-report/repositories/noonReportRepository.ts
 init_db();
 init_schema();
-import { eq as eq61, and as and53, desc as desc10 } from "drizzle-orm";
+import { eq as eq60, and as and52, desc as desc10 } from "drizzle-orm";
 async function getNoonReports(filters) {
   const db14 = await getDb();
   let query = db14.select().from(nrNoonReports).orderBy(desc10(nrNoonReports.reportDate));
   const conditions = [];
-  if (filters.vesselId) conditions.push(eq61(nrNoonReports.vesselId, filters.vesselId));
-  if (filters.status) conditions.push(eq61(nrNoonReports.status, filters.status));
+  if (filters.vesselId) conditions.push(eq60(nrNoonReports.vesselId, filters.vesselId));
+  if (filters.status) conditions.push(eq60(nrNoonReports.status, filters.status));
   if (conditions.length > 0) {
-    return db14.select().from(nrNoonReports).where(and53(...conditions)).orderBy(desc10(nrNoonReports.reportDate)).limit(filters.limit || 100);
+    return db14.select().from(nrNoonReports).where(and52(...conditions)).orderBy(desc10(nrNoonReports.reportDate)).limit(filters.limit || 100);
   }
   return db14.select().from(nrNoonReports).orderBy(desc10(nrNoonReports.reportDate)).limit(filters.limit || 100);
 }
 async function getNoonReportById(id) {
   const db14 = await getDb();
-  const result = await db14.select().from(nrNoonReports).where(eq61(nrNoonReports.id, id)).limit(1);
+  const result = await db14.select().from(nrNoonReports).where(eq60(nrNoonReports.id, id)).limit(1);
   return result[0] || null;
 }
 async function createNoonReport(data) {
@@ -108236,7 +108304,7 @@ async function createNoonReport(data) {
 }
 async function updateNoonReport(id, data) {
   const db14 = await getDb();
-  const result = await db14.update(nrNoonReports).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq61(nrNoonReports.id, id)).returning();
+  const result = await db14.update(nrNoonReports).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq60(nrNoonReports.id, id)).returning();
   return result[0];
 }
 async function submitNoonReport(id, submittedBy) {
@@ -108246,27 +108314,27 @@ async function submitNoonReport(id, submittedBy) {
     submittedAt: /* @__PURE__ */ new Date(),
     submittedBy,
     updatedAt: /* @__PURE__ */ new Date()
-  }).where(eq61(nrNoonReports.id, id)).returning();
+  }).where(eq60(nrNoonReports.id, id)).returning();
   return result[0];
 }
 async function deleteNoonReport(id) {
   const db14 = await getDb();
-  await db14.delete(nrNoonReports).where(and53(eq61(nrNoonReports.id, id), eq61(nrNoonReports.status, "draft")));
+  await db14.delete(nrNoonReports).where(and52(eq60(nrNoonReports.id, id), eq60(nrNoonReports.status, "draft")));
 }
 async function saveDraft(id, data) {
   const db14 = await getDb();
-  const result = await db14.update(nrNoonReports).set({ ...data, draftSavedAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq61(nrNoonReports.id, id)).returning();
+  const result = await db14.update(nrNoonReports).set({ ...data, draftSavedAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq60(nrNoonReports.id, id)).returning();
   return result[0];
 }
 async function getFuelRobByVessel(vesselId) {
   const db14 = await getDb();
-  return db14.select().from(nrFuelRob).where(eq61(nrFuelRob.vesselId, vesselId));
+  return db14.select().from(nrFuelRob).where(eq60(nrFuelRob.vesselId, vesselId));
 }
 async function upsertFuelRob(vesselId, fuelType, currentRob, reportId) {
   const db14 = await getDb();
-  const existing = await db14.select().from(nrFuelRob).where(and53(eq61(nrFuelRob.vesselId, vesselId), eq61(nrFuelRob.fuelType, fuelType))).limit(1);
+  const existing = await db14.select().from(nrFuelRob).where(and52(eq60(nrFuelRob.vesselId, vesselId), eq60(nrFuelRob.fuelType, fuelType))).limit(1);
   if (existing.length > 0) {
-    await db14.update(nrFuelRob).set({ currentRob: String(currentRob), updatedAt: /* @__PURE__ */ new Date(), lastReportId: reportId }).where(and53(eq61(nrFuelRob.vesselId, vesselId), eq61(nrFuelRob.fuelType, fuelType)));
+    await db14.update(nrFuelRob).set({ currentRob: String(currentRob), updatedAt: /* @__PURE__ */ new Date(), lastReportId: reportId }).where(and52(eq60(nrFuelRob.vesselId, vesselId), eq60(nrFuelRob.fuelType, fuelType)));
   } else {
     await db14.insert(nrFuelRob).values({
       vesselId,
@@ -108278,23 +108346,23 @@ async function upsertFuelRob(vesselId, fuelType, currentRob, reportId) {
 }
 async function getLastNReports(vesselId, n) {
   const db14 = await getDb();
-  return db14.select().from(nrNoonReports).where(and53(eq61(nrNoonReports.vesselId, vesselId), eq61(nrNoonReports.status, "submitted"))).orderBy(desc10(nrNoonReports.reportDate)).limit(n);
+  return db14.select().from(nrNoonReports).where(and52(eq60(nrNoonReports.vesselId, vesselId), eq60(nrNoonReports.status, "submitted"))).orderBy(desc10(nrNoonReports.reportDate)).limit(n);
 }
 
 // server/modules/noon-report/services/noonReportService.ts
 init_db();
 init_schema();
-import { eq as eq65, and as and56, desc as desc13, asc as asc12, isNull as isNull13, count as count2 } from "drizzle-orm";
+import { eq as eq64, and as and55, desc as desc13, asc as asc12, isNull as isNull13, count as count2 } from "drizzle-orm";
 
 // server/modules/noon-report/services/calculationEngine.ts
 init_db();
 init_schema();
-import { eq as eq64, and as and55, desc as desc12, gte as gte6, lte as lte3 } from "drizzle-orm";
+import { eq as eq63, and as and54, desc as desc12, gte as gte6, lte as lte3 } from "drizzle-orm";
 
 // server/modules/noon-report/utils/existingDataAdapter.ts
 init_db();
 init_schema();
-import { eq as eq62, sql as sql54 } from "drizzle-orm";
+import { eq as eq61, sql as sql54 } from "drizzle-orm";
 async function getVesselById(vesselId) {
   const db14 = await getDb();
   const result = await db14.execute(
@@ -108324,7 +108392,7 @@ async function getVesselDwt(vesselId) {
 init_fuelConversionFactors();
 async function adjustRobForBunker(vesselId, fuelType, deltaMt) {
   const db14 = await getDb();
-  const rows = await db14.select().from(nrFuelRob).where(and55(eq64(nrFuelRob.vesselId, vesselId), eq64(nrFuelRob.fuelType, fuelType))).limit(1);
+  const rows = await db14.select().from(nrFuelRob).where(and54(eq63(nrFuelRob.vesselId, vesselId), eq63(nrFuelRob.fuelType, fuelType))).limit(1);
   if (rows.length === 0) {
     const newRob = Math.max(0, deltaMt);
     await db14.insert(nrFuelRob).values({
@@ -108336,7 +108404,7 @@ async function adjustRobForBunker(vesselId, fuelType, deltaMt) {
   } else {
     const current = Number(rows[0].currentRob) || 0;
     const updated = Math.max(0, current + deltaMt);
-    await db14.update(nrFuelRob).set({ currentRob: String(updated), updatedAt: /* @__PURE__ */ new Date() }).where(and55(eq64(nrFuelRob.vesselId, vesselId), eq64(nrFuelRob.fuelType, fuelType)));
+    await db14.update(nrFuelRob).set({ currentRob: String(updated), updatedAt: /* @__PURE__ */ new Date() }).where(and54(eq63(nrFuelRob.vesselId, vesselId), eq63(nrFuelRob.fuelType, fuelType)));
   }
 }
 var PHASE1_STEPS = ["rollingAverages", "ciiTracking", "eeoi"];
@@ -108381,7 +108449,7 @@ async function computeRollingAveragesAndEndurance(report) {
     const cons3 = last3.map((r) => getReportConsumption(r, fuelType)).filter((v) => v !== null);
     const avg7Day = cons7.length > 0 ? cons7.reduce((a, b) => a + b, 0) / cons7.length : null;
     const avg3Day = cons3.length > 0 ? cons3.reduce((a, b) => a + b, 0) / cons3.length : null;
-    const robRows = await db14.select().from(nrFuelRob).where(and55(eq64(nrFuelRob.vesselId, report.vesselId), eq64(nrFuelRob.fuelType, fuelType))).limit(1);
+    const robRows = await db14.select().from(nrFuelRob).where(and54(eq63(nrFuelRob.vesselId, report.vesselId), eq63(nrFuelRob.fuelType, fuelType))).limit(1);
     const robRow = robRows[0] ?? null;
     const currentRob = robRow !== null ? Math.max(0, toNum3(robRow.currentRob) ?? 0) : null;
     let enduranceDays = null;
@@ -108397,7 +108465,7 @@ async function computeRollingAveragesAndEndurance(report) {
         avg7Day: avg7Day !== null ? String(avg7Day) : null,
         enduranceDays: enduranceDays !== null ? String(enduranceDays) : null,
         enduranceNm: enduranceNM !== null ? String(enduranceNM) : null
-      }).where(and55(eq64(nrFuelRob.vesselId, report.vesselId), eq64(nrFuelRob.fuelType, fuelType)));
+      }).where(and54(eq63(nrFuelRob.vesselId, report.vesselId), eq63(nrFuelRob.fuelType, fuelType)));
     } else if (avg7Day !== null) {
       await db14.insert(nrFuelRob).values({
         vesselId: report.vesselId,
@@ -108418,9 +108486,9 @@ async function computeCiiTracking(report) {
   const yearStart = `${year2}-01-01`;
   const yearEnd = `${year2}-12-31`;
   const yearReports = await db14.select().from(nrNoonReports).where(
-    and55(
-      eq64(nrNoonReports.vesselId, report.vesselId),
-      eq64(nrNoonReports.status, "submitted"),
+    and54(
+      eq63(nrNoonReports.vesselId, report.vesselId),
+      eq63(nrNoonReports.status, "submitted"),
       gte6(nrNoonReports.reportDate, yearStart),
       lte3(nrNoonReports.reportDate, yearEnd)
     )
@@ -108447,7 +108515,7 @@ async function computeCiiTracking(report) {
     const refLine = computeCiiRefLine(dwt);
     ciiRating = assignCiiRating(aer, refLine);
   }
-  const existing = await db14.select().from(nrCiiTracking).where(and55(eq64(nrCiiTracking.vesselId, report.vesselId), eq64(nrCiiTracking.year, year2))).limit(1);
+  const existing = await db14.select().from(nrCiiTracking).where(and54(eq63(nrCiiTracking.vesselId, report.vesselId), eq63(nrCiiTracking.year, year2))).limit(1);
   const previousCiiRating = existing[0]?.ciiRating ?? null;
   if (existing.length > 0) {
     await db14.update(nrCiiTracking).set({
@@ -108458,7 +108526,7 @@ async function computeCiiTracking(report) {
       previousCiiRating,
       // store old rating before overwriting
       updatedAt: /* @__PURE__ */ new Date()
-    }).where(and55(eq64(nrCiiTracking.vesselId, report.vesselId), eq64(nrCiiTracking.year, year2)));
+    }).where(and54(eq63(nrCiiTracking.vesselId, report.vesselId), eq63(nrCiiTracking.year, year2)));
   } else {
     await db14.insert(nrCiiTracking).values({
       vesselId: report.vesselId,
@@ -108489,9 +108557,9 @@ async function computeEeoi(report) {
     }
   }
   const eeoi = totalCo2Mt / (cargoMt * distanceSailed);
-  const existing = await db14.select().from(nrVoyageLegs).where(and55(eq64(nrVoyageLegs.vesselId, report.vesselId), eq64(nrVoyageLegs.voyageNo, voyageNo))).limit(1);
+  const existing = await db14.select().from(nrVoyageLegs).where(and54(eq63(nrVoyageLegs.vesselId, report.vesselId), eq63(nrVoyageLegs.voyageNo, voyageNo))).limit(1);
   if (existing.length > 0) {
-    await db14.update(nrVoyageLegs).set({ eeoi: String(eeoi), updatedAt: /* @__PURE__ */ new Date() }).where(eq64(nrVoyageLegs.id, existing[0].id));
+    await db14.update(nrVoyageLegs).set({ eeoi: String(eeoi), updatedAt: /* @__PURE__ */ new Date() }).where(eq63(nrVoyageLegs.id, existing[0].id));
   } else {
     await db14.insert(nrVoyageLegs).values({
       vesselId: report.vesselId,
@@ -108518,7 +108586,7 @@ function getReportConsumption(report, fuelType) {
 }
 async function getLastNSubmitted(vesselId, n) {
   const db14 = await getDb();
-  return db14.select().from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(desc12(nrNoonReports.reportDate)).limit(n);
+  return db14.select().from(nrNoonReports).where(and54(eq63(nrNoonReports.vesselId, vesselId), eq63(nrNoonReports.status, "submitted"))).orderBy(desc12(nrNoonReports.reportDate)).limit(n);
 }
 function toNum3(val) {
   if (val === null || val === void 0 || val === "") return null;
@@ -108591,7 +108659,7 @@ async function updateFuelRobFromReport(report) {
 }
 async function getFuelDashboard(vesselId) {
   const db14 = await getDb();
-  const robRecords = await db14.select().from(nrFuelRob).where(eq65(nrFuelRob.vesselId, vesselId));
+  const robRecords = await db14.select().from(nrFuelRob).where(eq64(nrFuelRob.vesselId, vesselId));
   const robByFuelType = {};
   const enduranceDaysByFuel = {};
   const avg7DayByFuel = {};
@@ -108622,11 +108690,11 @@ async function getFuelDashboard(vesselId) {
     recommendedBunker = minBunkerToNextPort * (1 + BUNKER_SAFETY_MARGIN_PCT / 100);
   }
   const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
-  const ciiRows = await db14.select().from(nrCiiTracking).where(and56(eq65(nrCiiTracking.vesselId, vesselId), eq65(nrCiiTracking.year, currentYear))).limit(1);
+  const ciiRows = await db14.select().from(nrCiiTracking).where(and55(eq64(nrCiiTracking.vesselId, vesselId), eq64(nrCiiTracking.year, currentYear))).limit(1);
   const ciiTracking = ciiRows[0] ?? null;
   const dwt = await getVesselDwt(vesselId);
   const ciiRefLine = dwt !== null ? computeCiiRefLine(dwt) : null;
-  const last30Raw = await db14.select().from(nrNoonReports).where(and56(eq65(nrNoonReports.vesselId, vesselId), eq65(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(30);
+  const last30Raw = await db14.select().from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(30);
   const last30 = [...last30Raw].reverse().map((r) => {
     const hfo = toNum4(r.hfoConsumption) ?? 0;
     const lsmgo = toNum4(r.lsmgoConsumption) ?? 0;
@@ -108656,7 +108724,7 @@ async function getFuelDashboard(vesselId) {
     vlsfoConsumption: nrNoonReports.vlsfoConsumption,
     lpgConsumption: nrNoonReports.lpgConsumption,
     reportDate: nrNoonReports.reportDate
-  }).from(nrNoonReports).where(and56(eq65(nrNoonReports.vesselId, vesselId), eq65(nrNoonReports.status, "submitted"))).orderBy(asc12(nrNoonReports.reportDate));
+  }).from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(asc12(nrNoonReports.reportDate));
   const speedConsumptionData = allReports.flatMap((r) => {
     const speed = toNum4(r.speed);
     if (speed === null) return [];
@@ -108690,7 +108758,7 @@ async function getVesselKPIs(vesselId) {
 }
 async function getActiveAlerts(vesselId) {
   const db14 = await getDb();
-  return db14.select().from(nrAlerts).where(and56(eq65(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt))).orderBy(desc13(nrAlerts.createdAt));
+  return db14.select().from(nrAlerts).where(and55(eq64(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt))).orderBy(desc13(nrAlerts.createdAt));
 }
 async function getAllAlerts(vesselId, page4, limit) {
   const db14 = await getDb();
@@ -108698,8 +108766,8 @@ async function getAllAlerts(vesselId, page4, limit) {
   const safePage = Math.max(1, page4);
   const offset = (safePage - 1) * safeLimit;
   const [data, totalRows] = await Promise.all([
-    db14.select().from(nrAlerts).where(eq65(nrAlerts.vesselId, vesselId)).orderBy(desc13(nrAlerts.createdAt)).limit(safeLimit).offset(offset),
-    db14.select({ total: count2() }).from(nrAlerts).where(eq65(nrAlerts.vesselId, vesselId))
+    db14.select().from(nrAlerts).where(eq64(nrAlerts.vesselId, vesselId)).orderBy(desc13(nrAlerts.createdAt)).limit(safeLimit).offset(offset),
+    db14.select({ total: count2() }).from(nrAlerts).where(eq64(nrAlerts.vesselId, vesselId))
   ]);
   const total = totalRows[0]?.total ?? 0;
   return {
@@ -108712,28 +108780,28 @@ async function getAllAlerts(vesselId, page4, limit) {
 }
 async function getActiveAlertCount(vesselId) {
   const db14 = await getDb();
-  const rows = await db14.select({ total: count2() }).from(nrAlerts).where(and56(eq65(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
+  const rows = await db14.select({ total: count2() }).from(nrAlerts).where(and55(eq64(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
   return rows[0]?.total ?? 0;
 }
 async function acknowledgeAlert(alertId, acknowledgedBy) {
   const db14 = await getDb();
-  const existing = await db14.select({ id: nrAlerts.id }).from(nrAlerts).where(eq65(nrAlerts.id, alertId)).limit(1);
+  const existing = await db14.select({ id: nrAlerts.id }).from(nrAlerts).where(eq64(nrAlerts.id, alertId)).limit(1);
   if (existing.length === 0) return null;
-  const updated = await db14.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy }).where(eq65(nrAlerts.id, alertId)).returning();
+  const updated = await db14.update(nrAlerts).set({ acknowledgedAt: /* @__PURE__ */ new Date(), acknowledgedBy }).where(eq64(nrAlerts.id, alertId)).returning();
   return updated[0] ?? null;
 }
 async function getFleetSummary(vesselIds) {
   const db14 = await getDb();
   const results = [];
   for (const vesselId of vesselIds) {
-    const latestReports = await db14.select().from(nrNoonReports).where(and56(eq65(nrNoonReports.vesselId, vesselId), eq65(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(1);
+    const latestReports = await db14.select().from(nrNoonReports).where(and55(eq64(nrNoonReports.vesselId, vesselId), eq64(nrNoonReports.status, "submitted"))).orderBy(desc13(nrNoonReports.reportDate)).limit(1);
     const latest = latestReports[0] ?? null;
-    const allReports = await db14.select().from(nrNoonReports).where(eq65(nrNoonReports.vesselId, vesselId));
+    const allReports = await db14.select().from(nrNoonReports).where(eq64(nrNoonReports.vesselId, vesselId));
     const totalReports = allReports.length;
     const submittedReports = allReports.filter((r) => r.status === "submitted").length;
-    const alertRows = await db14.select({ total: count2() }).from(nrAlerts).where(and56(eq65(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
+    const alertRows = await db14.select({ total: count2() }).from(nrAlerts).where(and55(eq64(nrAlerts.vesselId, vesselId), isNull13(nrAlerts.acknowledgedAt)));
     const activeAlerts = alertRows[0]?.total ?? 0;
-    const robRows = await db14.select().from(nrFuelRob).where(eq65(nrFuelRob.vesselId, vesselId));
+    const robRows = await db14.select().from(nrFuelRob).where(eq64(nrFuelRob.vesselId, vesselId));
     const totalHfoRob = toNum4(robRows.find((r) => r.fuelType === "HFO")?.currentRob) ?? 0;
     const totalAllRob = robRows.reduce((acc, r) => acc + (toNum4(r.currentRob) ?? 0), 0);
     const avg7Day = robRows.reduce((acc, r) => acc + (toNum4(r.avg7Day) ?? 0), 0) || null;
@@ -108772,16 +108840,16 @@ function round4(n) {
 // server/modules/noon-report/repositories/bunkerRepository.ts
 init_db();
 init_schema();
-import { eq as eq66, and as and57, desc as desc14, sum } from "drizzle-orm";
+import { eq as eq65, and as and56, desc as desc14, sum } from "drizzle-orm";
 async function getBunkerRecords(filters) {
   const db14 = await getDb();
-  const conditions = [eq66(nrBunkerRecords.vesselId, filters.vesselId)];
-  if (filters.voyageNo) conditions.push(eq66(nrBunkerRecords.voyageNo, filters.voyageNo));
-  return db14.select().from(nrBunkerRecords).where(and57(...conditions)).orderBy(desc14(nrBunkerRecords.bunkeredDate));
+  const conditions = [eq65(nrBunkerRecords.vesselId, filters.vesselId)];
+  if (filters.voyageNo) conditions.push(eq65(nrBunkerRecords.voyageNo, filters.voyageNo));
+  return db14.select().from(nrBunkerRecords).where(and56(...conditions)).orderBy(desc14(nrBunkerRecords.bunkeredDate));
 }
 async function getBunkerRecordById(id) {
   const db14 = await getDb();
-  const rows = await db14.select().from(nrBunkerRecords).where(eq66(nrBunkerRecords.id, id)).limit(1);
+  const rows = await db14.select().from(nrBunkerRecords).where(eq65(nrBunkerRecords.id, id)).limit(1);
   return rows[0] ?? null;
 }
 async function createBunkerRecord(data) {
@@ -108791,22 +108859,22 @@ async function createBunkerRecord(data) {
 }
 async function updateBunkerRecord(id, data) {
   const db14 = await getDb();
-  const rows = await db14.update(nrBunkerRecords).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq66(nrBunkerRecords.id, id)).returning();
+  const rows = await db14.update(nrBunkerRecords).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where(eq65(nrBunkerRecords.id, id)).returning();
   return rows[0] ?? null;
 }
 async function deleteBunkerRecord(id) {
   const db14 = await getDb();
-  await db14.delete(nrBunkerRecords).where(eq66(nrBunkerRecords.id, id));
+  await db14.delete(nrBunkerRecords).where(eq65(nrBunkerRecords.id, id));
 }
 async function getBunkerCostSummary(vesselId, voyageNo) {
   const db14 = await getDb();
-  const conditions = [eq66(nrBunkerRecords.vesselId, vesselId)];
-  if (voyageNo) conditions.push(eq66(nrBunkerRecords.voyageNo, voyageNo));
+  const conditions = [eq65(nrBunkerRecords.vesselId, vesselId)];
+  if (voyageNo) conditions.push(eq65(nrBunkerRecords.voyageNo, voyageNo));
   const rows = await db14.select({
     fuelType: nrBunkerRecords.fuelType,
     totalQuantityMt: sum(nrBunkerRecords.quantityMt),
     totalCost: sum(nrBunkerRecords.totalCost)
-  }).from(nrBunkerRecords).where(and57(...conditions)).groupBy(nrBunkerRecords.fuelType);
+  }).from(nrBunkerRecords).where(and56(...conditions)).groupBy(nrBunkerRecords.fuelType);
   return rows.map((r) => ({
     fuelType: r.fuelType,
     totalQuantityMt: r.totalQuantityMt ?? "0",
@@ -109321,7 +109389,7 @@ init_middleware();
 init_auth();
 init_permissions();
 import { Router as Router30 } from "express";
-import { and as and60, desc as desc15, eq as eq71, isNull as isNull14 } from "drizzle-orm";
+import { and as and59, desc as desc15, eq as eq70, isNull as isNull14 } from "drizzle-orm";
 
 // server/modules/approvals/approvalDiagnosticsController.ts
 init_permissions();
@@ -109336,7 +109404,7 @@ init_approvalNotifier();
 init_schema();
 init_postgresClient();
 init_asyncLocalStorage();
-import { and as and59, eq as eq69 } from "drizzle-orm";
+import { and as and58, eq as eq68 } from "drizzle-orm";
 var db9 = () => {
   const ctx = getCurrentTenantContext();
   return ctx ? ctx.db : getPostgresClient().db;
@@ -109349,7 +109417,7 @@ async function listSubmittedChangeRequests() {
     targetType: changeRequest.targetType,
     targetId: changeRequest.targetId,
     vesselId: changeRequest.vesselId
-  }).from(changeRequest).where(eq69(changeRequest.status, "submitted"));
+  }).from(changeRequest).where(eq68(changeRequest.status, "submitted"));
 }
 async function listWorkOrdersAwaitingApproval() {
   return db9().select({
@@ -109358,7 +109426,7 @@ async function listWorkOrdersAwaitingApproval() {
     workOrderNo: workOrders.workOrderNo,
     jobTitle: workOrders.jobTitle,
     vesselId: workOrders.vesselId
-  }).from(workOrders).where(eq69(workOrders.status, "Awaiting Office Approval"));
+  }).from(workOrders).where(eq68(workOrders.status, "Awaiting Office Approval"));
 }
 async function listOpenApprovalDefects() {
   const rows = await db9().select({
@@ -109374,7 +109442,7 @@ async function listOpenApprovalDefects() {
   return rows.filter((r) => r.isDeleted !== true);
 }
 async function listActiveVessels() {
-  return db9().select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and59(eq69(vessels.isActive, true), eq69(vessels.isDeleted, false)));
+  return db9().select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and58(eq68(vessels.isActive, true), eq68(vessels.isDeleted, false)));
 }
 
 // server/modules/approvals/approvalDiagnosticsService.ts
@@ -109571,7 +109639,7 @@ init_notificationSchema();
 init_schema();
 init_postgresClient();
 init_asyncLocalStorage();
-import { eq as eq70 } from "drizzle-orm";
+import { eq as eq69 } from "drizzle-orm";
 var db10 = () => {
   const ctx = getCurrentTenantContext();
   return ctx ? ctx.db : getPostgresClient().db;
@@ -109579,7 +109647,7 @@ var db10 = () => {
 async function setApprovalEmailEnabled(enabled, actor4) {
   const before = (await db10().select({ id: companyApprovalSettings.id }).from(companyApprovalSettings).limit(1))[0];
   if (before) {
-    await db10().update(companyApprovalSettings).set({ approvalEmailEnabled: enabled, updatedBy: actor4, updatedAt: /* @__PURE__ */ new Date() }).where(eq70(companyApprovalSettings.id, before.id));
+    await db10().update(companyApprovalSettings).set({ approvalEmailEnabled: enabled, updatedBy: actor4, updatedAt: /* @__PURE__ */ new Date() }).where(eq69(companyApprovalSettings.id, before.id));
   } else {
     await db10().insert(companyApprovalSettings).values({ singletonKey: "ACTIVE", approvalEmailEnabled: enabled, updatedBy: actor4 });
   }
@@ -109601,7 +109669,7 @@ router29.get("/approvals/config", asyncHandler(async (_req, res) => {
 router29.get("/approvals/notifications", asyncHandler(async (req, res) => {
   const userUuid = me(req);
   const unreadOnly = String(req.query.unread ?? "") === "1";
-  const where = unreadOnly ? and60(eq71(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)) : eq71(approvalNotifications.userUuid, userUuid);
+  const where = unreadOnly ? and59(eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)) : eq70(approvalNotifications.userUuid, userUuid);
   const rows = await db11().select().from(approvalNotifications).where(where).orderBy(desc15(approvalNotifications.createdAt)).limit(50);
   res.json(rows);
 }));
@@ -109642,17 +109710,17 @@ router29.post("/approvals/withdrawals", asyncHandler(createWithdrawal));
 router29.get("/approvals/withdrawals", asyncHandler(listWithdrawals2));
 router29.get("/approvals/notifications/count", asyncHandler(async (req, res) => {
   const userUuid = me(req);
-  const rows = await db11().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and60(eq71(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)));
+  const rows = await db11().select({ id: approvalNotifications.id }).from(approvalNotifications).where(and59(eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt)));
   res.json({ count: rows.length });
 }));
 router29.patch("/approvals/notifications/:anuuid/read", asyncHandler(async (req, res) => {
   const userUuid = me(req);
-  const updated = await db11().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and60(eq71(approvalNotifications.anuuid, req.params.anuuid), eq71(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
+  const updated = await db11().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and59(eq70(approvalNotifications.anuuid, req.params.anuuid), eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
   res.json({ success: true, updated: updated.length });
 }));
 router29.post("/approvals/notifications/read-all", asyncHandler(async (req, res) => {
   const userUuid = me(req);
-  const updated = await db11().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and60(eq71(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
+  const updated = await db11().update(approvalNotifications).set({ readAt: /* @__PURE__ */ new Date() }).where(and59(eq70(approvalNotifications.userUuid, userUuid), isNull14(approvalNotifications.readAt))).returning({ anuuid: approvalNotifications.anuuid });
   res.json({ success: true, updated: updated.length });
 }));
 var routes_default28 = router29;
@@ -109741,7 +109809,7 @@ init_masterUserRepository();
 // server/modules/forms-master/repositories/formsMasterRepository.ts
 init_schema();
 init_storage();
-import { and as and61, asc as asc13, desc as desc16, eq as eq72, ilike as ilike4, or as or18, sql as sql56, count as count3 } from "drizzle-orm";
+import { and as and60, asc as asc13, desc as desc16, eq as eq71, ilike as ilike4, or as or18, sql as sql56, count as count3 } from "drizzle-orm";
 import { v4 as uuid4, v5 } from "uuid";
 
 // shared/certificates/companyGroupLabels.ts
@@ -109814,30 +109882,30 @@ async function record(tx, table, identity, before, after, actor4, action, outbou
   }
 }
 async function activeGroup(tx, id) {
-  const [row] = await tx.select().from(pmsFormGroups).where(eq72(pmsFormGroups.fguuid, id));
+  const [row] = await tx.select().from(pmsFormGroups).where(eq71(pmsFormGroups.fguuid, id));
   if (!row || row.isDeleted) catalogueError("Select an active Group", 400);
   return row;
 }
 async function activeParents(tx, groupUuid, categoryUuid) {
   const group = await activeGroup(tx, groupUuid);
-  const [category] = await tx.select().from(pmsFormCategories).where(eq72(pmsFormCategories.fcuuid, categoryUuid));
+  const [category] = await tx.select().from(pmsFormCategories).where(eq71(pmsFormCategories.fcuuid, categoryUuid));
   if (!category || category.isDeleted || category.groupUuid !== groupUuid)
     catalogueError("Select an active Category belonging to the selected Group", 400);
   return { group, category };
 }
 async function lookupApproverRoles(conn) {
   const db14 = conn ?? await storage.getFormsMasterDatabase();
-  const query = db14.select({ ruid: admnRoleMaster.ruid, assignedRole: admnRoleMaster.assignedRole }).from(admnRoleMaster).where(and61(eq72(admnRoleMaster.isActive, true), sql56`coalesce(${admnRoleMaster.isDeleted}, false) = false`)).orderBy(asc13(admnRoleMaster.assignedRole));
+  const query = db14.select({ ruid: admnRoleMaster.ruid, assignedRole: admnRoleMaster.assignedRole }).from(admnRoleMaster).where(and60(eq71(admnRoleMaster.isActive, true), sql56`coalesce(${admnRoleMaster.isDeleted}, false) = false`)).orderBy(asc13(admnRoleMaster.assignedRole));
   return conn ? query.for("share") : query;
 }
 async function listGroups4(showDeleted = false) {
-  return (await storage.getFormsMasterDatabase()).select().from(pmsFormGroups).where(showDeleted ? void 0 : eq72(pmsFormGroups.isDeleted, false)).orderBy(asc13(pmsFormGroups.displayOrder), asc13(pmsFormGroups.groupCode));
+  return (await storage.getFormsMasterDatabase()).select().from(pmsFormGroups).where(showDeleted ? void 0 : eq71(pmsFormGroups.isDeleted, false)).orderBy(asc13(pmsFormGroups.displayOrder), asc13(pmsFormGroups.groupCode));
 }
 async function listCategories(groupUuid, showDeleted = false) {
-  return (await storage.getFormsMasterDatabase()).select().from(pmsFormCategories).where(and61(groupUuid ? eq72(pmsFormCategories.groupUuid, groupUuid) : void 0, showDeleted ? void 0 : eq72(pmsFormCategories.isDeleted, false))).orderBy(asc13(pmsFormCategories.displayOrder), asc13(pmsFormCategories.categoryNo));
+  return (await storage.getFormsMasterDatabase()).select().from(pmsFormCategories).where(and60(groupUuid ? eq71(pmsFormCategories.groupUuid, groupUuid) : void 0, showDeleted ? void 0 : eq71(pmsFormCategories.isDeleted, false))).orderBy(asc13(pmsFormCategories.displayOrder), asc13(pmsFormCategories.categoryNo));
 }
 async function listVessels() {
-  return (await storage.getFormsMasterDatabase()).select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and61(eq72(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).orderBy(asc13(vessels.name));
+  return (await storage.getFormsMasterDatabase()).select({ vuuid: vessels.vuuid, name: vessels.name }).from(vessels).where(and60(eq71(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).orderBy(asc13(vessels.name));
 }
 var selection = {
   fmuuid: pmsFormsMaster.fmuuid,
@@ -109867,15 +109935,15 @@ var selection = {
 async function listRecords(input) {
   const db14 = await storage.getFormsMasterDatabase();
   const search = `%${input.search.replace(/[\\%_]/g, "\\$&")}%`;
-  const condition = and61(
-    input.showDeleted === "true" ? void 0 : eq72(pmsFormsMaster.isDeleted, false),
+  const condition = and60(
+    input.showDeleted === "true" ? void 0 : eq71(pmsFormsMaster.isDeleted, false),
     input.search ? or18(ilike4(pmsFormsMaster.formId, search), ilike4(pmsFormsMaster.formName, search), ilike4(pmsFormsMaster.companyFormName, search), ilike4(pmsFormGroups.groupName, search), ilike4(pmsFormGroups.groupCode, search), ilike4(pmsFormCategories.categoryName, search)) : void 0,
-    input.groupUuid ? eq72(pmsFormsMaster.groupUuid, input.groupUuid) : void 0,
-    input.categoryUuid ? eq72(pmsFormsMaster.categoryUuid, input.categoryUuid) : void 0,
-    input.scope ? eq72(pmsFormsMaster.scope, input.scope) : void 0,
-    input.vesselId ? eq72(pmsFormsMaster.vesselId, input.vesselId) : void 0,
-    input.pre ? eq72(pmsFormsMaster.woPreApproval, input.pre === "true") : void 0,
-    input.post ? eq72(pmsFormsMaster.woPostApproval, input.post === "true") : void 0
+    input.groupUuid ? eq71(pmsFormsMaster.groupUuid, input.groupUuid) : void 0,
+    input.categoryUuid ? eq71(pmsFormsMaster.categoryUuid, input.categoryUuid) : void 0,
+    input.scope ? eq71(pmsFormsMaster.scope, input.scope) : void 0,
+    input.vesselId ? eq71(pmsFormsMaster.vesselId, input.vesselId) : void 0,
+    input.pre ? eq71(pmsFormsMaster.woPreApproval, input.pre === "true") : void 0,
+    input.post ? eq71(pmsFormsMaster.woPostApproval, input.post === "true") : void 0
   );
   const sorts = {
     formId: pmsFormsMaster.formId,
@@ -109890,26 +109958,26 @@ async function listRecords(input) {
     actions: pmsFormsMaster.isDeleted
   };
   return db14.transaction(async (tx) => {
-    const [{ total }] = await tx.select({ total: count3() }).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq72(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq72(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq72(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition);
-    const records2 = await tx.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq72(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq72(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq72(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition).orderBy((input.direction === "desc" ? desc16 : asc13)(sorts[input.sort]), asc13(pmsFormsMaster.fmuuid)).limit(input.pageSize).offset((input.page - 1) * input.pageSize);
+    const [{ total }] = await tx.select({ total: count3() }).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq71(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq71(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq71(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition);
+    const records2 = await tx.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq71(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq71(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq71(vessels.vuuid, pmsFormsMaster.vesselId)).where(condition).orderBy((input.direction === "desc" ? desc16 : asc13)(sorts[input.sort]), asc13(pmsFormsMaster.fmuuid)).limit(input.pageSize).offset((input.page - 1) * input.pageSize);
     return { records: records2, total, page: input.page, pageSize: input.pageSize };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 async function getRecord(id) {
   const db14 = await storage.getFormsMasterDatabase();
-  const [row] = await db14.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq72(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq72(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq72(vessels.vuuid, pmsFormsMaster.vesselId)).where(eq72(pmsFormsMaster.fmuuid, id));
+  const [row] = await db14.select(selection).from(pmsFormsMaster).innerJoin(pmsFormGroups, eq71(pmsFormGroups.fguuid, pmsFormsMaster.groupUuid)).innerJoin(pmsFormCategories, eq71(pmsFormCategories.fcuuid, pmsFormsMaster.categoryUuid)).leftJoin(vessels, eq71(vessels.vuuid, pmsFormsMaster.vesselId)).where(eq71(pmsFormsMaster.fmuuid, id));
   if (!row) catalogueError("Form not found", 404);
   return row;
 }
 async function saveForm(input, actor4, id) {
   return catalogueTransaction(async (tx) => {
-    const before = id ? (await tx.select().from(pmsFormsMaster).where(eq72(pmsFormsMaster.fmuuid, id)))[0] : null;
+    const before = id ? (await tx.select().from(pmsFormsMaster).where(eq71(pmsFormsMaster.fmuuid, id)))[0] : null;
     if (id && !before) catalogueError("Form not found", 404);
     if (before?.isDeleted) catalogueError("Restore the form before editing");
     if (before && before.scope !== input.scope) catalogueError("Scope cannot change after creation", 400);
     const { group, category } = await activeParents(tx, input.groupUuid, input.categoryUuid);
     if (input.vesselId) {
-      const [vessel] = await tx.select().from(vessels).where(and61(eq72(vessels.vuuid, input.vesselId), eq72(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).for("share");
+      const [vessel] = await tx.select().from(vessels).where(and60(eq71(vessels.vuuid, input.vesselId), eq71(vessels.isActive, true), sql56`coalesce(${vessels.isDeleted}, false) = false`)).for("share");
       if (!vessel) catalogueError("Select an active vessel", 400);
     }
     const role = input.approverRoleRuid ? (await lookupApproverRoles(tx)).find((r) => r.ruid === input.approverRoleRuid) : null;
@@ -109917,7 +109985,7 @@ async function saveForm(input, actor4, id) {
     const data = { ...input, approverRoleLabel: role?.assignedRole ?? null, updatedByUuid: actor4, updatedAt: /* @__PURE__ */ new Date() };
     let after;
     if (before) {
-      [after] = await tx.update(pmsFormsMaster).set(data).where(eq72(pmsFormsMaster.fmuuid, before.fmuuid)).returning();
+      [after] = await tx.update(pmsFormsMaster).set(data).where(eq71(pmsFormsMaster.fmuuid, before.fmuuid)).returning();
     } else {
       await lock(tx, `form:${group.groupCode}:${category.categoryNo}`);
       const historical = await tx.select({ formId: pmsFormsMaster.formId }).from(pmsFormsMaster).where(sql56`${pmsFormsMaster.formId} ~ ${`^(VES-)?${group.groupCode}${String(category.categoryNo).padStart(2, "0")}-[0-9]+$`}`);
@@ -109930,11 +109998,11 @@ async function saveForm(input, actor4, id) {
 }
 async function changeFormDeleted(id, deleted, actor4) {
   return catalogueTransaction(async (tx) => {
-    const [before] = await tx.select().from(pmsFormsMaster).where(eq72(pmsFormsMaster.fmuuid, id));
+    const [before] = await tx.select().from(pmsFormsMaster).where(eq71(pmsFormsMaster.fmuuid, id));
     if (!before) catalogueError("Form not found", 404);
     if (before.isDeleted === deleted) return before;
     if (!deleted) await activeParents(tx, before.groupUuid, before.categoryUuid);
-    const [after] = await tx.update(pmsFormsMaster).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 }).where(eq72(pmsFormsMaster.fmuuid, id)).returning();
+    const [after] = await tx.update(pmsFormsMaster).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 }).where(eq71(pmsFormsMaster.fmuuid, id)).returning();
     await record(tx, "pms_forms_master", id, before, after, actor4, deleted ? "delete" : "restore");
     return after;
   });
@@ -109942,25 +110010,25 @@ async function changeFormDeleted(id, deleted, actor4) {
 async function saveLabel(kind, label3, actor4, id, groupUuid) {
   return catalogueTransaction(async (tx) => {
     if (kind === "group") {
-      const before2 = id ? (await tx.select().from(pmsFormGroups).where(eq72(pmsFormGroups.fguuid, id)))[0] : null;
+      const before2 = id ? (await tx.select().from(pmsFormGroups).where(eq71(pmsFormGroups.fguuid, id)))[0] : null;
       if (id && !before2) catalogueError("Group not found", 404);
       if (before2?.isDeleted) catalogueError("Restore the Group before editing");
       await lock(tx, "group");
       const all2 = await tx.select().from(pmsFormGroups);
       const data2 = { groupName: label3, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 };
-      const [after2] = before2 ? await tx.update(pmsFormGroups).set(data2).where(eq72(pmsFormGroups.fguuid, id)).returning() : await tx.insert(pmsFormGroups).values({ ...data2, fguuid: uuid4(), groupCode: nextGroupCode(all2.map((row) => row.groupCode)), displayOrder: Math.max(0, ...all2.map((row) => row.displayOrder)) + 1, createdByUuid: actor4 }).returning();
+      const [after2] = before2 ? await tx.update(pmsFormGroups).set(data2).where(eq71(pmsFormGroups.fguuid, id)).returning() : await tx.insert(pmsFormGroups).values({ ...data2, fguuid: uuid4(), groupCode: nextGroupCode(all2.map((row) => row.groupCode)), displayOrder: Math.max(0, ...all2.map((row) => row.displayOrder)) + 1, createdByUuid: actor4 }).returning();
       await record(tx, "pms_form_groups", after2.fguuid, before2, after2, actor4, before2 ? "update" : "create");
       return after2;
     }
-    const before = id ? (await tx.select().from(pmsFormCategories).where(eq72(pmsFormCategories.fcuuid, id)))[0] : null;
+    const before = id ? (await tx.select().from(pmsFormCategories).where(eq71(pmsFormCategories.fcuuid, id)))[0] : null;
     if (id && !before) catalogueError("Category not found", 404);
     if (before?.isDeleted) catalogueError("Restore the Category before editing");
     const parentId = before?.groupUuid ?? groupUuid;
     await activeGroup(tx, parentId);
     await lock(tx, `category:${parentId}`);
-    const all = await tx.select().from(pmsFormCategories).where(eq72(pmsFormCategories.groupUuid, parentId));
+    const all = await tx.select().from(pmsFormCategories).where(eq71(pmsFormCategories.groupUuid, parentId));
     const data = { categoryName: label3, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 };
-    const [after] = before ? await tx.update(pmsFormCategories).set(data).where(eq72(pmsFormCategories.fcuuid, id)).returning() : await tx.insert(pmsFormCategories).values({
+    const [after] = before ? await tx.update(pmsFormCategories).set(data).where(eq71(pmsFormCategories.fcuuid, id)).returning() : await tx.insert(pmsFormCategories).values({
       ...data,
       fcuuid: uuid4(),
       groupUuid: parentId,
@@ -109973,22 +110041,22 @@ async function saveLabel(kind, label3, actor4, id, groupUuid) {
   });
 }
 async function labelUsage(tx, kind, id) {
-  const [{ forms }] = await tx.select({ forms: count3() }).from(pmsFormsMaster).where(and61(eq72(kind === "group" ? pmsFormsMaster.groupUuid : pmsFormsMaster.categoryUuid, id), eq72(pmsFormsMaster.isDeleted, false)));
-  const [{ categories }] = kind === "group" ? await tx.select({ categories: count3() }).from(pmsFormCategories).where(and61(eq72(pmsFormCategories.groupUuid, id), eq72(pmsFormCategories.isDeleted, false))) : [{ categories: 0 }];
+  const [{ forms }] = await tx.select({ forms: count3() }).from(pmsFormsMaster).where(and60(eq71(kind === "group" ? pmsFormsMaster.groupUuid : pmsFormsMaster.categoryUuid, id), eq71(pmsFormsMaster.isDeleted, false)));
+  const [{ categories }] = kind === "group" ? await tx.select({ categories: count3() }).from(pmsFormCategories).where(and60(eq71(pmsFormCategories.groupUuid, id), eq71(pmsFormCategories.isDeleted, false))) : [{ categories: 0 }];
   return { forms, categories };
 }
 async function changeLabelDeleted(kind, id, deleted, actor4) {
   return catalogueTransaction(async (tx) => {
     const table = kind === "group" ? pmsFormGroups : pmsFormCategories;
     const identity = kind === "group" ? pmsFormGroups.fguuid : pmsFormCategories.fcuuid;
-    const [before] = await tx.select().from(table).where(eq72(identity, id));
+    const [before] = await tx.select().from(table).where(eq71(identity, id));
     if (!before) catalogueError("Label not found", 404);
     if (before.isDeleted === deleted) return before;
     if (deleted) {
       const usage = await labelUsage(tx, kind, id);
       if (usage.forms || usage.categories) catalogueError(`Cannot delete: ${usage.categories} active Categories and ${usage.forms} active Forms use this label.`);
     } else if ("groupUuid" in before) await activeGroup(tx, before.groupUuid);
-    const [after] = await tx.update(table).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 }).where(eq72(identity, id)).returning();
+    const [after] = await tx.update(table).set({ isDeleted: deleted, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 }).where(eq71(identity, id)).returning();
     await record(tx, kind === "group" ? "pms_form_groups" : "pms_form_categories", id, before, after, actor4, deleted ? "delete" : "restore");
     return after;
   });
@@ -109998,14 +110066,14 @@ async function reorderLabels(kind, uuids, actor4, groupUuid) {
     if (kind === "category") await activeGroup(tx, groupUuid);
     const table = kind === "group" ? pmsFormGroups : pmsFormCategories;
     const identity = kind === "group" ? pmsFormGroups.fguuid : pmsFormCategories.fcuuid;
-    const rows = kind === "group" ? await tx.select().from(pmsFormGroups).where(eq72(pmsFormGroups.isDeleted, false)) : await tx.select().from(pmsFormCategories).where(and61(eq72(pmsFormCategories.groupUuid, groupUuid), eq72(pmsFormCategories.isDeleted, false)));
+    const rows = kind === "group" ? await tx.select().from(pmsFormGroups).where(eq71(pmsFormGroups.isDeleted, false)) : await tx.select().from(pmsFormCategories).where(and60(eq71(pmsFormCategories.groupUuid, groupUuid), eq71(pmsFormCategories.isDeleted, false)));
     const rowId = (r) => "fguuid" in r ? r.fguuid : r.fcuuid;
     if (new Set(uuids).size !== uuids.length || rows.length !== uuids.length || rows.some((r) => !uuids.includes(rowId(r))))
       catalogueError("Order must contain every active label exactly once in the selected Group", 400);
     for (const before of rows) {
       const id = rowId(before), order = uuids.indexOf(id) + 1;
       if (before.displayOrder === order) continue;
-      const [after] = await tx.update(table).set({ displayOrder: order, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 }).where(eq72(identity, id)).returning();
+      const [after] = await tx.update(table).set({ displayOrder: order, updatedAt: /* @__PURE__ */ new Date(), updatedByUuid: actor4 }).where(eq71(identity, id)).returning();
       await record(tx, kind === "group" ? "pms_form_groups" : "pms_form_categories", id, before, after, actor4, "reorder");
     }
     return { success: true };
@@ -110614,7 +110682,7 @@ var ALL_SEED_IDS = [
 // server/routes.ts
 init_db();
 init_schema();
-import { and as and64, eq as eq75, isNull as isNull15, sql as sql59 } from "drizzle-orm";
+import { and as and63, eq as eq74, isNull as isNull15, sql as sql59 } from "drizzle-orm";
 async function registerRoutes(app2) {
   try {
     await ensureMaintenanceHistoryImmutability();
@@ -110961,8 +111029,8 @@ async function registerRoutes(app2) {
               const repaired = await db14.update(jobs).set({
                 nextDueRH: derivedNextDueRh,
                 updatedAt: /* @__PURE__ */ new Date()
-              }).where(and64(
-                eq75(jobs.juuid, job.juuid),
+              }).where(and63(
+                eq74(jobs.juuid, job.juuid),
                 isNull15(jobs.nextDueRH),
                 sql59`${jobs.lastDoneRH} IS NOT DISTINCT FROM ${job.lastDoneRH}`
               )).returning({ nextDueRH: jobs.nextDueRH });
@@ -111008,8 +111076,8 @@ async function registerRoutes(app2) {
             rhAveragePerDay: estimate.averagePerDay === null ? null : String(estimate.averagePerDay),
             rhEstimateBasis: estimate.basis,
             updatedAt: /* @__PURE__ */ new Date()
-          }).where(and64(
-            eq75(jobs.juuid, job.juuid),
+          }).where(and63(
+            eq74(jobs.juuid, job.juuid),
             sql59`${jobs.lastDoneRH} IS NOT DISTINCT FROM ${job.lastDoneRH}`,
             sql59`${jobs.nextDueRH} IS NOT DISTINCT FROM ${effectiveNextDueRh}`,
             sql59`${jobs.rhEstimatedDueDate} IS NOT DISTINCT FROM ${job.rhEstimatedDueDate}`,
