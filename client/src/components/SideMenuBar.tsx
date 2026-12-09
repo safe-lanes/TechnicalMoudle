@@ -198,7 +198,7 @@ export const SideMenuBar: React.FC<SideMenuBarProps> = ({
   };
 
   return (
-    <div className="sticky top-[68px] h-[calc(100vh-68px)] flex flex-col items-center pb-4 w-full overflow-y-auto">
+    <div className="sidebar-menu-scroll sticky top-[68px] h-[calc(100vh-68px)] flex flex-col items-center pb-4 w-full overflow-y-auto">
       {menuItems.filter((item) => !item.hidden).map((item) => {
         const Icon = item.icon;
         const isSelected = item.id === selectedItem || 
