@@ -51,11 +51,15 @@ const codeOf = (r: any) => r.json?.details?.code ?? r.json?.code;
 const now = () => new Date().toISOString();
 const wo = (wouuid: string, cols: string) => sql(`SELECT ${cols} FROM work_orders WHERE wouuid='${wouuid}'`);
 
+let startedAt = '';
 const created: string[] = [];
 const hidden: string[] = [];
 const restore: string[] = [];
 function cleanup() {
   try {
+    // Nothing this test did may travel to the office: drop the sync entries it produced on the vessel
+    // (a running hours record that reached the office would come back with the next test vessel).
+    if (startedAt) quiet(`DELETE FROM sync_field_log WHERE created_at >= '${startedAt}' AND coalesce(is_synced,false)=false;`);
     if (created.length) {
       const u = created.map((x) => `'${x}'`).join(',');
       quiet(`DELETE FROM sync_field_log WHERE row_uuid IN (${u});
@@ -69,6 +73,7 @@ function cleanup() {
 
 (async () => {
   hr('0. set-up');
+  startedAt = sql(`SELECT now()::text`);
   // A Calendar Job that needs no office review and is not critical.
   const jobRow = sql(`SELECT j.id, j.juuid, coalesce(j.last_done_date::text,''), coalesce(j.next_due_date::text,'') FROM jobs j JOIN components c ON c.cuuid = j.component_id
     WHERE j.vessel_id='${V}' AND coalesce(j.is_deleted,false)=false AND coalesce(j.is_active,true)=true
