@@ -3,6 +3,8 @@
  * Needs the office + vessel pair built from this tree (single-tenant test pair):
  *   office AE_TEST_BASE (default :5077, DB pms_ae_test) · vessel AE_TEST_SHIP_BASE (default :5177, container pms-ship-wb1)
  *
+ *   B0  Who may make or change a batch: Edit on Work Orders (Access Control); View to see one; a role with
+ *       no rights set up is refused. Sail Admin / PMS Admin pass.
  *   B1  A batch made on the vessel: one Master, two Inherited work orders.
  *   B2  What the server refuses: another department, a work order waiting for approval, a work order of
  *       another batch, a Master that is Inherited elsewhere, the Master itself, more than 20; and when one
@@ -150,6 +152,31 @@ async function cleanup() {
   const codeOf = (r: any) => r.json?.code ?? r.json?.details?.code;
   const D1 = '2026-12-15', D2 = '2026-12-18', D3 = '2026-12-22';
 
+  // Rights (Access Control): Vessel Admin gets View + Edit on Work Orders, Vessel User gets View only,
+  // "Vessel User 4" has no rights at all. Set on the vessel for the test and removed at the end.
+  const grant = (role: string, edit: boolean) => shipQuiet(`INSERT INTO adm_role_menu_access (role_ruid, menu_muid, can_view, can_create, can_edit, can_delete, is_deleted)
+    SELECT r.ruid, m.muid, true, false, ${edit}, false, false FROM admn_role_master r CROSS JOIN adm_menumaster_ac m
+    WHERE r.assigned_role='${role}' AND m.name='pms-work-orders'
+    ON CONFLICT (role_ruid, menu_muid) DO UPDATE SET can_view=true, can_edit=${edit}, is_deleted=false;`);
+  const rightsBefore = shipSql(`SELECT a.id FROM adm_role_menu_access a JOIN admn_role_master r ON r.ruid=a.role_ruid WHERE r.assigned_role IN ('Vessel Admin','Vessel User','Vessel User 4')`).split('
+').filter(Boolean);
+  shipRestore.push(`DELETE FROM adm_role_menu_access WHERE role_ruid IN (SELECT ruid FROM admn_role_master WHERE assigned_role IN ('Vessel Admin','Vessel User','Vessel User 4'))${rightsBefore.length ? ` AND id NOT IN (${rightsBefore.join(',')})` : ''};`);
+  shipQuiet(`DELETE FROM adm_role_menu_access WHERE role_ruid IN (SELECT ruid FROM admn_role_master WHERE assigned_role='Vessel User 4');`);
+  grant('Vessel Admin', true); grant('Vessel User', false);
+  const NORIGHTS = { id: 'wob-x', name: 'WOB No Rights', role: 'Vessel User 4', type: 'Ship', rank: 'Oiler' };
+
+  hr('B0. Who may make or change a batch (checked by the server)');
+  const n1 = await call(SHIP, 'POST', '/work-order-batches', { masterId: W1.id, workOrderIds: [W3.id] }, THIRD);
+  check('a role with View only cannot make a batch', n1.status === 403 && shipSql(`SELECT count(*) FROM work_order_links WHERE master_wo_id='${W1.wouuid}'`) === '0', n1.text.slice(0, 200));
+  const n2 = await call(SHIP, 'POST', '/work-order-batches', { masterId: W1.id, workOrderIds: [W3.id] }, NORIGHTS);
+  check('a role with no rights set up cannot make a batch', n2.status === 403 && n2.json?.reason === 'ROLE_UNCONFIGURED', n2.text.slice(0, 200));
+  const n3 = await call(SHIP, 'GET', `/work-order-batches/of/${W1.id}`, undefined, NORIGHTS);
+  check('a role with no rights set up cannot see a batch', n3.status === 403, n3.text.slice(0, 200));
+  const n4 = await call(SHIP, 'GET', `/work-order-batches/of/${W1.id}`, undefined, THIRD);
+  check('a role with View can see a batch', n4.status === 200, n4.text.slice(0, 200));
+  const n5 = await call(SHIP, 'GET', `/work-order-batches/candidates/${W1.id}`, undefined, THIRD);
+  check('a role with View only cannot open the Link WO list', n5.status === 403, n5.text.slice(0, 200));
+
   hr('B1. A batch made on the vessel');
   await setPlanned(SHIP, W1, D1);
   await setPlanned(SHIP, W2, D2);
@@ -231,6 +258,9 @@ async function cleanup() {
   hr('B7. Submitted Master locks the batch; cancel releases it');
   await submit(W1);
   check('Master submitted', shipSql(`SELECT status FROM work_orders WHERE wouuid='${W1.wouuid}'`) === 'Pending Approval');
+  const n6 = await call(SHIP, 'POST', `/work-order-batches/${W1.id}/remove`, { workOrderId: W3.id }, THIRD);
+  const n7 = await call(SHIP, 'POST', `/work-order-batches/${W1.id}/cancel`, {}, THIRD);
+  check('a role with View only cannot remove a work order or cancel the batch', n6.status === 403 && n7.status === 403 && shipLinks(W1.wouuid).length === 2, `${n6.status} / ${n7.status}`);
   const l1 = await call(SHIP, 'POST', `/work-order-batches/${W1.id}/remove`, { workOrderId: W3.id }, CE);
   check('a work order cannot be removed once the Master is submitted', l1.status === 400 && codeOf(l1) === 'BATCH_LOCKED', l1.text.slice(0, 250));
   const l2 = await call(SHIP, 'POST', '/work-order-batches', { masterId: W1.id, workOrderIds: [W2.id] }, CE);

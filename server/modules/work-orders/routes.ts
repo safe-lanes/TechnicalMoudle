@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { asyncHandler } from '../shared/middleware';
 import { requireRole, requireApproverOrRole } from '../../middleware/auth';
+import { requirePermission } from '../../middleware/permissions';
 import * as woCtrl from './controllers/workOrderController';
 import * as batchCtrl from './controllers/workOrderBatchController';
 import * as woPaging from './controllers/workOrderPagingController';
@@ -36,12 +37,17 @@ const upload = multer({
 
 // ── Work Order Batching (9-Dec-2026): Master + Inherited work orders ──
 // Own path prefix, registered before the /work-orders/:id routes (no :param collision).
-router.get('/work-order-batches/of/:workOrderId', asyncHandler(batchCtrl.getBatch));
-router.get('/work-order-batches/candidates/:masterId', asyncHandler(batchCtrl.listCandidates));
-router.get('/work-order-batches/marks/:vesselId', asyncHandler(batchCtrl.listMarks));
-router.post('/work-order-batches', asyncHandler(batchCtrl.linkWorkOrders));
-router.post('/work-order-batches/:masterId/remove', asyncHandler(batchCtrl.removeFromBatch));
-router.post('/work-order-batches/:masterId/cancel', asyncHandler(batchCtrl.cancelBatch));
+// Ghazi 9-Dec-2026 ("want it stricter"): the server checks the caller's role itself. Seeing a batch needs
+// View on Work Orders, making or changing one needs Edit on Work Orders (Access Control). Sail Admin and
+// PMS Admin pass; a role with no rights set up is refused.
+const batchView = requirePermission('pms-work-orders', 'view', { enforce: true });
+const batchEdit = requirePermission('pms-work-orders', 'edit', { enforce: true });
+router.get('/work-order-batches/of/:workOrderId', batchView, asyncHandler(batchCtrl.getBatch));
+router.get('/work-order-batches/candidates/:masterId', batchEdit, asyncHandler(batchCtrl.listCandidates));
+router.get('/work-order-batches/marks/:vesselId', batchView, asyncHandler(batchCtrl.listMarks));
+router.post('/work-order-batches', batchEdit, asyncHandler(batchCtrl.linkWorkOrders));
+router.post('/work-order-batches/:masterId/remove', batchEdit, asyncHandler(batchCtrl.removeFromBatch));
+router.post('/work-order-batches/:masterId/cancel', batchEdit, asyncHandler(batchCtrl.cancelBatch));
 
 // ── Dashboard Analytics ──
 
