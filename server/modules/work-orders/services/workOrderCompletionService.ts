@@ -990,9 +990,9 @@ export async function finalizeWorkOrderCompletion(workOrderId: string): Promise<
           status: 'Approved' as const,
           workDescription: (workOrder as any).workCarriedOut || workOrder.briefWorkDescription || null,
           sparesUsed: workOrder.consumedSpareParts ? JSON.stringify(workOrder.consumedSpareParts) : null,
-          remarks: missedCycles >= 1
+          remarks: await (await import('./workOrderBatchService')).withBatchNote(workOrder.wouuid, missedCycles >= 1
             ? `${missedCycles} cycles skipped — completed late${workOrder.remarks ? '. ' + workOrder.remarks : ''}`
-            : (workOrder.remarks || workOrder.jobExperienceNotes || 'Completed on time'),
+            : (workOrder.remarks || workOrder.jobExperienceNotes || 'Completed on time')),
           isComponentReplaced: false,
           missedCycles,
           originalDueDate,

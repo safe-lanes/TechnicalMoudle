@@ -463,6 +463,10 @@ export async function bulkSavePlannedDate(
   return result;
 }
 
+/** Planner export: MASTER, or the Master's number for an Inherited work order (empty when not in a batch). */
+const plannerBatchText = (item: { batchRole?: string | null; batchMasterNo?: string | null; batchSize?: number | null }): string =>
+  item.batchRole === 'master' ? `MASTER (${item.batchSize ?? ''} work orders)` : item.batchRole === 'inherited' ? `INHERITED of ${item.batchMasterNo ?? ''}` : '';
+
 export async function exportPlannerExcel(filters: WorkOrderPlannerFilters) {
   const XLSX = await import('xlsx');
   const data = await getWorkOrderPlannerData(filters);
@@ -480,13 +484,14 @@ export async function exportPlannerExcel(filters: WorkOrderPlannerFilters) {
     'Work Order': item.woNo || '-',
     'WO Status': item.woStatus || '-',
     'Planned Date': item.plannedDate || '',
+    'Batch / Master WO': plannerBatchText(item),
   }));
 
   const ws = XLSX.utils.json_to_sheet(rows);
   ws['!cols'] = [
     { wch: 6 }, { wch: 30 }, { wch: 20 }, { wch: 40 },
     { wch: 16 }, { wch: 14 }, { wch: 16 }, { wch: 14 },
-    { wch: 16 }, { wch: 25 }, { wch: 14 }, { wch: 14 },
+    { wch: 16 }, { wch: 25 }, { wch: 14 }, { wch: 14 }, { wch: 34 },
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Work Order Planner');
@@ -507,6 +512,9 @@ export async function exportPlannerExcelFromItems(items: Array<{
   woNo: string | null;
   woStatus: string | null;
   plannedDate: string | null;
+  batchRole?: string | null;
+  batchMasterNo?: string | null;
+  batchSize?: number | null;
 }>) {
   const XLSX = await import('xlsx');
 
@@ -523,13 +531,14 @@ export async function exportPlannerExcelFromItems(items: Array<{
     'Work Order': item.woNo || '-',
     'WO Status': item.woStatus || '-',
     'Planned Date': item.plannedDate || '',
+    'Batch / Master WO': plannerBatchText(item),
   }));
 
   const ws = XLSX.utils.json_to_sheet(rows);
   ws['!cols'] = [
     { wch: 6 }, { wch: 30 }, { wch: 20 }, { wch: 40 },
     { wch: 16 }, { wch: 14 }, { wch: 16 }, { wch: 14 },
-    { wch: 16 }, { wch: 25 }, { wch: 14 }, { wch: 14 },
+    { wch: 16 }, { wch: 25 }, { wch: 14 }, { wch: 14 }, { wch: 34 },
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Work Order Planner');

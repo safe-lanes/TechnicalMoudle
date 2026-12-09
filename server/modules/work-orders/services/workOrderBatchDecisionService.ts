@@ -93,17 +93,74 @@ function sharedOf(source: Record<string, unknown>) {
  */
 type MeterReadings = Map<string, { reading: string; date: string }>;
 function meterReadingsOf(members: BatchFillMember[]): MeterReadings {
+  // The reading of a meter is the highest one entered for a work order on it: a work order that only follows
+  // the meter may still carry an old value of its own (for example 0 from when it was generated).
   const out: MeterReadings = new Map();
   for (const m of members) {
-    if (!m.readingApplies || !m.meterId || m.sameMeterAsMaster || out.has(m.meterId) || m.fill.currentReading === '') continue;
-    out.set(m.meterId, { reading: m.fill.currentReading, date: m.fill.currentReadingDate });
+    if (!m.readingApplies || !m.meterId || m.sameMeterAsMaster || m.fill.currentReading === '') continue;
+    const seen = out.get(m.meterId);
+    if (!seen || Number(m.fill.currentReading) > Number(seen.reading)) out.set(m.meterId, { reading: m.fill.currentReading, date: m.fill.currentReadingDate });
   }
   return out;
 }
 function readingOf(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, meters: MeterReadings): { reading: string; date: string } {
   if (m.sameMeterAsMaster) return { reading: shared.reading, date: shared.readingDate };
-  if (m.fill.currentReading !== '') return { reading: m.fill.currentReading, date: m.fill.currentReadingDate };
-  return (m.meterId ? meters.get(m.meterId) : undefined) ?? { reading: '', date: '' };
+  const ofMeter = m.meterId ? meters.get(m.meterId) : undefined;
+  return ofMeter ?? { reading: m.fill.currentReading, date: m.fill.currentReadingDate };
+}
+
+/**
+ * The Yes / No / NA rows of B1 with an upload (Jeevan, 8-Dec-2026, "Case 2"): answered once on the Master and
+ * linked to the work orders it applies to. A linked work order gets the same answer and its own copy of the
+ * uploaded files; a work order that is not linked gets NA ("NA – not linked").
+ */
+const B1_ROWS = [
+  { key: 'riskAssessment', statusField: 'riskAssessmentStatus', docType: 'riskAssessment' },
+  { key: 'safetyChecklists', statusField: 'safetyChecklistsStatus', docType: 'safetyChecklist' },
+  { key: 'operationalForms', statusField: 'operationalFormsStatus', docType: 'operationalForm' },
+] as const;
+type B1Links = Record<string, string[]> | null;
+const b1LinksOf = (body: Record<string, unknown> | null): B1Links => {
+  const raw = body?.batchB1Links;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, string[]> = {};
+  for (const row of B1_ROWS) { const list = (raw as Record<string, unknown>)[row.key]; out[row.key] = Array.isArray(list) ? list.map(String) : []; }
+  return out;
+};
+function b1Statuses(m: BatchFillMember, body: Record<string, unknown> | null, b1Links: B1Links): Record<string, unknown> {
+  if (!b1Links || !body) return {};
+  const out: Record<string, unknown> = {};
+  for (const row of B1_ROWS) {
+    const answer = text(body[row.statusField]);
+    if (!answer) continue; // the row is replaced by configured forms, or not answered
+    out[row.statusField] = b1Links[row.key].includes(m.wouuid) || b1Links[row.key].includes(m.id) ? answer : 'NA';
+  }
+  return out;
+}
+/** A linked work order gets its own copy of the files uploaded for that answer on the Master. Never throws. */
+async function copyB1Documents(master: WorkOrder, member: WorkOrder, body: Record<string, unknown> | null, b1Links: B1Links, actor: BatchActionActor): Promise<string[]> {
+  const warnings: string[] = [];
+  if (!b1Links || !body || !member.vesselId) return warnings;
+  try {
+    const docs = await import('./woDocumentService');
+    const masterDocs = await docs.listDocuments(master.wouuid);
+    const memberDocs = await docs.listDocuments(member.wouuid);
+    for (const row of B1_ROWS) {
+      if (text(body[row.statusField]) !== 'Yes') continue;
+      if (!(b1Links[row.key].includes(member.wouuid) || b1Links[row.key].includes(member.id))) continue;
+      for (const doc of masterDocs.filter((d) => d.documentType === row.docType && !d.isDeleted)) {
+        if (memberDocs.some((d) => d.documentType === row.docType && !d.isDeleted && d.fileName === doc.fileName)) continue;
+        try {
+          const file = await docs.downloadDocument(doc.id);
+          await docs.uploadDocument(member.wouuid, member.vesselId, row.docType,
+            { originalname: doc.fileName, mimetype: doc.fileType, size: file.buffer.length, buffer: file.buffer } as Express.Multer.File, actor.identity ?? 'system');
+        } catch (e) {
+          warnings.push(`${no(member)}: the file ${doc.fileName} could not be copied (${(e as { message?: string })?.message ?? 'error'}).`);
+        }
+      }
+    }
+  } catch (e) { warnings.push(`${no(member)}: the uploaded files could not be copied (${(e as { message?: string })?.message ?? 'error'}).`); }
+  return warnings;
 }
 
 /** What is saved on one Inherited work order at submit. */
@@ -143,7 +200,7 @@ function ownProblems(m: BatchFillMember, shared: ReturnType<typeof sharedOf>, me
   return out;
 }
 
-export interface BatchSubmitResult { submitted: BatchOutcome[]; skipped: BatchOutcome[]; masterStatus: string | null }
+export interface BatchSubmitResult { submitted: BatchOutcome[]; skipped: BatchOutcome[]; masterStatus: string | null; warnings: string[] }
 
 /**
  * Submit a batch. `masterBody` is what the Work Order form sends for the Master (the same payload as a
@@ -184,7 +241,8 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
   if (masterDone && todo.length === 0) throw fail('BATCH_NOTHING_TO_SUBMIT', `The batch of ${no(master)} is already submitted.`);
 
   const body: Record<string, unknown> | null = masterDone ? null : { ...clone(masterBody as Record<string, unknown>), status: 'Pending Approval', ...actorFields(actor) };
-  if (body) { delete body.approvalAction; delete body.draftExecutionData; delete body.superintendentAck; delete body.partBOfficeEdit; }
+  const b1Links = b1LinksOf(body);
+  if (body) { delete body.approvalAction; delete body.draftExecutionData; delete body.superintendentAck; delete body.partBOfficeEdit; delete body.batchB1Links; }
   const shared = sharedOf(body ?? (master as unknown as Record<string, unknown>));
 
   // ── Check first: nothing is written in this block ──
@@ -207,7 +265,7 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
   for (const { wo, fill } of todo) {
     const own = ownProblems(fill, shared, meters);
     if (own.length > 0) { problems.push({ workOrderId: wo.id, workOrderNo: wo.workOrderNo ?? null, role: 'inherited', code: 'BATCH_REQUIRED_FIELDS', message: own.join(' ') }); continue; }
-    const payload = memberPayload(fill, shared, meters, actor);
+    const payload = { ...memberPayload(fill, shared, meters, actor), ...b1Statuses(fill, body, b1Links) };
     payloads.set(wo.id, payload);
     if (problems.some((p) => p.role === 'master')) continue; // the copied details are not valid yet
     try { await save(wo.id, clone(payload), { checkOnly: true, allowZeroPersons: true }); } catch (e) { problems.push(problemOf(wo, 'inherited', e)); }
@@ -232,11 +290,13 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
       throw fail('BATCH_SUBMIT_CHECK_FAILED', `The batch was not submitted. ${no(master)}: ${problemOf(master, 'master', e).message}`, { errors: [problemOf(master, 'master', e)] });
     }
   }
+  const warnings: string[] = [];
   for (const { wo } of todo) {
     try { await save(wo.id, payloads.get(wo.id)!, { allowZeroPersons: true }); done(wo, 'inherited'); } catch (e) { throw stopped(wo, e); }
+    warnings.push(...await copyB1Documents(master, wo, body, b1Links, actor));
   }
   await auditBatch(master, 'batch_submitted', actor, { workOrders: submitted.map((s) => s.workOrderNo ?? s.workOrderId) });
-  return { submitted, skipped, masterStatus: 'Pending Approval' };
+  return { submitted, skipped, masterStatus: 'Pending Approval', warnings };
 }
 
 // ── Approval view (the Approve batch / Office review dialog) ───────────────────────────────────

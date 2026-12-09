@@ -79,6 +79,7 @@ import { SectionBlock } from '@/components/SectionBlock';
 import { LinkedWorkOrdersSection } from '@/components/pms/WorkOrderBatch';
 import { BatchFillSection, useBatchFill } from '@/components/pms/WorkOrderBatchFill';
 import { BatchDecisionBanner } from '@/components/pms/WorkOrderBatchDecision';
+import { BatchFormsPanel, BatchB1LinksPanel, type BatchB1Links } from '@/components/pms/WorkOrderBatchForms';
 import { PartHeader } from '@/components/PartHeader';
 import { WorkOrderDataTable } from '@/components/WorkOrderDataTable';
 import { StatusPill } from '@/components/StatusPill';
@@ -664,6 +665,15 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   // Batch submit: what the server found wrong, per work order (shown in that work order's panel in B5).
   const [batchSubmitErrors, setBatchSubmitErrors] = useState<Array<{ workOrderId: string; workOrderNo: string | null; role?: string; message: string }>>([]);
   const isBatchMaster = batchFill?.role === 'master';
+  // Batch: the work orders the Master's Yes / No / NA answers (B1) apply to. Kept in the Master's draft until submit.
+  const [batchB1Links, setBatchB1Links] = useState<BatchB1Links>({});
+  const batchB1Hydrated = useRef(false);
+  useEffect(() => {
+    const saved = (context as any)?.executionData?.batchB1Links;
+    if (batchB1Hydrated.current || !saved || typeof saved !== 'object') return;
+    batchB1Hydrated.current = true;
+    setBatchB1Links(saved as BatchB1Links);
+  }, [context]);
 
   const isReadOnly = embedded || currentWorkOrderStatus === 'Completed' || isInheritedLocked;
 
@@ -3000,7 +3010,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            draftExecutionData: saveExecutionData,
+            draftExecutionData: isBatchMaster ? { ...saveExecutionData, batchB1Links } : saveExecutionData,
           })
         });
 
@@ -3055,7 +3065,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              draftExecutionData: saveExecutionData,
+              draftExecutionData: isBatchMaster ? { ...saveExecutionData, batchB1Links } : saveExecutionData,
             })
           });
 
@@ -3209,7 +3219,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(isBatchMaster ? { master: submitPayload } : submitPayload)
+        body: JSON.stringify(isBatchMaster ? { master: { ...submitPayload, batchB1Links } } : submitPayload)
       });
 
       // Reset justification state after save attempt
@@ -6031,6 +6041,29 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
 
               {/* Forms of the work order (migration 200): the lock notes, after both lists */}
               <WorkOrderFormsSection workOrderId={workOrderId} part="notes" />
+              {/* Work Order Batching: the forms of the whole batch, and the work orders the answers above apply to */}
+              {isBatchMaster && !!workOrderId && batchFill && (
+                <>
+                  <BatchFormsPanel masterWorkOrderId={workOrderId} />
+                  <BatchB1LinksPanel
+                    rows={[
+                      { key: 'riskAssessment' as const, label: 'B1.1 Risk Assessment', answer: executionData.riskAssessment },
+                      ...(woFormCounts.safety === 0 ? [{ key: 'safetyChecklists' as const, label: 'B1.2 Safety Checklists', answer: executionData.safetyChecklists }] : []),
+                      ...(woFormCounts.operational === 0 ? [{ key: 'operationalForms' as const, label: 'B1.3 Operational Forms', answer: executionData.operationalForms }] : []),
+                    ]}
+                    members={batchFill.members.filter((m) => m.editable !== false).map((m) => ({ wouuid: m.wouuid, workOrderNo: m.workOrderNo }))}
+                    masterNo={batchFill.master.workOrderNo}
+                    value={batchB1Links}
+                    onChange={setBatchB1Links}
+                    disabled={isPartBReadOnly || !batchFill.canFill}
+                  />
+                </>
+              )}
+              {isInheritedLocked && (
+                <p className="text-xs text-gray-500" data-testid="text-inherited-b1-note">
+                  The answers and forms of this section come from the Master work order. An answer that was not linked to this work order shows NA (NA – not linked).
+                </p>
+              )}
             </div>
           </SectionBlock>
 

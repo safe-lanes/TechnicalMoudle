@@ -52,6 +52,14 @@ router.get('/work-order-batches/decision/:workOrderId', batchView, asyncHandler(
 router.post('/work-order-batches/:masterId/submit', batchEdit, asyncHandler(batchCtrl.submitBatch));
 router.post('/work-order-batches/:masterId/decide', batchEdit, asyncHandler(batchCtrl.decideBatch));
 router.post('/work-order-batches/:masterId/office-review', requireRole(['Office', 'PMS Admin', 'Sail Admin']), asyncHandler(batchCtrl.decideBatchOfficeReview));
+// Stage 4: forms in a batch (the forms themselves keep their own routes under /work-order-forms).
+router.get('/work-order-batches/forms/:masterId', batchView, asyncHandler(batchCtrl.getBatchForms));
+router.post('/work-order-batches/:masterId/forms-link', batchEdit, asyncHandler(batchCtrl.linkBatchForm));
+router.post('/work-order-batches/:masterId/forms-unlink', batchEdit, asyncHandler(batchCtrl.unlinkBatchForm));
+router.post('/work-order-batches/:masterId/forms-copy', batchEdit, asyncHandler(batchCtrl.copyBatchForm));
+// Office form approval: who may decide is checked by the approval workflow itself, as for a single form (/work-order-forms/:wofuuid/approve).
+router.post('/work-order-batches/:masterId/forms-decide', asyncHandler(batchCtrl.decideBatchForms));
+router.post('/work-order-batches/:masterId/forms-override', batchEdit, asyncHandler(batchCtrl.overrideBatchForms));
 router.post('/work-order-batches', batchEdit, asyncHandler(batchCtrl.linkWorkOrders));
 router.post('/work-order-batches/:masterId/remove', batchEdit, asyncHandler(batchCtrl.removeFromBatch));
 router.post('/work-order-batches/:masterId/cancel', batchEdit, asyncHandler(batchCtrl.cancelBatch));

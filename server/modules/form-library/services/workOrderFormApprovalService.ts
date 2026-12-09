@@ -120,6 +120,11 @@ export async function applyDecision(wofuuid: string, outcome: 'approved' | 'reje
   }, decidedBy, ['completed']);
   if (!updated) return;
   await addEvent(updated, outcome, { uuid: decidedBy, name, position: 'Office' }, { remarks });
+  // Work Order Batching: an Inherited work order whose form copy is rejected leaves its batch.
+  if (outcome === 'rejected') {
+    const { onFormRejected } = await import('../../work-orders/services/workOrderBatchFormService');
+    await onFormRejected(updated, decidedBy);
+  }
 }
 
 /** One role's decision inside a request (rule All, or a Sail Admin deciding in place of the roles): history only. */

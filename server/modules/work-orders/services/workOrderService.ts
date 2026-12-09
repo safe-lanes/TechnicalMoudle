@@ -598,7 +598,10 @@ export async function listWorkOrders(vesselId?: string, vesselIds?: string[], pr
     return 0;
   });
 
-  return sortedWorkOrders;
+  // Work Order Batching: Master / Inherited mark of each row (lists, dashboard). Skipped for the alert scan.
+  if (preloadedRows) return sortedWorkOrders;
+  const { markBatchRows } = await import('./workOrderBatchService');
+  return markBatchRows(sortedWorkOrders);
 }
 
 /**
@@ -2538,9 +2541,9 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
                   status: 'Approved' as const,
                   workDescription: freshWorkOrder.workCarriedOut || freshWorkOrder.briefWorkDescription || null,
                   sparesUsed: freshWorkOrder.consumedSpareParts ? JSON.stringify(freshWorkOrder.consumedSpareParts) : null,
-                  remarks: missedCycles >= 1
+                  remarks: await (await import('./workOrderBatchService')).withBatchNote(freshWorkOrder.wouuid, missedCycles >= 1
                     ? `${missedCycles} cycles skipped — completed late${freshWorkOrder.remarks ? '. ' + freshWorkOrder.remarks : ''}`
-                    : (freshWorkOrder.remarks || freshWorkOrder.jobExperienceNotes || 'Completed on time'),
+                    : (freshWorkOrder.remarks || freshWorkOrder.jobExperienceNotes || 'Completed on time')),
                   isComponentReplaced: false,
                   missedCycles,
                   originalDueDate

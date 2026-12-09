@@ -255,6 +255,16 @@ export async function linkWorkOrders(
   }
   await auditBatch(master, existing === 0 ? 'batch_created' : 'batch_work_orders_added', actor,
     { source, workOrders: wanted.map((w) => w.workOrderNo ?? w.id) });
+  // Forms: the Master carries every form its batch needs (best effort; the form list prepares itself again when opened).
+  try {
+    const forms = await import('./workOrderBatchFormService');
+    const { formsAreEditableHere } = await import('../../form-library/services/workOrderFormService');
+    if (master.vesselId && await formsAreEditableHere(master.vesselId)) {
+      const members: Array<{ wo: WorkOrder; link: WorkOrderLink }> = [];
+      for (const link of await links.findActiveByMaster(master.wouuid)) { const wo = await repo.findById(link.inheritedWoId); if (wo) members.push({ wo: wo as WorkOrder, link }); }
+      await forms.prepareBatchForms({ master, members }, actor.uuid);
+    }
+  } catch (e) { console.error('[work-order-batch] could not prepare the forms of the batch:', e); }
   return buildView(master, await links.findActiveByMaster(master.wouuid), master.wouuid);
 }
 
@@ -347,4 +357,46 @@ export async function followMasterPlannedDate(vesselId: string, jobId: string, c
     if ((await links.findPlannedDate(key.vesselId, key.jobId, key.componentId)) !== (plannedDate || null)) { await savePlanned(key, plannedDate || null); changed++; }
   }
   return changed;
+}
+
+// ── Stage 5: lists, dashboard, records ────────────────────────────────────────────────────────
+
+export interface BatchRowMark { batchRole: BatchRole; batchMasterId: string; batchMasterWouuid: string; batchMasterNo: string | null; batchSize: number }
+
+/**
+ * Adds the Master / Inherited mark to the rows of a work order list (Work Orders screen, Operation
+ * Dashboard). Rows that are not in a batch are returned unchanged. Never fails the list.
+ */
+export async function markBatchRows<T extends { wouuid?: string | null; id?: string | null; workOrderNo?: string | null }>(rows: T[]): Promise<Array<T & Partial<BatchRowMark>>> {
+  try {
+    const active = await links.findActiveAll();
+    if (active.length === 0) return rows;
+    const sizes = new Map<string, number>();
+    for (const l of active) sizes.set(l.masterWoId, (sizes.get(l.masterWoId) ?? 0) + 1);
+    const byWouuid = new Map<string, T>();
+    for (const r of rows) if (r.wouuid) byWouuid.set(r.wouuid, r);
+    const marks = new Map<string, BatchRowMark>();
+    for (const l of active) {
+      const master = byWouuid.get(l.masterWoId);
+      const base = { batchMasterId: master?.id ?? l.masterWoId, batchMasterWouuid: l.masterWoId, batchMasterNo: master?.workOrderNo ?? null, batchSize: (sizes.get(l.masterWoId) ?? 0) + 1 };
+      marks.set(l.masterWoId, { ...base, batchRole: 'master' });
+      marks.set(l.inheritedWoId, { ...base, batchRole: 'inherited' });
+    }
+    return rows.map((r) => (r.wouuid && marks.has(r.wouuid) ? { ...r, ...marks.get(r.wouuid)! } : r));
+  } catch (e) {
+    console.error('[work-order-batch] batch marks skipped:', (e as Error)?.message || e);
+    return rows;
+  }
+}
+
+/** Maintenance history of an Inherited work order says with which Master it was completed. */
+export async function withBatchNote(wouuid: string | null | undefined, remarks: string): Promise<string> {
+  try {
+    if (!wouuid) return remarks;
+    const link = (await links.findActiveTouching([wouuid])).find((l) => l.inheritedWoId === wouuid);
+    if (!link) return remarks;
+    const master = await repo.findById(link.masterWoId);
+    const note = `Completed together with Master ${(master as WorkOrder | undefined)?.workOrderNo ?? 'work order'}`;
+    return remarks && remarks !== 'Completed on time' ? `${note}. ${remarks}` : note;
+  } catch { return remarks; }
 }

@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import FormApprovalsPending from "@/components/approvals/FormApprovalsPending";
+import { BatchPendingStrip } from "@/components/pms/WorkOrderBatchDecision";
 import { useLocation } from "wouter";
 import { useQuery, useQueries, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -3285,6 +3286,12 @@ const Dashboard = () => {
                       </div>
                       {/* 2-Dec-2026: work order form approvals this user can act on (Type: Form Approval) */}
                       <FormApprovalsPending enabled={!isVessel} />
+                      {/* 9-Dec-2026, Work Order Batching: batches among the pending approvals, opened as one */}
+                      <BatchPendingStrip
+                        rows={operationKPIs.pendingApprovalWOs as any}
+                        canDecide={!isVessel}
+                        onDone={() => queryClient.invalidateQueries({ queryKey: ['/technical/api/scoped-operation-data'] })}
+                      />
                       {isHeadOfDept && pendingSelectedIds.size > 0 && (
                         <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 border-b border-gray-200" data-testid="toolbar-hod-bulk-actions">
                           <span className="text-xs text-gray-600">{pendingSelectedIds.size} selected</span>
@@ -3325,6 +3332,8 @@ const Dashboard = () => {
                           isRowSelectable={isHeadOfDept ? ((node: any) => {
                             const wo = node.data;
                             if (!wo) return false;
+                            // A work order of a batch is approved from the batch (Open batch), not by Approve Selected.
+                            if ((wo as any).batchRole) return false;
                             return (!wo.approvalTier || wo.approvalTier === 'standard') && (wo.missedCycles ?? 0) === 0;
                           }) : undefined}
                           noRowsMessage={isHeadOfDept ? "No work orders pending your approval" : "No items pending office review"}

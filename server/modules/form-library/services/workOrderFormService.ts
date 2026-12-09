@@ -125,7 +125,10 @@ export function gateOf(rows: WorkOrderFormRow[]): WorkOrderFormGate {
 
 /** For the Work Order module: what the forms of a Work Order block right now (no forms = nothing is blocked). */
 export async function gateForWorkOrder(workOrderId: string): Promise<WorkOrderFormGate> {
-  return gateOf(await woRepo.listWorkOrderForms(workOrderId));
+  const own = gateOf(await woRepo.listWorkOrderForms(workOrderId));
+  // Work Order Batching (9-Dec-2026): the Master of a batch also waits for the forms of its Inherited work orders.
+  const { mergeBatchGate } = await import('../../work-orders/services/workOrderBatchFormService');
+  return mergeBatchGate(workOrderId, own);
 }
 
 // ── views ─────────────────────────────────────────────────────────────────────────────────────────
@@ -140,8 +143,9 @@ function statusLine(row: WorkOrderFormRow): string {
   return 'Completed';
 }
 
-function lockedReason(row: WorkOrderFormRow, wo: WorkOrder, editableHere: boolean): string | null {
+function lockedReason(row: WorkOrderFormRow, wo: WorkOrder, editableHere: boolean, inheritedMasterNo: string | null = null): string | null {
   if (!editableHere) return 'This form is filled on the vessel. The office can read it once it is completed.';
+  if (inheritedMasterNo !== null && !workOrderIsSubmitted(wo)) return `This work order is an Inherited work order: its forms are filled on the Master work order ${inheritedMasterNo}. This is its own copy.`;
   if (workOrderIsSubmitted(wo)) return 'The work order is submitted. Its forms are locked.';
   if (row.approvalStatus === 'approved') return 'Approved by the office. The form is locked.';
   return null;
@@ -169,11 +173,11 @@ async function lastSavedOf(row: WorkOrderFormRow): Promise<{ at: string; byName:
   return last ? { at: new Date(last.savedAt).toISOString(), byName: last.savedByName ?? null } : null;
 }
 
-async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, editableHere: boolean, events: WorkOrderFormEvent[], actor: Actor): Promise<WorkOrderFormView> {
+async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, editableHere: boolean, events: WorkOrderFormEvent[], actor: Actor, inheritedMasterNo: string | null = null): Promise<WorkOrderFormView> {
   const level = row.whenNeeded as FormLevel;
   const state = row.state as WorkOrderFormState;
   const file = await fileToShow(row);
-  const locked = lockedReason(row, wo, editableHere);
+  const locked = lockedReason(row, wo, editableHere, inheritedMasterNo);
   const open = locked === null;
   return {
     wofuuid: row.wofuuid, workOrderId: row.workOrderId, formId: row.formId, formName: row.formName,
@@ -204,26 +208,41 @@ export async function listForWorkOrder(workOrderId: string, actor: Actor): Promi
   const rows = await woRepo.listWorkOrderForms(wo.wouuid);
   const events = rows.length ? await woRepo.listWorkOrderFormEvents(wo.wouuid) : [];
   const editableHere = rows.length ? await formsAreEditableHere(wo.vesselId) : false;
+  // Work Order Batching: an Inherited work order shows its own copies read-only; a Master waits for the whole batch.
+  const batchForms = await import('../../work-orders/services/workOrderBatchFormService');
+  const inherited = rows.length ? await batchForms.inheritedMasterOf(wo.wouuid) : null;
+  const inheritedMasterNo = inherited ? inherited.masterNo ?? '' : null;
   const section = async (key: FormLibraryCategory) => {
     // Numbering follows the Job's order; copies of one form share its number.
     const base = rows.filter((r) => r.section === key && r.copyNo === 1);
     const out: WorkOrderFormView[] = [];
     for (const r of rows.filter((x) => x.section === key)) {
       const origin = base.findIndex((b) => b.jobFormUuid === r.jobFormUuid && b.formId === r.formId);
-      out.push(await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor));
+      out.push(await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor, inheritedMasterNo));
     }
     return out;
   };
-  return { safety: await section('safety'), operational: await section('operational'), gate: gateOf(rows), editableHere };
+  return { safety: await section('safety'), operational: await section('operational'), gate: await batchForms.mergeBatchGate(wo.wouuid, gateOf(rows)), editableHere };
 }
 
 // ── loading a form for a write ────────────────────────────────────────────────────────────────────
 
-async function loadForWrite(wofuuid: string, actor: Actor) {
+/** opts.viaBatch: the call makes an Inherited work order's own copy from its Master's form (Work Order Batching). */
+export interface FormWriteOptions { viaBatch?: boolean }
+
+async function loadForWrite(wofuuid: string, actor: Actor, opts: FormWriteOptions = {}) {
   const row = await woRepo.getWorkOrderForm(wofuuid);
   if (!row || row.isDeleted) throw new NotFoundError('Form not found on this work order');
   const wo = await loadWorkOrder(row.workOrderId);
   assertVesselAccess(actor, wo.vesselId);
+  if (!opts.viaBatch) {
+    const { inheritedMasterOf } = await import('../../work-orders/services/workOrderBatchFormService');
+    const inherited = await inheritedMasterOf(wo.wouuid);
+    if (inherited && !workOrderIsSubmitted(wo)) {
+      throw new ConflictError(`This work order is an Inherited work order: its forms are filled on the Master work order ${inherited.masterNo ?? ''}. Remove it from the batch to fill its forms separately.`,
+        { code: 'WO_FORM_FILLED_ON_MASTER', masterWorkOrderId: inherited.masterId });
+    }
+  }
   if (!(await formsAreEditableHere(wo.vesselId))) {
     throw new ForbiddenError('This form is filled on the vessel. The office can read it once it is completed.', { code: 'WO_FORM_READ_ONLY_HERE' });
   }
@@ -281,9 +300,9 @@ export async function download(wofuuid: string, actor: Actor): Promise<{ buffer:
  * Saves one file as the form's current file (from the helper's Save, or from Upload). The form becomes a Draft.
  * Refused once the form is completed, approved, or the Work Order is submitted: the caller is told, nothing changes.
  */
-export async function saveFile(wofuuid: string, file: UploadedFile | undefined, actor: Actor, via: 'helper' | 'upload'): Promise<WorkOrderFormRow> {
+export async function saveFile(wofuuid: string, file: UploadedFile | undefined, actor: Actor, via: 'helper' | 'upload', opts: FormWriteOptions = {}): Promise<WorkOrderFormRow> {
   if (!file) throw new ValidationError('No file received. Choose the filled form to upload.');
-  const { row, wo } = await loadForWrite(wofuuid, actor);
+  const { row, wo } = await loadForWrite(wofuuid, actor, opts);
   if (row.state === 'completed') throw new ConflictError('The form is marked as completed. Use Reopen for editing to change it.', { code: 'WO_FORM_COMPLETED' });
   const expectedExtension = await requiredExtension(row);
   const checked = checkFormFile({ originalname: file.originalname, mimetype: file.mimetype, buffer: file.buffer }, { expectedExtension });
@@ -306,8 +325,8 @@ export async function saveFile(wofuuid: string, file: UploadedFile | undefined, 
 }
 
 /** Mark form as completed: the form now counts as attached, and this exact version goes to the office. */
-export async function complete(wofuuid: string, actor: Actor): Promise<WorkOrderFormRow> {
-  const { row } = await loadForWrite(wofuuid, actor);
+export async function complete(wofuuid: string, actor: Actor, opts: FormWriteOptions = {}): Promise<WorkOrderFormRow> {
+  const { row } = await loadForWrite(wofuuid, actor, opts);
   if (row.state === 'blank') throw new ValidationError('A blank form cannot be marked as completed. Fill the form first.', { code: 'WO_FORM_BLANK' });
   if (row.state === 'completed') return row;
   if (!row.fileKey || !row.fileName || !row.contentType || row.fileSize == null || !row.sha256) throw new ConflictError('The form has no saved file.', { code: 'WO_FORM_NO_FILE' });
@@ -338,12 +357,17 @@ export async function complete(wofuuid: string, actor: Actor): Promise<WorkOrder
     const approvals = await import('./workOrderFormApprovalService');
     await approvals.startFormApproval(updated, actor.userUuid);
   }
+  // Work Order Batching: a form completed on the Master gives every work order of the batch its own copy.
+  if (!opts.viaBatch) {
+    const { onFormCompleted } = await import('../../work-orders/services/workOrderBatchFormService');
+    await onFormCompleted(updated, actor);
+  }
   return updated;
 }
 
 /** Reopen for editing: back to Draft; the lock closes again. A waiting approval request is withdrawn. */
-export async function reopen(wofuuid: string, actor: Actor): Promise<WorkOrderFormRow> {
-  const { row } = await loadForWrite(wofuuid, actor);
+export async function reopen(wofuuid: string, actor: Actor, opts: FormWriteOptions = {}): Promise<WorkOrderFormRow> {
+  const { row } = await loadForWrite(wofuuid, actor, opts);
   if (row.state !== 'completed') throw new ConflictError('Only a completed form can be reopened.', { code: 'WO_FORM_NOT_COMPLETED' });
   const wasAwaiting = row.approvalStatus === 'awaiting';
   const updated = await woRepo.updateWorkOrderForm(row.wofuuid, {

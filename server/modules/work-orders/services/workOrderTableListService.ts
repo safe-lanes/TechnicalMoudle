@@ -16,17 +16,41 @@ export function tableSelectedVessels(q: Pick<WorkOrderPageQuery, 'vesselId' | 'v
     : selected ? ids.filter(id => id === selected) : ids;
 }
 
+/** Batch filter of the Work Orders list: all work orders, only those in a batch, or only those that are not. */
+type BatchFilter = 'batched' | 'not_batched' | undefined;
+type BatchMarked = { wouuid?: string | null; batchRole?: string | null; batchMasterWouuid?: string | null };
+
+/** Keeps a batch together: each Inherited work order directly under its Master (the first of them when the Master is not in the list). */
+export function groupBatches<T extends BatchMarked>(rows: T[]): T[] {
+  const out: T[] = [];
+  const placed = new Set<T>();
+  for (const row of rows) {
+    if (placed.has(row)) continue;
+    const key = row.batchMasterWouuid;
+    if (!key) { out.push(row); placed.add(row); continue; }
+    const group = rows.filter((r) => r.batchMasterWouuid === key && !placed.has(r));
+    group.sort((a, b) => Number(b.batchRole === 'master') - Number(a.batchRole === 'master'));
+    for (const g of group) { out.push(g); placed.add(g); }
+  }
+  return out;
+}
+
 export function buildWorkOrderTablePage<T extends WorkOrderListRow & { vesselId?: string | null }>(
   rows: T[], q: WorkOrderPageQuery, locks: ReadonlyMap<string, boolean>,
 ): WorkOrderPage<T> {
   const metadata = summarizeWorkOrderList(rows);
-  const filtered = filterWorkOrderList(rows, {
+  const batch = (q as { batch?: string }).batch as BatchFilter;
+  const inBatch = (row: T) => !!(row as BatchMarked).batchRole;
+  const filteredAll = filterWorkOrderList(rows, {
     activeTab: q.status, search: q.search, rank: q.rank, criticality: q.criticality,
     postponementReason: q.postponementReason, sortField: q.sortBy, sortDir: q.sortDir,
     // Browser-local period matching is applied separately, not in server-local TZ.
     period: null,
   }, value => parseTableBrowserDate(value, q.timeZone))
-    .filter(tablePeriodMatcher(q.period, q.timeZone));
+    .filter(tablePeriodMatcher(q.period, q.timeZone))
+    .filter((row) => (batch === 'batched' ? inBatch(row) : batch === 'not_batched' ? !inBatch(row) : true));
+  // In Pending Approval a batch is shown together, the Inherited work orders under their Master.
+  const filtered = q.status === 'Pending Approval' ? groupBatches(filteredAll as Array<T & BatchMarked>) as T[] : filteredAll;
   const approvalTierCounts = countWorkOrderListTiers(filtered, row => {
     const tier = row.approvalTier || 'standard';
     return tier === 'superintendent_locked' && !locks.get(row.vesselId ?? '')

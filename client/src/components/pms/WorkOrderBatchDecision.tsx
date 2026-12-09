@@ -299,3 +299,45 @@ export function BatchDecisionBanner({ workOrderId, status, canApprove = true, ca
     </div>
   );
 }
+
+/**
+ * Operation Dashboard, Pending Approvals: one line per batch that has work orders waiting, with Open batch
+ * (the same window as on the work order form). Rows carry the batch mark from the server.
+ */
+export function BatchPendingStrip({ rows, canDecide, onDone }: {
+  rows: Array<{ id: string; status?: string | null; batchRole?: string | null; batchMasterWouuid?: string | null; batchMasterNo?: string | null; batchSize?: number | null }>;
+  canDecide: boolean; onDone?: () => void;
+}) {
+  const [open, setOpen] = useState<{ workOrderId: string; mode: Mode } | null>(null);
+  const batches = useMemo(() => {
+    const map = new Map<string, { masterNo: string | null; size: number | null; waiting: number; firstId: string; mode: Mode }>();
+    for (const r of rows) {
+      if (!r.batchMasterWouuid) continue;
+      const mode: Mode = r.status === "Pending Office Review" ? "office_review" : "approval";
+      const key = `${r.batchMasterWouuid}|${mode}`;
+      const b = map.get(key) ?? { masterNo: r.batchMasterNo ?? null, size: r.batchSize ?? null, waiting: 0, firstId: r.id, mode };
+      b.waiting += 1;
+      if (r.batchRole === "master") b.firstId = r.id;
+      map.set(key, b);
+    }
+    return Array.from(map.entries());
+  }, [rows]);
+  if (batches.length === 0) return null;
+  const total = batches.reduce((n, [, b]) => n + b.waiting, 0);
+  return (
+    <div className="px-4 py-2 border-b border-gray-200 bg-indigo-50/60 space-y-1" data-testid="strip-batch-pending">
+      <div className="text-xs font-medium text-indigo-900" data-testid="text-batch-pending-count">{batches.length} Batch{batches.length === 1 ? "" : "es"} ({total} WO{total === 1 ? "" : "s"})</div>
+      {batches.map(([key, b]) => (
+        <div key={key} className="flex flex-wrap items-center gap-2 text-sm" data-testid={`row-batch-pending-${b.masterNo}`}>
+          <Layers className="h-4 w-4 text-indigo-600" />
+          <span className="text-gray-800">Batch completion — Master <span className="font-medium">{b.masterNo ?? "work order"}</span></span>
+          <span className="text-xs text-gray-600">{b.waiting} work order{b.waiting === 1 ? "" : "s"} waiting for {b.mode === "approval" ? "approval" : "office review"}{b.size ? ` · ${b.size} in the batch` : ""}</span>
+          {canDecide && (
+            <Button type="button" size="sm" className="h-7 text-xs ml-auto bg-indigo-600 hover:bg-indigo-700 text-white" onClick={() => setOpen({ workOrderId: b.firstId, mode: b.mode })} data-testid={`button-open-batch-${b.masterNo}`}>Open batch</Button>
+          )}
+        </div>
+      ))}
+      {open && <BatchDecisionDialog open onOpenChange={(o) => { if (!o) setOpen(null); }} workOrderId={open.workOrderId} mode={open.mode} onDone={onDone} />}
+    </div>
+  );
+}

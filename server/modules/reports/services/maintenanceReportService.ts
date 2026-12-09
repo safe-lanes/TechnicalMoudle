@@ -659,9 +659,12 @@ export async function getCompletedJobsData(vesselId: string, dateFrom?: string, 
     const job = jobsMap.get(wo.jobId || '');
     const comp = componentsByCodeMap.get(wo.componentCode || '');
 
-    const duration = parseFloat(wo.totalTimeHours || '0') || calculateDuration(wo.startDateTime, (wo as any).completionDateTime);
-    const persons = parseInt(wo.noOfPersons || '1') || 1;
-    const manHours = parseFloat(wo.manhours || '0') || (duration * persons);
+    // Work Order Batching (Jeevan, 7-Dec-2026): an Inherited work order records 0 persons, time and manhours
+    // (the work is recorded on its Master). The report shows 0 as entered, not a calculated value.
+    const zeroAsEntered = String(wo.noOfPersons ?? '').trim() === '0';
+    const duration = zeroAsEntered ? 0 : parseFloat(wo.totalTimeHours || '0') || calculateDuration(wo.startDateTime, (wo as any).completionDateTime);
+    const persons = zeroAsEntered ? 0 : parseInt(wo.noOfPersons || '1') || 1;
+    const manHours = zeroAsEntered ? 0 : parseFloat(wo.manhours || '0') || (duration * persons);
     totalManHours += manHours;
 
     return {
@@ -681,7 +684,7 @@ export async function getCompletedJobsData(vesselId: string, dateFrom?: string, 
       approver: (wo as any).approver || '\u2014',
       startDate: formatDateDDMMMYYYY(wo.startDateTime),
       completionDate: formatDateDDMMMYYYY(wo.dateCompleted || (wo as any).completionDateTime),
-      manHours: manHours > 0 ? manHours.toFixed(1) : '\u2014',
+      manHours: zeroAsEntered ? '0' : manHours > 0 ? manHours.toFixed(1) : '\u2014',
       skippedCycles: wo.missedCycles ?? 0,
       vesselName: isMultiVessel ? (vesselMap.get((wo as any).vesselId) || (wo as any).vesselId || '-') : vesselName
     };
@@ -909,9 +912,10 @@ export async function getAllJobsData(vesselId: string, dateFrom?: string, dateTo
     const job = jobsMap.get(wo.jobId || '');
     const comp = componentsByCodeMap.get(wo.componentCode || '');
 
-    const duration = parseFloat(wo.totalTimeHours || '0') || 0;
-    const persons = parseInt(wo.noOfPersons || '1') || 1;
-    const manHours = parseFloat(wo.manhours || '0') || (duration * persons);
+    const zeroAsEntered = String(wo.noOfPersons ?? '').trim() === '0'; // Inherited work order of a batch: 0 as entered
+    const duration = zeroAsEntered ? 0 : parseFloat(wo.totalTimeHours || '0') || 0;
+    const persons = zeroAsEntered ? 0 : parseInt(wo.noOfPersons || '1') || 1;
+    const manHours = zeroAsEntered ? 0 : parseFloat(wo.manhours || '0') || (duration * persons);
     if (manHours > 0) totalManHours += manHours;
 
     const status = wo.status || 'Active';
@@ -933,7 +937,7 @@ export async function getAllJobsData(vesselId: string, dateFrom?: string, dateTo
       dueDate: formatDateDDMMMYYYY((wo as any).dueDateSnapshot || wo.dueDate),
       completionDate: formatDateDDMMMYYYY(wo.dateCompleted || (wo as any).completionDateTime),
       status,
-      manHours: manHours > 0 ? manHours.toFixed(1) : '\u2014',
+      manHours: zeroAsEntered ? '0' : manHours > 0 ? manHours.toFixed(1) : '\u2014',
       remarks: (wo as any).remarks || (wo as any).comments || '\u2014',
       vesselName: isMultiVessel ? (vesselMap.get((wo as any).vesselId) || (wo as any).vesselId || '-') : vesselName,
     };

@@ -7,6 +7,7 @@ import WorkOrderPlanner from "./WorkOrderPlanner";
 import { useLocation } from "wouter";
 import { useVessel } from "@/contexts/VesselContext";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { BatchRoleBadge } from "@/components/pms/WorkOrderBatch";
 import { queryClient, apiRequest, invalidateByUrlPrefix } from "@/lib/queryClient";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -276,6 +277,8 @@ const WorkOrders: React.FC = () => {
     () => Array.from(criticalitySelections).sort().join(','),
     [criticalitySelections]
   );
+  // Work Order Batching: all work orders, only those in a batch, or only those that are not.
+  const [batchFilter, setBatchFilter] = useState<'' | 'batched' | 'not_batched'>('');
 
   const getReadParams = useCallback(() => {
     const params = new URLSearchParams();
@@ -289,8 +292,9 @@ const WorkOrders: React.FC = () => {
     if (criticalityParam) params.set('criticality', criticalityParam);
     if (selectedPostponementReason && selectedPostponementReason !== 'all') params.set('postponementReason', selectedPostponementReason);
     if (woSortField) { params.set('sortBy', woSortField); params.set('sortDir', woSortDir); }
+    if (batchFilter) params.set('batch', batchFilter);
     return params;
-  }, [applyVesselScope, browserTimeZone, isMyVessels, activeTab, debouncedSearch, periodFilter, selectedRank, criticalityParam, selectedPostponementReason, woSortField, woSortDir]);
+  }, [applyVesselScope, browserTimeZone, isMyVessels, activeTab, debouncedSearch, periodFilter, selectedRank, criticalityParam, selectedPostponementReason, woSortField, woSortDir, batchFilter]);
   const readStamp = `${accountScopeKey}|${getReadParams().toString()}`;
   const readStampRef = useRef(readStamp);
   readStampRef.current = readStamp;
@@ -748,6 +752,13 @@ const WorkOrders: React.FC = () => {
             <span className={`px-3 py-1 rounded-full text-xs font-medium shrink-0 ${getStatusBadgeColor(getDisplayStatus(wo))}`}>
               {getDisplayStatus(wo) === 'Due (Grace P)' ? 'Grace P' : getDisplayStatus(wo)}
             </span>
+            {(wo as any).batchRole && (
+              <span className="flex items-center gap-1 shrink-0" data-testid={`batch-mark-${wo.id}`}
+                title={(wo as any).batchRole === 'master' ? `Master of a batch of ${(wo as any).batchSize ?? ''} work orders` : `Inherited work order of the batch of ${(wo as any).batchMasterNo ?? 'its Master'}: filled, submitted and approved from the Master`}>
+                <BatchRoleBadge role={(wo as any).batchRole} />
+                {(wo as any).batchRole === 'inherited' && <span className="text-[11px] text-indigo-700 whitespace-nowrap">via Master{(wo as any).batchMasterNo ? ` ${(wo as any).batchMasterNo}` : ''}</span>}
+              </span>
+            )}
             {wo.formApprovalPending === true && (
               <span className="px-3 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800 border border-indigo-300 shrink-0" data-testid={`badge-form-approval-${wo.id}`}
                 title="A form of this work order is completed and waiting for office approval">
@@ -1522,6 +1533,18 @@ const WorkOrders: React.FC = () => {
         </Popover>
 
 
+        <select
+          className="h-10 border border-gray-300 rounded-md px-2 text-sm text-gray-700 bg-white"
+          value={batchFilter}
+          onChange={(e) => setBatchFilter(e.target.value as '' | 'batched' | 'not_batched')}
+          title="Work orders completed together as a batch (one Master and its Inherited work orders)"
+          data-testid="select-batch-filter"
+        >
+          <option value="">Batch: all</option>
+          <option value="batched">In a batch</option>
+          <option value="not_batched">Not in a batch</option>
+        </select>
+
         <Button
           variant="outline"
           className="text-gray-600"
@@ -1531,6 +1554,7 @@ const WorkOrders: React.FC = () => {
             setSelectedRank("");
             setCriticalitySelections(new Set());
             setSelectedPostponementReason("");
+            setBatchFilter('');
           }}
           data-testid="button-clear-filters"
         >

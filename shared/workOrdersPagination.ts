@@ -66,6 +66,8 @@ export const workOrderPageQuery = z.object({
   // Undefined means no client narrowing; "" explicitly means no vessels.
   vesselIds: z.string().max(12000).optional(),
   scope: z.enum(['all', 'my']).optional(),
+  // Work Order Batching: only work orders in a batch / only those that are not (omitted = all).
+  batch: z.enum(['batched', 'not_batched']).optional(),
   // Legacy callers without this field retain server-local period semantics.
   // The Work Orders screen always sends the initiating browser's IANA zone.
   timeZone: timeZone.default(Intl.DateTimeFormat().resolvedOptions().timeZone),

@@ -60,3 +60,9 @@ export async function findPlannedDate(vesselId: string, jobId: string, component
     .where(and(eq(plannerDates.vesselId, vesselId), eq(plannerDates.jobId, jobId), eq(plannerDates.componentId, componentId)));
   return row?.plannedDate || null;
 }
+
+/** Every active link (for marking the rows of a list that covers several vessels). */
+export async function findActiveAll(): Promise<WorkOrderLink[]> {
+  const db = await getDb();
+  return db.select().from(workOrderLinks).where(eq(workOrderLinks.isDeleted, false));
+}

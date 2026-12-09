@@ -5,6 +5,7 @@ import { AppError } from '../../shared/errors';
 import * as batch from '../services/workOrderBatchService';
 import * as fill from '../services/workOrderBatchFillService';
 import * as decision from '../services/workOrderBatchDecisionService';
+import * as batchForms from '../services/workOrderBatchFormService';
 
 function actorOf(req: Request): batch.BatchActor {
   const user = (req as AuthenticatedRequest).user as Record<string, unknown> | undefined;
@@ -21,6 +22,7 @@ async function answer(res: Response, work: () => Promise<unknown>) {
     res.json(await work());
   } catch (error) {
     if (error instanceof AppError) return res.status(error.statusCode).json({ error: error.message, ...(error.details || {}) });
+    if ((error as { name?: string })?.name === 'ZodError') return res.status(400).json({ error: ((error as { issues?: Array<{ message?: string }> }).issues ?? [])[0]?.message ?? 'Invalid input', code: 'INVALID_INPUT' });
     console.error('[work-order-batch]', error);
     res.status(500).json({ error: 'The batch request failed. Please try again.' });
   }
@@ -76,3 +78,32 @@ export const decideBatch = (req: Request, res: Response) =>
 
 export const decideBatchOfficeReview = (req: Request, res: Response) =>
   answer(res, async () => decision.decideBatchOfficeReview(req.params.masterId, req.body?.decisions && typeof req.body.decisions === 'object' ? req.body.decisions : {}, actionActorOf(req)));
+
+// Stage 4: forms in a batch.
+function formActorOf(req: Request): batchForms.FormActor {
+  const r = req as AuthenticatedRequest & { rbac?: { role?: string; userType?: string } };
+  const user = r.user as Record<string, unknown> | undefined;
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  return {
+    userUuid: text(user?.userUuid), name: text(user?.fullName), position: text(user?.rank_name) ?? text(user?.crewDesignation),
+    role: r.rbac?.role ?? text(user?.role) ?? '', userType: r.rbac?.userType ?? text(user?.userType), vesselId: text(user?.vesselId),
+  };
+}
+
+export const getBatchForms = (req: Request, res: Response) =>
+  answer(res, async () => ({ forms: await batchForms.getBatchForms(req.params.masterId, formActorOf(req)) }));
+
+export const linkBatchForm = (req: Request, res: Response) =>
+  answer(res, async () => batchForms.linkForm(req.params.masterId, String(req.body?.key ?? ''), Array.isArray(req.body?.workOrderIds) ? req.body.workOrderIds.map(String) : [], formActorOf(req)));
+
+export const unlinkBatchForm = (req: Request, res: Response) =>
+  answer(res, async () => batchForms.unlinkForm(req.params.masterId, String(req.body?.key ?? ''), String(req.body?.workOrderId ?? ''), formActorOf(req)));
+
+export const copyBatchForm = (req: Request, res: Response) =>
+  answer(res, async () => batchForms.copyFormAgain(req.params.masterId, String(req.body?.key ?? ''), formActorOf(req)));
+
+export const decideBatchForms = (req: Request, res: Response) =>
+  answer(res, async () => batchForms.decideBatchForms(req.params.masterId, req.body ?? {}, formActorOf(req)));
+
+export const overrideBatchForms = (req: Request, res: Response) =>
+  answer(res, async () => batchForms.overrideBatchForms(req.params.masterId, req.body ?? {}, formActorOf(req)));
