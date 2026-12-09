@@ -762,24 +762,39 @@ export async function sweepDefectsForApproval(vesselId: string): Promise<number>
     )`,
   ));
 
+  // 10-Dec-2026 (Suman, dev): each defect is handled on its own. Before, one defect that could not be routed
+  // (for example a Requested extension on a defect without a target date) threw out of this loop, and no other
+  // defect of the vessel got its approval started, at every sync. Such a defect is now skipped and logged.
+  let skipped = 0;
   for (const d of rows) {
     const hasRequested = Array.isArray(d.targetDateExtensions) && d.targetDateExtensions.some((e: any) => e?.status === 'Requested');
     if (hasRequested) {
-      const extension = d.targetDateExtensions.find((e: any) => e?.status === 'Requested');
-      const routing = await resolveDefectApprovalRouting(d.duuid, 'extension', extension?.newTargetDate ?? null, null);
-      const subject: DefectSubject = {
-        kind: 'defect-extension',
-        duuid: d.duuid,
-        extensionId: extension?.id,
-        classification: routing.classification,
-      };
-      const requuid = await maybeEngineSubmitScoped(routing.scope, d.duuid, subject, d.vesselId, null);
-      if (requuid) submitted++;
+      try {
+        const extension = d.targetDateExtensions.find((e: any) => e?.status === 'Requested');
+        const routing = await resolveDefectApprovalRouting(d.duuid, 'extension', extension?.newTargetDate ?? null, null);
+        const subject: DefectSubject = {
+          kind: 'defect-extension',
+          duuid: d.duuid,
+          extensionId: extension?.id,
+          classification: routing.classification,
+        };
+        const requuid = await maybeEngineSubmitScoped(routing.scope, d.duuid, subject, d.vesselId, null);
+        if (requuid) submitted++;
+      } catch (e) {
+        skipped++;
+        console.warn(`[approvals] defects arrival sweep: extension of defect ${d.duuid} skipped (${(e as Error)?.message ?? e}); the other defects continue`);
+      }
     }
     if (d.confirmCompleted === true && d.verified !== true) {
-      const requuid = await maybeEngineSubmitScoped(verScope(), d.duuid, { kind: 'defect-verification', duuid: d.duuid } as DefectSubject, d.vesselId, null);
-      if (requuid) submitted++;
+      try {
+        const requuid = await maybeEngineSubmitScoped(verScope(), d.duuid, { kind: 'defect-verification', duuid: d.duuid } as DefectSubject, d.vesselId, null);
+        if (requuid) submitted++;
+      } catch (e) {
+        skipped++;
+        console.warn(`[approvals] defects arrival sweep: verification of defect ${d.duuid} skipped (${(e as Error)?.message ?? e}); the other defects continue`);
+      }
     }
   }
+  if (skipped > 0) console.warn(`[approvals] defects arrival sweep vessel ${vesselId}: ${skipped} defect action(s) skipped, ${submitted} chain(s) started`);
   return submitted;
 }
