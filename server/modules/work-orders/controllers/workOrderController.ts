@@ -885,12 +885,17 @@ export async function savePlannedDate(req: Request, res: Response) {
       return res.status(400).json({ error: 'A specific vesselId, jobId, and componentId are required' });
     }
 
+    // Work Order Batching: an Inherited work order's planned date is the Master's (locked); a Master's
+    // new planned date is taken over by its Inherited work orders.
+    const batch = await import('../services/workOrderBatchService');
+    await batch.assertPlannedDateEditable(vesselId, jobId, componentId);
     const result = await plannerService.savePlannedDate(vesselId, jobId, componentId, plannedDate || null);
+    await batch.followMasterPlannedDate(vesselId, jobId, componentId, plannedDate || null);
     res.json(result);
   } catch (error: any) {
     console.error('Save planned date error:', error);
     if (error instanceof ValidationError) {
-      return res.status(400).json({ error: error.message });
+      return res.status(400).json({ error: error.message, ...(error.details || {}) });
     }
     res.status(500).json({ error: 'Failed to save planned date' });
   }
@@ -910,12 +915,15 @@ export async function bulkSavePlannedDate(req: Request, res: Response) {
       return res.status(400).json({ error: 'plannedDate is required' });
     }
 
+    const batch = await import('../services/workOrderBatchService');
+    for (const item of items) await batch.assertPlannedDateEditable(vesselId, item?.jobId, item?.componentId);
     const result = await plannerService.bulkSavePlannedDate(vesselId, items, plannedDate);
+    for (const item of items) await batch.followMasterPlannedDate(vesselId, item?.jobId, item?.componentId, plannedDate);
     res.json(result);
   } catch (error: any) {
     console.error('Bulk save planned date error:', error);
     if (error instanceof ValidationError) {
-      return res.status(400).json({ error: error.message });
+      return res.status(400).json({ error: error.message, ...(error.details || {}) });
     }
     res.status(500).json({ error: 'Failed to bulk save planned dates' });
   }

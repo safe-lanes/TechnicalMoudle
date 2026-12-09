@@ -803,6 +803,19 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
     businessRules: null,
     notes: 'History of a work order form (completed, reopened, discarded, approval decisions, override). Insert-only.',
   },
+  // 202: Work Order Batching — Master / Inherited links.
+  work_order_links: {
+    tableName: 'work_order_links',
+    category: 'BOTH_EDITABLE',
+    direction: 'bidirectional',
+    identityColumn: 'woluuid',
+    vesselScopeColumn: 'vessel_id',
+    vesselScopeJoinPath: null,
+    isGlobal: false,
+    isConfigurable: true,
+    businessRules: null,
+    notes: 'Work Order Batching: one Inherited work order linked to one Master work order. Leaving a batch = is_deleted with a reason (never hard-deleted).',
+  },
 
   // ── Defects ──
 
@@ -1993,6 +2006,8 @@ export function getSyncPhaseOrder(): string[][] {
      'job_form_requirements',
      // 200: forms of a work order, their completed versions and history (work_orders is in Phase 3).
      'work_order_forms', 'work_order_form_versions', 'work_order_form_events',
+     // 202: Master / Inherited links of a batch (work_orders is in Phase 3).
+     'work_order_links',
      'superintendent_notifications'],
     // Phase 5: SHIP_ONLY tables
     getTablesByCategory('SHIP_ONLY').map(t => t.tableName),

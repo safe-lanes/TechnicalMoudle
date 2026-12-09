@@ -2614,6 +2614,39 @@ export const workOrderFormSessions = pgTable("work_order_form_sessions", {
 export type WorkOrderFormSession = typeof workOrderFormSessions.$inferSelect;
 export type InsertWorkOrderFormSession = typeof workOrderFormSessions.$inferInsert;
 
+// Work Order Batching (mig 202): one row = one Inherited work order linked to one Master work order.
+// Master / Inherited is read from this table only (nothing is added to work_orders). Leaving a batch marks
+// the row is_deleted with the reason; the row is never hard-deleted (a deleted row would not reach the other
+// side by sync). Synced both ways (BOTH_EDITABLE).
+export const workOrderLinks = pgTable("work_order_links", {
+  woluuid: text("woluuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  vesselId: text("vessel_id").notNull(),
+  masterWoId: text("master_wo_id").notNull(), // work_orders.wouuid
+  inheritedWoId: text("inherited_wo_id").notNull(), // work_orders.wouuid
+  createdFrom: text("created_from").notNull().default("planner"), // 'planner' | 'wo_form'
+  hadPlannedDate: boolean("had_planned_date").notNull().default(false),
+  previousPlannedDate: text("previous_planned_date"),
+  linkedAt: tz("linked_at").notNull().defaultNow(),
+  linkedByUuid: text("linked_by_uuid"),
+  linkedByName: text("linked_by_name"),
+  removedReason: text("removed_reason"), // 'removed' | 'batch_cancelled' | 'rejected' | 'form_rejected'
+  removedAt: tz("removed_at"),
+  removedByUuid: text("removed_by_uuid"),
+  removedByName: text("removed_by_name"),
+  createdAt: tz("created_at").notNull().defaultNow(),
+  updatedAt: tz("updated_at").notNull().defaultNow(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+}, (table) => ({
+  masterIdx: index("idx_work_order_links_master").on(table.masterWoId, table.isDeleted),
+  inheritedIdx: index("idx_work_order_links_inherited").on(table.inheritedWoId, table.isDeleted),
+  vesselIdx: index("idx_work_order_links_vessel").on(table.vesselId, table.isDeleted),
+}));
+export type WorkOrderLink = typeof workOrderLinks.$inferSelect;
+export type InsertWorkOrderLink = typeof workOrderLinks.$inferInsert;
+
 // Component Class Regulatory Table - Classification and regulatory survey data (multiple rows per component)
 export const componentClassRegulatory = pgTable("component_class_regulatory", {
   id: integer("id").primaryKey().generatedByDefaultAsIdentity(),

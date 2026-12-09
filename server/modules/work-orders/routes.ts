@@ -3,6 +3,7 @@ import multer from 'multer';
 import { asyncHandler } from '../shared/middleware';
 import { requireRole, requireApproverOrRole } from '../../middleware/auth';
 import * as woCtrl from './controllers/workOrderController';
+import * as batchCtrl from './controllers/workOrderBatchController';
 import * as woPaging from './controllers/workOrderPagingController';
 import { tableListPage } from './controllers/workOrderTableListController';
 import * as woDocCtrl from './controllers/woDocumentController';
@@ -32,6 +33,15 @@ const upload = multer({
     }
   },
 });
+
+// ── Work Order Batching (9-Dec-2026): Master + Inherited work orders ──
+// Own path prefix, registered before the /work-orders/:id routes (no :param collision).
+router.get('/work-order-batches/of/:workOrderId', asyncHandler(batchCtrl.getBatch));
+router.get('/work-order-batches/candidates/:masterId', asyncHandler(batchCtrl.listCandidates));
+router.get('/work-order-batches/marks/:vesselId', asyncHandler(batchCtrl.listMarks));
+router.post('/work-order-batches', asyncHandler(batchCtrl.linkWorkOrders));
+router.post('/work-order-batches/:masterId/remove', asyncHandler(batchCtrl.removeFromBatch));
+router.post('/work-order-batches/:masterId/cancel', asyncHandler(batchCtrl.cancelBatch));
 
 // ── Dashboard Analytics ──
 
