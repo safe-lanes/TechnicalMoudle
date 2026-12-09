@@ -38540,7 +38540,7 @@ async function getVesselCodeForUuid(vesselId) {
   try {
     const pool4 = await getPool();
     const result = await pool4.query(
-      `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
+      `SELECT code FROM vessels WHERE vuuid = $1 LIMIT 1`,
       [vesselId]
     );
     const code = result.rows[0]?.vessel_code || null;
