@@ -100,7 +100,8 @@ function cleanup() {
 
   const listPage = async (status: string, batch = '') => {
     const p = new URLSearchParams({ vesselId: V, status, timeZone: 'UTC', page: '1', pageSize: '200', ...(batch ? { batch } : {}) });
-    return ((await call('GET', `/work-orders/list-page?${p.toString()}`, undefined, CE)).json?.items ?? []) as any[];
+    const page = (await call('GET', `/work-orders/list-page?${p.toString()}`, undefined, CE)).json;
+    return (page?.data?.items ?? page?.items ?? []) as any[];
   };
   const allTabs = async (batch = '') => { const out: any[] = []; for (const t of ['Planned', 'Due', 'Overdue']) out.push(...await listPage(t, batch)); return out; };
   const row = (rows: any[], w: { wouuid: string }) => rows.find((r) => r.wouuid === w.wouuid);
