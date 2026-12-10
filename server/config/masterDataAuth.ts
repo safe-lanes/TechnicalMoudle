@@ -1,32 +1,33 @@
 /**
  * AST-81738: calls to SAILERP's crew master data feed (/crewmasterdata).
  *
- * SAILERP no longer answers that feed anonymously. Technical's server sends
- * the shared service key (setting MASTER_DATA_SERVICE_KEY, same value as on
- * SAILERP; never in git). Because the key opens every client's data, the
- * Technical routes that pass this data on must only serve a signed-in SAILERP
- * user, and only for that user's own client (requireSailerpDomain).
+ * SAILERP no longer answers that feed anonymously. Every call Technical makes
+ * runs for a signed-in user (Sync Masters, the master-data and approvers
+ * pass-throughs), so the server passes that user's own SAILERP login on and
+ * SAILERP returns only that user's client. Nothing to configure. A shared key
+ * (MASTER_DATA_SERVICE_KEY, server env only) is sent only when there is no
+ * login, for a future background job.
+ *
+ * The Technical routes that pass this data on also check the login and the
+ * client themselves (requireSailerpDomain).
  */
 import type { NextFunction, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 
-let warnedNoKey = false;
-
-/** Headers for a server-side call to /crewmasterdata. */
-export function masterDataHeaders(): Record<string, string> {
+/** Headers for a server-side call to /crewmasterdata on behalf of `req`'s user. */
+export function masterDataHeaders(req?: Request): Record<string, string> {
   const headers: Record<string, string> = { accept: "*/*" };
-  const key = process.env.MASTER_DATA_SERVICE_KEY;
-  if (key) {
-    headers["x-service-key"] = key;
-  } else if (!warnedNoKey) {
-    warnedNoKey = true;
-    console.warn("[MasterData] MASTER_DATA_SERVICE_KEY is not set: SAILERP will refuse master data calls (401).");
+  const token = req ? bearer(req) : null;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  } else if (process.env.MASTER_DATA_SERVICE_KEY) {
+    headers["x-service-key"] = process.env.MASTER_DATA_SERVICE_KEY;
   }
   return headers;
 }
 
 function bearer(req: Request): string | null {
-  const raw = req.headers["authorization"];
+  const raw = req.headers?.["authorization"];
   const value = Array.isArray(raw) ? raw[0] : raw;
   if (typeof value !== "string") return null;
   const m = value.match(/^Bearer\s+(.+)$/i);

@@ -82,7 +82,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { getExternalMasterDataBaseUrl } = await import('./config/externalApi');
       const baseUrl = getExternalMasterDataBaseUrl();
       const url = `${baseUrl}/mocapprovers?domain=${encodeURIComponent(domain)}`;
-      const apiResponse = await fetch(url, { method: 'GET', headers: masterDataHeaders() });
+      const apiResponse = await fetch(url, { method: 'GET', headers: masterDataHeaders(req) });
       if (!apiResponse.ok) {
         return res.status(apiResponse.status).json({ error: `External API returned ${apiResponse.status}` });
       }
@@ -119,7 +119,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const url = buildExternalMasterDataUrl(endpoint, domain);
       const apiResponse = await fetch(url, {
         method: 'GET',
-        headers: masterDataHeaders(),
+        headers: masterDataHeaders(req),
       });
 
       if (!apiResponse.ok) {
@@ -257,7 +257,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const apiResponse = await fetch(buildExternalMasterDataUrl('vessels', domain), {
             method: 'GET',
-            headers: masterDataHeaders(),
+            headers: masterDataHeaders(req),
           });
           if (apiResponse.ok) {
             const apiData = await apiResponse.json();

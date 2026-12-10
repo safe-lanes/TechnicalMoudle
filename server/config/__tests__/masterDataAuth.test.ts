@@ -26,13 +26,21 @@ describe("masterDataAuth (AST-81738)", () => {
     delete process.env.MASTER_DATA_SERVICE_KEY;
   });
 
-  it("sends the service key on server calls", () => {
+  it("passes the signed-in user's SAILERP login on (no key needed)", () => {
+    const req: any = { headers: { authorization: login() } };
+    const h = masterDataHeaders(req);
+    expect(h.Authorization).toBe(req.headers.authorization);
+    expect(h["x-service-key"]).toBeUndefined();
+  });
+
+  it("uses the key only when there is no login (background job)", () => {
+    expect(masterDataHeaders({ headers: {} } as any)).toEqual({ accept: "*/*", "x-service-key": KEY });
     expect(masterDataHeaders()).toEqual({ accept: "*/*", "x-service-key": KEY });
   });
 
-  it("omits the header when the key is not set", () => {
+  it("sends neither when there is no login and no key", () => {
     delete process.env.MASTER_DATA_SERVICE_KEY;
-    expect(masterDataHeaders()).toEqual({ accept: "*/*" });
+    expect(masterDataHeaders({ headers: {} } as any)).toEqual({ accept: "*/*" });
   });
 
   it("no login -> 401", () => {
