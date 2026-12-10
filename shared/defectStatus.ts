@@ -75,6 +75,7 @@ export interface DefectStatusInput {
   targetCloseDate?: string | null;
   isDeferred?: boolean | null;
   actions?: unknown;
+  hasActions?: boolean | null;
 }
 
 /** Day-precision parse: YYYY-MM-DD…, DD-MM-YYYY, else Date.parse. Local midnight; null if invalid. */
@@ -98,7 +99,7 @@ export function computeDefectStatus(defect: DefectStatusInput, now: Date = new D
   const target = parseDefectDate(defect.targetCloseDate);
   if (target && today > target) return COMPUTED_STATUS.OVERDUE;
   if (defect.isDeferred === true) return COMPUTED_STATUS.EXTENDED;
-  if (Array.isArray(defect.actions) && defect.actions.length > 0) return COMPUTED_STATUS.IN_PROGRESS;
+  if (defect.hasActions === true || (Array.isArray(defect.actions) && defect.actions.length > 0)) return COMPUTED_STATUS.IN_PROGRESS;
   return COMPUTED_STATUS.REPORTED;
 }
 

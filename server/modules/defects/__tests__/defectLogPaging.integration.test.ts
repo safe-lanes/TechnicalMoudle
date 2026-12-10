@@ -87,8 +87,12 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
           const result = await readDefectLog({ page, pageSize, match: options });
           expect(result).toMatchObject({ total: 159, page, pageSize, totalPages: Math.ceil(159 / pageSize) });
           expect(result.items.map(r => r.id)).toEqual(before.slice((page - 1) * pageSize, page * pageSize).map(r => r.id));
-          expect(result.items[0].partAAttachments).toEqual(before[0].part_a_attachments);
-          expect(result.items[0].actions).toEqual(before[0].actions);
+          // Ordinary table pages exclude heavy attachment & JSON blobs while preserving action display and hasActions.
+          expect('partAAttachments' in result.items[0]).toBe(false);
+          expect('attachments' in result.items[0]).toBe(false);
+          expect('actions' in result.items[0]).toBe(false);
+          expect(result.items[0].actionTakenRequested).toBe('First action');
+          expect((result.items[0] as any).hasActions).toBe(true);
           expect(logs.slice(queryStart).every(q => /^\s*select\b/i.test(q.query))).toBe(true);
           pages.push(result);
         }
@@ -112,6 +116,8 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
       const exported = await readDefectLog({ page: 2, pageSize: 100, match }, true);
       expect(exported.items).toHaveLength(100);
       expect(exported.pageSize).toBe(100);
+      expect((exported.items[0] as any).partAAttachments).toEqual(before[0].part_a_attachments);
+      expect((exported.items[0] as any).actions).toEqual(before[0].actions);
     } finally { await client.query('ROLLBACK TO SAVEPOINT size_fixture'); }
   }, 30_000);
 
@@ -260,9 +266,10 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
       expect(filtered.page).toBe(13);
       expect(filtered.items).toHaveLength(38);
       const scanned = logs.slice(scanStart);
-      expect(scanned.filter(q => q.query.includes('attachments'))).toHaveLength(1);
+      expect(scanned.every(q => !q.query.includes('attachments'))).toBe(true);
+      expect(scanned.filter(q => q.query.includes('linked_defects'))).toHaveLength(1);
       expect(scanned.every(q => q.query.includes('limit'))).toBe(true);
-      expect(scanned.filter(q => !q.query.includes('attachments')).every(q => q.params.at(-1) === DEFECT_LOG_BATCH_SIZE)).toBe(true);
+      expect(scanned.filter(q => !q.query.includes('linked_defects')).every(q => q.params.at(-1) === DEFECT_LOG_BATCH_SIZE)).toBe(true);
       expect(scanned.every(q => !q.query.includes('offset'))).toBe(true);
       const started = performance.now();
       const exported = await readDefectLog({ ...input, match: { ...match, search: 'fixture' } }, true);
@@ -300,7 +307,8 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
         expect(result.total).toBe(5001);
         expect(result.items.map(r => r.duuid)).toEqual(expected.slice((result.page-1)*100,result.page*100));
         const queries = logs.slice(before);
-        expect(queries.filter(q => q.query.includes('attachments'))).toHaveLength(1);
+        expect(queries.every(q => !q.query.includes('attachments'))).toBe(true);
+        expect(queries.filter(q => q.query.includes('linked_defects'))).toHaveLength(1);
         expect(queries.every(q => q.query.includes('limit') && !q.query.includes('offset'))).toBe(true);
         console.info('Defect page profile', JSON.stringify({ candidates: 5001, page: result.page,
           rows: result.items.length, queries: queries.length, elapsedMs: Math.round(performance.now()-started),
@@ -343,7 +351,8 @@ describe.skipIf(!process.env.DATABASE_URL)('Defect Log actual PostgreSQL paging 
       expect(logs.slice(queryStart).filter(q => q.query.includes('select'))).toHaveLength(2);
       for (const [index, actions] of shapes.entries()) {
         const item = ordinary.items[index];
-        expect(item.actions).toEqual(actions);
+        expect('actions' in item).toBe(false);
+        expect((item as any).hasActions).toBe(Array.isArray(actions) && actions.length > 0);
         expect(item.actionTakenRequested).toBe(index === 14 ? 'Valid first' : 'Saved');
         expect(item.targetCloseDate).toBeNull();
       }

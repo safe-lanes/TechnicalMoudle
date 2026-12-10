@@ -65,6 +65,7 @@ export default function LinkDefectsModal({ open, onClose, defectId, currentLinke
         title: "Success",
         description: `Linked ${selectedDefects.length} defect(s) successfully`,
       });
+      queryClient.invalidateQueries({ queryKey: ['defects'] });
       queryClient.invalidateQueries({ queryKey: ['/technical/api/defects'] });
       queryClient.invalidateQueries({ queryKey: ['/technical/api/defects', defectId] });
       queryClient.invalidateQueries({ queryKey: ['/technical/api/defects', 'dashboard'] });

@@ -920,7 +920,6 @@ export default function DefectsLogWithTabs() {
           open={linkModal.open}
           onClose={() => {
             setLinkModal({ open: false, defectId: null, linkedDefects: [] });
-            invalidateByUrlPrefix(['defects', '/technical/api/defects']);
           }}
           defectId={linkModal.defectId}
           currentLinkedDefects={linkModal.linkedDefects}
@@ -931,7 +930,6 @@ export default function DefectsLogWithTabs() {
         open={newDefectModalOpen}
         onClose={() => {
           setNewDefectModalOpen(false);
-          invalidateByUrlPrefix(['defects', '/technical/api/defects']);
         }}
         mode="new"
       />
@@ -952,7 +950,6 @@ export default function DefectsLogWithTabs() {
           open={editModal.open}
           onClose={() => {
             setEditModal({ open: false, defectId: null });
-            invalidateByUrlPrefix(['defects', '/technical/api/defects']);
           }}
           defectId={editModal.defectId}
           mode="edit"

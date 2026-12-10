@@ -23,6 +23,20 @@ export function logEligibility(input: DefectLogRead): SQL {
   } else if (input.vesselIds?.length) {
     conditions.push(inArray(defects.vesselId, input.vesselIds));
   }
+  // Push single-vessel dropdown filtering into SQL (verified columns: vessel_id, vessel_name)
+  // with exact ID-or-case-insensitive-name fallback parity to createDefectLogMatcher.
+  const selectedVessel = input.match.selectedVessel;
+  if (selectedVessel && selectedVessel !== 'all') {
+    const normalizedName = input.match.selectedVesselName?.toLowerCase().trim();
+    if (normalizedName) {
+      conditions.push(or(
+        eq(defects.vesselId, selectedVessel),
+        sql`lower(btrim(coalesce(${defects.vesselName}, ''))) = ${normalizedName}`,
+      )!);
+    } else {
+      conditions.push(eq(defects.vesselId, selectedVessel));
+    }
+  }
   // Preserve the old backend predicate in addition to the browser predicate.
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const backendDay = today.toISOString().split('T')[0];
@@ -37,10 +51,68 @@ export function logEligibility(input: DefectLogRead): SQL {
 }
 
 export function needsLogMatching(input: DefectLogRead): boolean {
-  return Boolean((input.match.selectedVessel && input.match.selectedVessel !== 'all')
-    || input.match.selectedVesselNames?.length || input.match.search?.trim()
+  return Boolean(input.match.selectedVesselNames?.length || input.match.search?.trim()
     || input.match.periodValue || (input.match.dueOverdue && input.match.dueOverdue !== 'all'));
 }
+
+/**
+ * Slim table-only projection for ordinary Defect Log pages (export = false).
+ * Strictly limited to verified public.defects columns; computes actionTakenRequested
+ * and hasActions in SQL from the verified `actions` (json) column so large attachment,
+ * note, audit-trail, and full-action JSON blobs never cross the wire.
+ */
+export function logTableFields() {
+  return {
+    id: defects.id,
+    duuid: defects.duuid,
+    vesselId: defects.vesselId,
+    vesselName: defects.vesselName,
+    issueDate: defects.issueDate,
+    category: defects.category,
+    is_coc: defects.is_coc,
+    componentHardwareLevel3: defects.componentHardwareLevel3,
+    description: defects.description,
+    actionTakenRequested: sql<string>`CASE
+      WHEN json_typeof(${defects.actions}) = 'array'
+        AND json_array_length(${defects.actions}) > 0
+        AND json_typeof(${defects.actions} -> 0) = 'object'
+        AND json_typeof(${defects.actions} -> 0 -> 'actionDescription') = 'string'
+        AND (${defects.actions} -> 0 ->> 'actionDescription') <> ''
+      THEN (${defects.actions} -> 0 ->> 'actionDescription')
+      ELSE coalesce(${defects.actionTakenRequested}, '')
+    END`,
+    targetCloseDate: defects.targetCloseDate,
+    dateCompleted: defects.dateCompleted,
+    status: defects.status,
+    priority: defects.priority,
+    verified: defects.verified,
+    isDeferred: defects.isDeferred,
+    linkedDefects: defects.linkedDefects,
+    hasActions: sql<boolean>`CASE WHEN json_typeof(${defects.actions}) = 'array'
+      THEN json_array_length(${defects.actions}) > 0 ELSE false END`,
+  };
+}
+
+export type DefectLogTableRow = {
+  id: string;
+  duuid: string;
+  vesselId: string;
+  vesselName: string;
+  issueDate: string;
+  category: string;
+  is_coc: boolean;
+  componentHardwareLevel3: string | null;
+  description: string;
+  actionTakenRequested: string;
+  targetCloseDate: string | null;
+  dateCompleted: string | null;
+  status: string;
+  priority: string | null;
+  verified: boolean | null;
+  isDeferred: boolean;
+  linkedDefects: string[] | null;
+  hasActions: boolean;
+};
 
 /** No action/attachment arrays or full candidate records cross the scan boundary. */
 export function logScanFields(input: DefectLogRead) {
@@ -102,11 +174,15 @@ export async function readDefectLog(input: DefectLogRead, exporting = false) {
   return db.transaction(async tx => {
     const where = logEligibility(input);
     const order = [desc(defects.issueDate), asc(defects.duuid)];
-    const detail = (ids: string[]) => tx.select(getTableColumns(defects)).from(defects)
+    const tableColumns = logTableFields();
+    // Full-record detail stays isolated to explicit export=true reads.
+    const exportDetail = (ids: string[]) => tx.select(getTableColumns(defects)).from(defects)
+      .where(and(where, inArray(defects.duuid, ids))).orderBy(...order).limit(ids.length);
+    const tableDetail = (ids: string[]) => tx.select(tableColumns).from(defects)
       .where(and(where, inArray(defects.duuid, ids))).orderBy(...order).limit(ids.length);
     const matching = needsLogMatching(input);
 
-    // Common unfiltered navigation keeps the native count + bounded SQL page.
+    // Common unfiltered and single-vessel navigation keeps the native count + bounded SQL page.
     if (!matching && !exporting) {
       const [{ total }] = await tx.select({ total: sql<number>`count(*)::int` }).from(defects).where(where);
       input.signal?.throwIfAborted();
@@ -114,10 +190,10 @@ export async function readDefectLog(input: DefectLogRead, exporting = false) {
       const page = Math.min(input.page, totalPages);
       const selected = tx.select({ duuid: defects.duuid }).from(defects)
         .where(where).orderBy(...order).limit(input.pageSize).offset((page - 1) * input.pageSize).as('defect_log_page');
-      const rows = await tx.select(getTableColumns(defects)).from(defects)
+      const rows = await tx.select(tableColumns).from(defects)
         .innerJoin(selected, eq(defects.duuid, selected.duuid)).orderBy(...order);
       input.signal?.throwIfAborted();
-      return { items: rows.map(listActionDescription), total, page, pageSize: input.pageSize, totalPages };
+      return { items: rows, total, page, pageSize: input.pageSize, totalPages };
     }
 
     const matches = createDefectLogMatcher(input.match);
@@ -130,7 +206,7 @@ export async function readDefectLog(input: DefectLogRead, exporting = false) {
     const items: Defect[] = [];
     const flushExport = async () => {
       input.signal?.throwIfAborted();
-      if (exportIds.length) items.push(...(await detail(exportIds)).map(firstActionDescription));
+      if (exportIds.length) items.push(...(await exportDetail(exportIds)).map(firstActionDescription));
       exportIds = [];
     };
     for (;;) {
@@ -162,8 +238,8 @@ export async function readDefectLog(input: DefectLogRead, exporting = false) {
     }
     input.signal?.throwIfAborted();
     const selectedIds = input.page > totalPages ? lastPageIds : pageIds;
-    const rows = selectedIds.length ? await detail(selectedIds) : [];
+    const rows = selectedIds.length ? await tableDetail(selectedIds) : [];
     input.signal?.throwIfAborted();
-    return { items: rows.map(listActionDescription), total, page, pageSize: input.pageSize, totalPages };
+    return { items: rows, total, page, pageSize: input.pageSize, totalPages };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }
