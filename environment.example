@@ -39,6 +39,10 @@ APP_ENV="dev"
 EXTERNAL_MASTER_DATA_URL_DEV="https://dev.sl-sail.com/b/api/v1/crewmasterdata/getallmasterdata"
 EXTERNAL_MASTER_DATA_URL_PROD="https://prod.sl-sail.com/b/api/v1/crewmasterdata/getallmasterdata"
 
+# AST-81738: SAILERP refuses anonymous master data calls. Same value as SAILERP's
+# MASTER_DATA_SERVICE_KEY; set it on the server only, never commit the value.
+MASTER_DATA_SERVICE_KEY=""
+
 # ─── Sample .env files per environment ───────────────────────────────
 #
 # .env.local (developer machine):
