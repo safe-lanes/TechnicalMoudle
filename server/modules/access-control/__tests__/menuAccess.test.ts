@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 const mockStorage = vi.hoisted(() => ({
   getActiveMenuItems: vi.fn(),
   getRoleByName: vi.fn(),
+  getActiveRoles: vi.fn(),
   getRoleMenuPermissions: vi.fn(),
 }));
 
@@ -204,8 +205,11 @@ describe('buildTechnicalMenuAccessResponse', () => {
 });
 
 describe('GET /access-control/my-menus route integration', () => {
+  const selectedRoleRuid = '7a55c5d8-7c83-47eb-b71d-88bb2542ca32';
+
   beforeEach(() => {
     vi.clearAllMocks();
+    mockStorage.getActiveRoles.mockResolvedValue([]);
   });
 
   it('serves the new endpoint independently without altering GET /admin/menu-items', async () => {
@@ -273,6 +277,181 @@ describe('GET /access-control/my-menus route integration', () => {
       expect(resExisting.status).toBe(200);
       expect(Array.isArray(bodyExisting)).toBe(true);
       expect(bodyExisting.length).toBe(SAMPLE_MENUS.length);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
+  });
+
+  it('uses selected role grants only for verified Sail Admin or Super Admin callers', async () => {
+    mockStorage.getActiveMenuItems.mockResolvedValue(SAMPLE_MENUS as any);
+    mockStorage.getActiveRoles.mockResolvedValue([
+      {
+        ruid: selectedRoleRuid,
+        assignedRole: 'Selected Role',
+        isActive: true,
+        isDeleted: false,
+      },
+    ] as any);
+    mockStorage.getRoleMenuPermissions.mockResolvedValue([
+      {
+        id: 2,
+        roleRuid: selectedRoleRuid,
+        menuMuid: 'm-pms-dash',
+        canView: true,
+        canCreate: true,
+        canEdit: false,
+        canDelete: false,
+        isDeleted: false,
+      },
+    ] as any);
+
+    const app = express();
+    app.use((req: any, _res, next) => {
+      if (req.headers['x-test-jwt-role']) {
+        req.verifiedUser = {
+          userId: 'u-jwt',
+          role: req.headers['x-test-jwt-role'],
+          userType: 'Office',
+          missing: [],
+        };
+      }
+      req.rbac = {
+        role: req.headers['x-user-role'] ?? null,
+        userType: 'Office',
+        source: 'forwarded',
+      };
+      req.user = { role: 'Sail Admin' };
+      next();
+    });
+    app.use('/technical/api', accessControlRoutes);
+
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const selectedResponse = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=${selectedRoleRuid}`,
+        { headers: { 'x-test-jwt-role': 'Sail Admin', 'x-user-role': 'Vessel User' } },
+      );
+      const selectedBody = await selectedResponse.json();
+      expect(selectedResponse.status).toBe(200);
+      expect(selectedBody.scope).toBe('technical');
+      const selectedPms = selectedBody.modules.menus.find((m: any) => m.menuName === 'pms');
+      expect(selectedPms.children.find((m: any) => m.menuName === 'pms-dashboard'))
+        .toMatchObject({ view: 1, create: 1, edit: 0, delete: 0 });
+      expect(mockStorage.getRoleMenuPermissions).toHaveBeenCalledWith(selectedRoleRuid);
+      expect(mockStorage.getRoleByName).not.toHaveBeenCalled();
+
+      const superAdminResponse = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=${selectedRoleRuid}`,
+        { headers: { 'x-user-role': 'Super Admin' } },
+      );
+      expect(superAdminResponse.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
+  });
+
+  it('allows role overrides without an authenticated or administrator identity', async () => {
+    mockStorage.getActiveMenuItems.mockResolvedValue(SAMPLE_MENUS as any);
+    mockStorage.getActiveRoles.mockResolvedValue([
+      {
+        ruid: selectedRoleRuid,
+        assignedRole: 'Selected Role',
+        isActive: true,
+        isDeleted: false,
+      },
+    ] as any);
+    mockStorage.getRoleMenuPermissions.mockResolvedValue([
+      {
+        id: 2,
+        roleRuid: selectedRoleRuid,
+        menuMuid: 'm-pms-dash',
+        canView: true,
+        canCreate: false,
+        canEdit: false,
+        canDelete: false,
+        isDeleted: false,
+      },
+    ] as any);
+    const app = express();
+    app.use('/technical/api', accessControlRoutes);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const response = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=${selectedRoleRuid}`,
+      );
+      const payload = await response.json();
+      expect(response.status).toBe(200);
+      const pms = payload.modules.menus.find((m: any) => m.menuName === 'pms');
+      expect(pms.children.find((m: any) => m.menuName === 'pms-dashboard').view).toBe(1);
+      expect(mockStorage.getActiveRoles).toHaveBeenCalledOnce();
+      expect(mockStorage.getRoleMenuPermissions).toHaveBeenCalledWith(selectedRoleRuid);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
+  });
+
+  it('rejects malformed, repeated, unknown, inactive, or deleted role UUIDs', async () => {
+    mockStorage.getActiveRoles.mockResolvedValue([
+      {
+        ruid: selectedRoleRuid,
+        assignedRole: 'Inactive Role',
+        isActive: false,
+        isDeleted: false,
+      },
+      {
+        ruid: '3571c394-1a8a-45e2-b3ec-8b75d55ef110',
+        assignedRole: 'Deleted Role',
+        isActive: true,
+        isDeleted: true,
+      },
+    ] as any);
+    const app = express();
+    app.use((req: any, _res, next) => {
+      req.rbac = { role: 'Sail Admin', userType: 'Office', source: 'forwarded' };
+      next();
+    });
+    app.use('/technical/api', accessControlRoutes);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const invalid = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=not-a-uuid`,
+      );
+      expect(invalid.status).toBe(400);
+      expect((await invalid.json()).message).toContain('valid UUID');
+
+      const repeated = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=${selectedRoleRuid}&roleRuid=${selectedRoleRuid}`,
+      );
+      expect(repeated.status).toBe(400);
+      expect(mockStorage.getActiveRoles).not.toHaveBeenCalled();
+
+      const unavailable = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=${selectedRoleRuid}`,
+      );
+      expect(unavailable.status).toBe(404);
+
+      const unknown = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=ac99593e-2727-4e81-8314-246f55721115`,
+      );
+      expect(unknown.status).toBe(404);
+
+      const deleted = await fetch(
+        `${baseUrl}/technical/api/access-control/my-menus?roleRuid=3571c394-1a8a-45e2-b3ec-8b75d55ef110`,
+      );
+      expect(deleted.status).toBe(404);
+      expect(mockStorage.getRoleMenuPermissions).not.toHaveBeenCalled();
     } finally {
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }

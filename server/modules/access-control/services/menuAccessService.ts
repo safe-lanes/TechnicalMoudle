@@ -353,3 +353,23 @@ export async function getTechnicalMenuAccess(
     permissions,
   });
 }
+
+/**
+ * Load the Technical menu response for an already-resolved role.
+ * The caller must resolve this UUID against active, non-deleted roles first.
+ */
+export async function getTechnicalMenuAccessForRole(
+  roleRuid: string,
+  roleName: string,
+): Promise<TechnicalMenuAccessResponse> {
+  const [menuItems, permissions] = await Promise.all([
+    storage.getActiveMenuItems(),
+    storage.getRoleMenuPermissions(roleRuid),
+  ]);
+
+  return buildTechnicalMenuAccessResponse({
+    roleName,
+    menuItems,
+    permissions,
+  });
+}
