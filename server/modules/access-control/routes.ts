@@ -8,8 +8,12 @@ import {
   putRoleViewMappingsHandler,
   resolveViewModeHandler,
 } from './controllers/viewModeController';
+import { getMyTechnicalMenusHandler } from './controllers/menuAccessController';
 
 const router = Router();
+
+// ── Independent Technical menu-access API for SAIL landing page / consumers ──
+router.get('/access-control/my-menus', getMyTechnicalMenusHandler);
 
 // ── Role → View-Mode mapping (Task #324) ──
 // Distinct literal paths — no :param collision with /admin/access-control/:roleRuid
