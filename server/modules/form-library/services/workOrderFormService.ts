@@ -205,11 +205,14 @@ async function view(row: WorkOrderFormRow, position: number, wo: WorkOrder, edit
 export async function listForWorkOrder(workOrderId: string, actor: Actor): Promise<WorkOrderFormList> {
   const wo = await loadWorkOrder(workOrderId);
   assertVesselAccess(actor, wo.vesselId);
+  // Work Order Batching: an Inherited work order shows its own copies read-only; a Master waits for the whole batch.
+  const batchForms = await import('../../work-orders/services/workOrderBatchFormService');
+  // 11-Dec-2026: for a Master, what each of its form rows means for the batch (read first: it also adds the
+  // rows the batch needs on the Master, so they are in the list below).
+  const leadInfo = await batchForms.leadFormBatchInfo(wo.wouuid, actor as never);
   const rows = await woRepo.listWorkOrderForms(wo.wouuid);
   const events = rows.length ? await woRepo.listWorkOrderFormEvents(wo.wouuid) : [];
   const editableHere = rows.length ? await formsAreEditableHere(wo.vesselId) : false;
-  // Work Order Batching: an Inherited work order shows its own copies read-only; a Master waits for the whole batch.
-  const batchForms = await import('../../work-orders/services/workOrderBatchFormService');
   const inherited = rows.length ? await batchForms.inheritedMasterOf(wo.wouuid) : null;
   const inheritedMasterNo = inherited ? inherited.masterNo ?? '' : null;
   const section = async (key: FormLibraryCategory) => {
@@ -218,7 +221,9 @@ export async function listForWorkOrder(workOrderId: string, actor: Actor): Promi
     const out: WorkOrderFormView[] = [];
     for (const r of rows.filter((x) => x.section === key)) {
       const origin = base.findIndex((b) => b.jobFormUuid === r.jobFormUuid && b.formId === r.formId);
-      out.push(await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor, inheritedMasterNo));
+      const one = await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor, inheritedMasterNo);
+      const info = r.copyNo === 1 ? leadInfo?.get(r.wofuuid) : undefined;
+      out.push(info ? { ...one, batch: { masterId: info.masterId, key: info.key, level: info.level as FormLevel, levelLabel: info.levelLabel, requiredBy: info.requiredBy, awaiting: info.awaiting, decidable: info.decidable } } : one);
     }
     return out;
   };

@@ -119,7 +119,7 @@ export interface BatchFormGroup {
   requiredBy: string[];
   copies: BatchFormCopy[];
   /** Work orders of the batch that do not have the form: they can be ticked (Optional copy). */
-  canLink: Array<{ workOrderId: string; wouuid: string; workOrderNo: string | null }>;
+  canLink: Array<{ workOrderId: string; wouuid: string; workOrderNo: string | null; jobTitle: string | null; component: string | null }>;
 }
 export interface BatchFormsView {
   masterId: string; masterNo: string | null; groups: BatchFormGroup[];
@@ -261,12 +261,41 @@ export async function getBatchForms(masterRef: string, actor: FormActor): Promis
       newestRevisionNo: revisions.length ? Math.max(...revisions) : null, revisionsDiffer: new Set(revisions).size > 1,
       requiredBy, copies,
       canLink: others.length === 0 && !lead ? [] : batch.members.filter((m) => !have.has(m.wo.wouuid) && !BATCH_DONE_STATUSES.includes(String(m.wo.status ?? '')))
-        .map((m) => ({ workOrderId: m.wo.id, wouuid: m.wo.wouuid, workOrderNo: m.wo.workOrderNo ?? null })),
+        .map((m) => ({ workOrderId: m.wo.id, wouuid: m.wo.wouuid, workOrderNo: m.wo.workOrderNo ?? null,
+          jobTitle: (m.wo as { jobTitle?: string | null }).jobTitle ?? null, component: (m.wo as { component?: string | null }).component ?? null })),
     });
   }
   const isMaster = /^master$/i.test(String(actor.position ?? '').trim());
   return { masterId: master.id, masterNo: master.workOrderNo ?? null, groups, canChange, awaitingApproval,
     canOverride: here && isMaster && awaitingApproval > 0 && !BATCH_DONE_STATUSES.includes(String(master.status ?? '')) };
+}
+
+/**
+ * 11-Dec-2026 (Jeevan, QA round 1) — what the Master's own form rows show about their batch, by form row:
+ * the strictest "When needed" setting among the work orders of the batch (the Master's own row is Optional
+ * when only an Inherited work order's Job asks for the form), who requires it, and the copies that wait for
+ * the office approval of the signed-in user (decided from the form row's Review button, as for a single
+ * work order). null when the work order is not the Master of a batch. Never throws.
+ */
+export interface LeadFormBatchInfo {
+  masterId: string; key: string; level: string; levelLabel: string; requiredBy: string[];
+  awaiting: number; decidable: Array<{ wofuuid: string; workOrderNo: string | null }>;
+}
+export async function leadFormBatchInfo(wouuid: string, actor: FormActor): Promise<Map<string, LeadFormBatchInfo> | null> {
+  try {
+    if (!(await batchOfMaster(wouuid))) return null;
+    const view = await getBatchForms(wouuid, actor);
+    const out = new Map<string, LeadFormBatchInfo>();
+    for (const g of view.groups) {
+      if (!g.lead || g.copies.length === 0) continue;
+      out.set(g.lead.wofuuid, {
+        masterId: view.masterId, key: g.key, level: g.strictestLevel, levelLabel: g.strictestLabel, requiredBy: g.requiredBy,
+        awaiting: g.copies.filter((c) => c.state === 'completed' && c.approvalStatus === 'awaiting' && c.whenNeeded === 'office_approval').length,
+        decidable: g.copies.filter((c) => c.canDecide).map((c) => ({ wofuuid: c.wofuuid, workOrderNo: c.workOrderNo })),
+      });
+    }
+    return out;
+  } catch (e) { console.error('[work-order-batch] leadFormBatchInfo failed:', (e as Error)?.message || e); return null; }
 }
 
 // ── one copy per work order ────────────────────────────────────────────────────────────────────

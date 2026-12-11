@@ -389,6 +389,52 @@ export async function markBatchRows<T extends { wouuid?: string | null; id?: str
   }
 }
 
+/** Statuses of a Master whose postponement is approved. */
+const MASTER_POSTPONED: readonly string[] = ['Postponement Approved', 'Postponed'];
+/** An Inherited work order follows its Master's approved postponement only while it is still open itself. */
+const FOLLOWS_POSTPONEMENT = (status: unknown) => !BATCH_DONE_STATUSES.includes(String(status ?? ''))
+  && !['Awaiting Office Approval', 'Postponement Approved', 'Postponed', 'Cancelled'].includes(String(status ?? ''));
+
+/**
+ * 11-Dec-2026 (Jeevan, QA round 1) — an Inherited work order is postponed together with its Master.
+ * While the Master's postponement is approved, each open Inherited work order of its batch is SHOWN as
+ * Postponement Approved with the Master's "postponed until" date and reason. Nothing is stored on the
+ * Inherited work order (work order status is computed on read): when it leaves the batch, or the Master is
+ * no longer postponed, it shows its own Due / Overdue status again from its own dates.
+ * Rows that are not affected are returned unchanged. Never fails the read.
+ */
+export async function overlayBatchPostponement<T extends { wouuid?: string | null; status?: string | null }>(rows: T[]): Promise<T[]> {
+  try {
+    if (rows.length === 0) return rows;
+    const active = await links.findActiveAll();
+    if (active.length === 0) return rows;
+    const masterOf = new Map<string, string>();
+    for (const l of active) masterOf.set(l.inheritedWoId, l.masterWoId);
+    const byWouuid = new Map<string, T>();
+    for (const r of rows) if (r.wouuid) byWouuid.set(r.wouuid, r);
+    const masters = new Map<string, Record<string, unknown> | null>();
+    const out: T[] = [];
+    let changed = false;
+    for (const r of rows) {
+      const masterId = r.wouuid ? masterOf.get(r.wouuid) : undefined;
+      if (!masterId || !FOLLOWS_POSTPONEMENT(r.status)) { out.push(r); continue; }
+      if (!masters.has(masterId)) masters.set(masterId, (byWouuid.get(masterId) as Record<string, unknown> | undefined) ?? ((await repo.findById(masterId)) as Record<string, unknown> | undefined) ?? null);
+      const master = masters.get(masterId);
+      if (!master || master.isDeleted || !MASTER_POSTPONED.includes(String(master.status ?? ''))) { out.push(r); continue; }
+      changed = true;
+      out.push({
+        ...r, computedStatus: 'Postponement Approved', postponedWithMaster: true, postponedWithMasterNo: (master.workOrderNo as string | null) ?? null,
+        postponementEndDate: (master.postponementEndDate as string | null) ?? null, postponementReason: (master.postponementReason as string | null) ?? null,
+        postponementRemarks: (master.postponementRemarks as string | null) ?? null,
+      });
+    }
+    return changed ? out : rows;
+  } catch (e) {
+    console.error('[work-order-batch] postponement with the Master skipped:', (e as Error)?.message || e);
+    return rows;
+  }
+}
+
 /** Maintenance history of an Inherited work order says with which Master it was completed. */
 export async function withBatchNote(wouuid: string | null | undefined, remarks: string): Promise<string> {
   try {

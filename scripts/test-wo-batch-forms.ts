@@ -222,6 +222,11 @@ async function cleanup() {
   check('the Jobs hold different revisions of the permit: the newest is used on the Master', gp.revisionsDiffer === true && String(gp.newestRevisionNo) === newestJfr[1] && formCol(M, P, 'job_form_uuid') === newestJfr[0], [gp.newestRevisionNo, newestJfr, formCol(M, P, 'job_form_uuid')]);
   const mList = await formsOf(SHIP, M.wouuid, CE);
   check("the Master's own form list shows both forms", !!byId(mList, P) && !!byId(mList, C), [mList?.safety?.length, mList?.operational?.length]);
+  // 11-Dec-2026 (QA round 1): the Master's own row shows the setting of the batch, not "Optional".
+  check("the Master's checklist row is Optional for the Master itself but carries the setting of the batch", byId(mList, C)?.whenNeeded === 'optional' && byId(mList, C)?.batch?.level === gc.strictestLevel && gc.strictestLevel !== 'optional' && byId(mList, C)?.batch?.requiredBy?.[0] === W1.no,
+    { own: byId(mList, C)?.whenNeeded, batch: byId(mList, C)?.batch });
+  check("the Master's permit row carries the strictest setting of the batch", byId(mList, P)?.batch?.level === 'office_approval' && byId(mList, P)?.batch?.masterId === M.id, byId(mList, P)?.batch);
+  check('a work order that can be linked is listed with its name and component (for the link window)', typeof gc.canLink[0]?.jobTitle === 'string' && gc.canLink[0].jobTitle.length > 0 && 'component' in gc.canLink[0], gc.canLink[0]);
 
   hr('G2. The lock covers the whole batch');
   check('recording the work on the Master is locked, and the reason names an Inherited work order', mList?.gate?.workAllowed === false && (mList.gate.workLockReason ?? '').includes(W1.no) , mList?.gate);
@@ -298,6 +303,12 @@ async function cleanup() {
   check('office dashboard list: the form approval carries its batch (Inherited, the Master number)', mineRow?.batchRole === 'inherited' && mineRow?.batchMasterNo === M.no && mineRow?.batchMasterId === M.id, mineRow);
   const ov = await batchForms(SHORE, USER_A);
   check('office: the reviewer sees the copies of the batch in one place, one waiting', ov?.awaitingApproval === 1 && copyOf(group(ov, P), W2)?.canDecide === true && copyOf(group(ov, P), W2)?.overridden === true && ov?.canChange === false, [ov?.awaitingApproval, copyOf(group(ov, P), W2)]);
+  // 11-Dec-2026 (QA round 1): the office decides from the Review button of the Master's form row.
+  const officeMaster = await formsOf(SHORE, M.wouuid, USER_A);
+  check("office: the Master's permit row offers the waiting copy for review", byId(officeMaster, P)?.batch?.awaiting === 1 && byId(officeMaster, P)?.batch?.decidable?.length === 1 && byId(officeMaster, P)?.batch?.decidable?.[0]?.wofuuid === w2Permit && byId(officeMaster, P)?.batch?.decidable?.[0]?.workOrderNo === W2.no,
+    byId(officeMaster, P)?.batch);
+  const crewMaster = await formsOf(SHIP, M.wouuid, CE);
+  check('vessel: the crew is not offered the office decision', (byId(crewMaster, P)?.batch?.decidable?.length ?? 0) === 0, byId(crewMaster, P)?.batch);
   const officeBytes = await bytes(SHORE, `/work-order-forms/${w2Permit}/download`, USER_A);
   check("office: the copy's file is the form filled on the Master, byte for byte", officeBytes.status === 200 && sha(officeBytes.buffer) === sha(v2));
   const rj0 = await call(SHORE, 'POST', `/work-order-batches/${M.wouuid}/forms-decide`, { decision: 'reject', remarks: '' }, USER_A);

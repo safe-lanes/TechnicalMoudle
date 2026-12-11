@@ -10,6 +10,7 @@ import { uploadDocumentWithScanFeedback } from "@/lib/documentUploadScan";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ChevronDown, ChevronRight, Loader2, Paperclip, Plus, Save, Trash2, Upload } from "lucide-react";
 import { BatchRoleBadge, batchErrorText } from "@/components/pms/WorkOrderBatch";
 
@@ -58,6 +59,133 @@ export function useBatchFill(workOrderId: string | null | undefined, enabled = t
 const partKey = (l: FillSpareLine) => String(l.partCode || l.partNo || "").trim();
 const lineKey = (l: FillSpareLine) => `${partKey(l)}::${String(l.location || "").trim().toLowerCase()}`;
 const qtyOf = (l: FillSpareLine) => { const n = Number(l.quantityConsumed); return Number.isFinite(n) ? n : 0; };
+
+/**
+ * 11-Dec-2026 (Jeevan, QA round 1) — "+ Add Spare Part" of an Inherited work order: the same kind of window as
+ * on a single work order, with two lists: the spares of this work order's component, and all spares of the vessel.
+ */
+interface ComponentSpareItem { spare: { id?: number; partCode?: string | null; partNumber?: string | null; partName?: string | null; location?: string | null; location2?: string | null; robLocationA?: number | null; robLocationB?: number | null } }
+interface PickState { selected: boolean; qty: string; location: string; comments: string }
+function BatchSpareDialog({ member, vesselId, inventory, onAdd, onClose }: {
+  member: BatchFillMember; vesselId: string; inventory: InventoryItem[];
+  onAdd: (lines: FillSpareLine[]) => void; onClose: () => void;
+}) {
+  const [tab, setTab] = useState<"component" | "vessel">(member.componentCode ? "component" : "vessel");
+  const [search, setSearch] = useState("");
+  const [picks, setPicks] = useState<Record<string, PickState>>({});
+  const [problem, setProblem] = useState<string | null>(null);
+  const { data: componentData, isLoading: loadingComponent } = useQuery<{ success?: boolean; data?: ComponentSpareItem[] }>({
+    queryKey: [`/technical/api/inventory/spares-by-component-code/${vesselId}/${encodeURIComponent(member.componentCode ?? "")}`],
+    enabled: !!vesselId && !!member.componentCode,
+    staleTime: 60000,
+    retry: false,
+  });
+  const componentItems: InventoryItem[] = useMemo(() => {
+    const out: InventoryItem[] = [];
+    for (const c of componentData?.data ?? []) {
+      const code = String(c.spare.partCode || c.spare.partNumber || "").trim();
+      if (!code) continue;
+      const known = inventory.find((i) => i.spare.partCode === code);
+      if (known) { out.push(known); continue; }
+      const locations = [
+        c.spare.location ? { locationId: 0, locationName: c.spare.location, qty: Number(c.spare.robLocationA ?? 0) } : null,
+        c.spare.location2 ? { locationId: 0, locationName: c.spare.location2, qty: Number(c.spare.robLocationB ?? 0) } : null,
+      ].filter(Boolean) as InventoryItem["locations"];
+      out.push({ spare: { id: Number(c.spare.id ?? 0), partCode: code, partName: String(c.spare.partName ?? "") }, robTotal: locations.reduce((n, l) => n + l.qty, 0), locations });
+    }
+    return out;
+  }, [componentData, inventory]);
+  const needle = search.trim().toLowerCase();
+  const listed = (tab === "component" ? componentItems : inventory).filter((i) => !needle || `${i.spare.partCode} ${i.spare.partName}`.toLowerCase().includes(needle));
+  const shown = listed.slice(0, 200);
+  const pick = (code: string): PickState => picks[code] ?? { selected: false, qty: "", location: "", comments: "" };
+  const setPick = (code: string, patch: Partial<PickState>) => setPicks((prev) => ({ ...prev, [code]: { ...pick(code), ...patch } }));
+  const chosen = Object.entries(picks).filter(([, v]) => v.selected);
+
+  const add = () => {
+    const lines: FillSpareLine[] = [];
+    for (const [code, v] of chosen) {
+      const item = inventory.find((i) => i.spare.partCode === code) ?? componentItems.find((i) => i.spare.partCode === code);
+      const qty = Number(v.qty);
+      if (!Number.isFinite(qty) || qty <= 0) { setProblem(`Enter the quantity used for ${code}.`); return; }
+      if (!v.location) { setProblem(`Select the location for ${code}.`); return; }
+      const loc = item?.locations.find((l) => l.locationName === v.location);
+      if (loc && qty > Number(loc.qty)) { setProblem(`The quantity for ${code} (${qty}) is more than the stock at ${v.location} (${loc.qty}).`); return; }
+      lines.push({ partNo: code, partCode: code, description: item?.spare.partName ?? "", quantityConsumed: String(v.qty), location: v.location, locationId: loc?.locationId || null, comments: v.comments });
+    }
+    if (lines.length === 0) { setProblem("Select at least one spare part."); return; }
+    onAdd(lines);
+  };
+
+  return (
+    <Dialog open onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent className="max-w-[85vw] max-h-[85vh] overflow-hidden flex flex-col" data-testid="dialog-batch-spares">
+        <DialogHeader>
+          <DialogTitle>Select Spare Parts for {member.workOrderNo}</DialogTitle>
+          <DialogDescription>{[member.component, member.jobTitle].filter(Boolean).join(" — ")}. Select the spare parts consumed on this work order and enter the quantity used from each location.</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-wrap items-center gap-2 border-b pb-2">
+          <button type="button" onClick={() => setTab("component")} data-testid="tab-batch-spares-component"
+            className={`px-3 py-1.5 text-sm rounded-t border-b-2 ${tab === "component" ? "border-blue-600 text-blue-700 font-semibold" : "border-transparent text-gray-600 hover:text-gray-900"}`}>
+            Spares of the component{member.componentCode ? ` (${componentItems.length})` : ""}
+          </button>
+          <button type="button" onClick={() => setTab("vessel")} data-testid="tab-batch-spares-vessel"
+            className={`px-3 py-1.5 text-sm rounded-t border-b-2 ${tab === "vessel" ? "border-blue-600 text-blue-700 font-semibold" : "border-transparent text-gray-600 hover:text-gray-900"}`}>
+            All vessel spares ({inventory.length})
+          </button>
+          <Input className="ml-auto h-8 w-72" placeholder="Search part code or name" value={search} onChange={(e) => setSearch(e.target.value)} data-testid="input-batch-spares-search" />
+        </div>
+        <div className="flex-1 overflow-auto">
+          {tab === "component" && loadingComponent ? (
+            <div className="py-8 text-center text-gray-500"><Loader2 className="h-4 w-4 animate-spin inline mr-2" />Loading spare parts...</div>
+          ) : shown.length === 0 ? (
+            <div className="py-8 text-center text-gray-500" data-testid="text-batch-spares-empty">
+              {tab === "component" ? (member.componentCode ? "No spare parts are linked to this component. Use the tab All vessel spares." : "This work order has no component code. Use the tab All vessel spares.") : "No spare found."}
+            </div>
+          ) : (
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 sticky top-0 text-xs text-gray-600">
+                <tr>
+                  <th className="text-left py-2 px-2 w-12">Select</th><th className="text-left py-2 px-2">Part Code</th><th className="text-left py-2 px-2">Description</th>
+                  <th className="text-left py-2 px-2">ROB by location</th><th className="text-left py-2 px-2 w-24">Qty to Use</th><th className="text-left py-2 px-2 w-44">From Location</th><th className="text-left py-2 px-2">Comments</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((item) => {
+                  const code = item.spare.partCode; const v = pick(code);
+                  return (
+                    <tr key={`${tab}-${code}`} className="border-t hover:bg-gray-50" data-testid={`row-batch-spare-pick-${code}`}>
+                      <td className="py-1.5 px-2"><input type="checkbox" checked={v.selected} onChange={(e) => setPick(code, { selected: e.target.checked })} data-testid={`checkbox-batch-spare-pick-${code}`} /></td>
+                      <td className="py-1.5 px-2 font-mono text-xs">{code}</td>
+                      <td className="py-1.5 px-2">{item.spare.partName || "—"}</td>
+                      <td className="py-1.5 px-2 text-gray-700">{item.locations.length ? item.locations.map((l) => `${l.locationName}: ${l.qty}`).join(" · ") : "—"}</td>
+                      <td className="py-1.5 px-2"><Input type="number" min="0" className="h-8 w-20" placeholder="0" value={v.qty} data-testid={`input-batch-spare-pick-qty-${code}`}
+                        onChange={(e) => { const first = item.locations.find((l) => Number(l.qty) > 0) ?? item.locations[0]; setPick(code, { qty: e.target.value, selected: e.target.value ? true : v.selected, location: v.location || first?.locationName || "" }); }} /></td>
+                      <td className="py-1.5 px-2">
+                        <select className="border rounded px-1 py-1 text-sm w-full bg-white" value={v.location} onChange={(e) => setPick(code, { location: e.target.value })} data-testid={`select-batch-spare-pick-location-${code}`}>
+                          <option value="">Select</option>
+                          {item.locations.map((l) => <option key={`${l.locationId}-${l.locationName}`} value={l.locationName}>{l.locationName} ({l.qty})</option>)}
+                        </select>
+                      </td>
+                      <td className="py-1.5 px-2"><Input className="h-8" placeholder="Comments..." value={v.comments} onChange={(e) => setPick(code, { comments: e.target.value })} /></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {listed.length > shown.length && <div className="text-xs text-gray-500 px-2 py-2">Showing the first {shown.length} of {listed.length}. Type in the search box to narrow the list.</div>}
+        </div>
+        {problem && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2" data-testid="text-batch-spares-problem">{problem}</div>}
+        <DialogFooter className="pt-3 border-t">
+          <span className="mr-auto text-xs text-gray-500 self-center">{chosen.length} selected</span>
+          <Button type="button" variant="outline" onClick={onClose} data-testid="button-batch-spares-cancel">Cancel</Button>
+          <Button type="button" onClick={add} disabled={chosen.length === 0} data-testid="button-batch-spares-add">Add Selected Spares</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 /** Uploads of one Inherited work order (kept on that work order, document type "other" as in section B2). */
 function MemberUploads({ member, vesselId, disabled }: { member: BatchFillMember; vesselId: string; disabled: boolean }) {
@@ -136,7 +264,6 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [addFor, setAddFor] = useState<string | null>(null);
-  const [spareSearch, setSpareSearch] = useState("");
 
   const { data: inventoryData } = useQuery<{ data: InventoryItem[] }>({
     queryKey: [`/technical/api/inventory/spares-with-inventory/${vesselId}`],
@@ -231,11 +358,9 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
   if (loadError) return <div className="text-sm text-gray-500" data-testid="text-batch-fill-error">{batchErrorText(loadError)}</div>;
   if (!fill || fill.role !== "master") return null;
 
-  const addSpare = (wouuid: string, item: InventoryItem) => {
-    const loc = item.locations.find((l) => Number(l.qty) > 0) ?? item.locations[0];
-    change(wouuid, { consumedSpareParts: [...(edits[wouuid]?.consumedSpareParts ?? []),
-      { partNo: item.spare.partCode, partCode: item.spare.partCode, description: item.spare.partName, quantityConsumed: "1", location: loc?.locationName ?? "", locationId: loc?.locationId ?? null, comments: "" }] });
-    setAddFor(null); setSpareSearch("");
+  const addSpareLines = (wouuid: string, lines: FillSpareLine[]) => {
+    change(wouuid, { consumedSpareParts: [...(edits[wouuid]?.consumedSpareParts ?? []), ...lines] });
+    setAddFor(null);
   };
   const addRequired = (m: BatchFillMember) => {
     const have = new Set((edits[m.wouuid]?.consumedSpareParts ?? []).map(partKey));
@@ -250,7 +375,6 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
     }
     if (lines.length) change(m.wouuid, { consumedSpareParts: [...(edits[m.wouuid]?.consumedSpareParts ?? []), ...lines] });
   };
-  const searchResults = spareSearch.trim().length < 2 ? [] : inventory.filter((i) => `${i.spare.partCode} ${i.spare.partName}`.toLowerCase().includes(spareSearch.trim().toLowerCase())).slice(0, 8);
 
   return (
     <div className="space-y-3" data-testid="panel-batch-fill">
@@ -336,8 +460,8 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
                     <span className="text-sm font-medium text-gray-700">Spares consumed</span>
                     {canEdit && (
                       <>
-                        <Button type="button" variant="outline" size="sm" className="h-7" onClick={() => { setAddFor(addFor === m.wouuid ? null : m.wouuid); setSpareSearch(""); }} data-testid={`button-batch-add-spare-${m.workOrderNo}`}>
-                          <Plus className="h-3.5 w-3.5 mr-1" />Add spare
+                        <Button type="button" variant="outline" size="sm" className="h-7" onClick={() => setAddFor(m.wouuid)} data-testid={`button-batch-add-spare-${m.workOrderNo}`}>
+                          <Plus className="h-3.5 w-3.5 mr-1" />Add Spare Part
                         </Button>
                         {m.requiredSpareParts.length > 0 && (
                           <Button type="button" variant="ghost" size="sm" className="h-7" onClick={() => addRequired(m)} data-testid={`button-batch-add-required-${m.workOrderNo}`}>Add the required spares ({m.requiredSpareParts.length})</Button>
@@ -346,16 +470,7 @@ export function BatchFillSection({ workOrderId, vesselId, disabled = false, mast
                     )}
                   </div>
                   {addFor === m.wouuid && (
-                    <div className="border rounded p-2 mb-2 bg-gray-50">
-                      <Input autoFocus placeholder="Type a part code or name (at least 2 letters)" value={spareSearch} onChange={(ev) => setSpareSearch(ev.target.value)} data-testid={`input-batch-spare-search-${m.workOrderNo}`} />
-                      {searchResults.map((item) => (
-                        <button type="button" key={item.spare.id} className="w-full text-left text-sm px-2 py-1 hover:bg-white rounded flex gap-2" onClick={() => addSpare(m.wouuid, item)} data-testid={`option-batch-spare-${item.spare.partCode}`}>
-                          <span className="font-medium">{item.spare.partCode}</span><span className="text-gray-600 truncate">{item.spare.partName}</span>
-                          <span className="ml-auto text-xs text-gray-500 whitespace-nowrap">stock {item.robTotal}</span>
-                        </button>
-                      ))}
-                      {spareSearch.trim().length >= 2 && searchResults.length === 0 && <div className="text-xs text-gray-500 px-2 py-1">No spare found.</div>}
-                    </div>
+                    <BatchSpareDialog member={m} vesselId={vesselId} inventory={inventory} onAdd={(lines) => addSpareLines(m.wouuid, lines)} onClose={() => setAddFor(null)} />
                   )}
                   {e.consumedSpareParts.length === 0 ? (
                     <div className="text-sm text-gray-400">No spares entered for this work order.</div>

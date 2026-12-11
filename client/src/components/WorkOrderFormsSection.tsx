@@ -34,6 +34,14 @@ async function post<T>(url: string, body?: FormData | Record<string, unknown>): 
 const when = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
 
 const awaitingApproval = (form: WorkOrderFormView) => form.state === "completed" && form.approvalStatus === "awaiting";
+// Work Order Batching: a Master's form row shows the strictest setting of its batch, and the office reviews the
+// waiting copies of the Inherited work orders from this row's Review button.
+const LEVEL_RANK: Record<string, number> = { office_approval: 3, attach_before_start: 2, attach_before_submit: 1, optional: 0 };
+const shownLevel = (form: WorkOrderFormView) => (form.batch && (LEVEL_RANK[form.batch.level] ?? 0) > (LEVEL_RANK[form.whenNeeded] ?? 0) ? form.batch.level : form.whenNeeded);
+const batchToDecide = (form: WorkOrderFormView) => form.batch?.decidable.length ?? 0;
+const needsReview = (form: WorkOrderFormView) => form.approval.canDecide || batchToDecide(form) > 0;
+const batchWaitingText = (form: WorkOrderFormView) => form.state === "completed" && (form.batch?.awaiting ?? 0) > 0 && !awaitingApproval(form)
+  ? `Awaiting approval (${form.batch!.awaiting} work order${form.batch!.awaiting === 1 ? "" : "s"})` : null;
 
 function statusClass(form: WorkOrderFormView): string {
   if (form.approvalStatus === "approved" || (form.state === "completed" && form.approvalStatus !== "rejected")) return "text-emerald-700";
@@ -72,7 +80,11 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts, part, onG
   if (part === "operational" && operational === 0) return null;
   const all = [...data.safety, ...data.operational];
   const openForm = openId ? all.find((f) => f.wofuuid === openId) ?? null : null;
-  const refresh = () => qc.invalidateQueries({ queryKey: [listUrl] });
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: [listUrl] });
+    // a decision taken here for a batch changes the batch panel and the other work orders' form lists
+    void qc.invalidateQueries({ predicate: (q) => typeof q.queryKey[0] === "string" && (q.queryKey[0] as string).startsWith(`${API}/work-order-batches`) });
+  };
 
   return <div className="space-y-4 pt-2" data-testid="work-order-forms-section">
     {SECTIONS.filter((section) => !part || part === section.key).map((section) => {
@@ -83,17 +95,18 @@ export default function WorkOrderFormsSection({ workOrderId, onCounts, part, onG
         <div className="space-y-2">
           {rows.map((form) => <div key={form.wofuuid} className="flex flex-wrap items-center gap-2 rounded-md border bg-white px-3 py-2 text-sm" data-testid={`wo-form-${form.formId}-${form.copyNo}`}>
             <span className="w-16 shrink-0 text-gray-500">{section.number}.{form.position}{form.copyNo > 1 ? ` (${form.copyNo})` : ""}</span>
-            <span className="min-w-0 flex-1" title={`${FORM_LEVEL_INFO[form.whenNeeded]?.description ?? ""} ${FORM_LEVEL_INFO[form.whenNeeded]?.steps ?? ""}`}>
-              {form.formName}{form.required && <span className="text-red-500"> *</span>}{form.copyNo > 1 && <span className="ml-1 text-xs text-gray-500">copy {form.copyNo}</span>}
+            <span className="min-w-0 flex-1" title={`${FORM_LEVEL_INFO[shownLevel(form)]?.description ?? ""} ${FORM_LEVEL_INFO[shownLevel(form)]?.steps ?? ""}`}>
+              {form.formName}{(form.required || shownLevel(form) !== "optional") && <span className="text-red-500"> *</span>}{form.copyNo > 1 && <span className="ml-1 text-xs text-gray-500">copy {form.copyNo}</span>}
             </span>
-            <LevelChip level={form.whenNeeded} />
+            <LevelChip level={shownLevel(form)} />
+            {batchWaitingText(form) && <span className="rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900" data-testid={`wo-form-batch-waiting-${form.formId}`}><Clock className="mr-1 inline h-3 w-3" />{batchWaitingText(form)}</span>}
             <span className={awaitingApproval(form) ? "rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-900" : `text-xs font-medium ${statusClass(form)}`}
               data-testid={`wo-form-status-${form.formId}-${form.copyNo}`}>{awaitingApproval(form) && <Clock className="mr-1 inline h-3 w-3" />}{form.statusLine}</span>
             {form.can.edit && <Button type="button" size="sm" onClick={() => void openFormInHelper(form.wofuuid, toast, refresh)} data-testid={`button-open-edit-${form.formId}-${form.copyNo}`}>
               <FileText className="mr-1 h-4 w-4" />Open / Edit</Button>}
-            <Button type="button" size="sm" variant={form.approval.canDecide ? "default" : "outline"} onClick={() => setOpenId(form.wofuuid)} data-testid={`button-form-details-${form.formId}-${form.copyNo}`}
-              className={form.approval.canDecide ? "bg-amber-600 text-white hover:bg-amber-700" : undefined} title={form.approval.canDecide ? "This form is waiting for your approval" : undefined}>
-              {form.approval.canDecide ? "Review" : form.can.edit || form.can.complete || form.can.reopen ? "Form" : "View"}</Button>
+            <Button type="button" size="sm" variant={needsReview(form) ? "default" : "outline"} onClick={() => setOpenId(form.wofuuid)} data-testid={`button-form-details-${form.formId}-${form.copyNo}`}
+              className={needsReview(form) ? "bg-amber-600 text-white hover:bg-amber-700" : undefined} title={needsReview(form) ? "This form is waiting for your approval" : undefined}>
+              {needsReview(form) ? "Review" : form.can.edit || form.can.complete || form.can.reopen ? "Form" : "View"}</Button>
           </div>)}
         </div>
       </div>;
@@ -127,7 +140,26 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
   const approval = form.approval;
   const fileInput = useRef<HTMLInputElement>(null);
   const base = `${API}/work-order-forms/${form.wofuuid}`;
-  const level = FORM_LEVEL_INFO[form.whenNeeded];
+  const level = FORM_LEVEL_INFO[shownLevel(form)];
+  // Work Order Batching: the copies of this form on the Inherited work orders that wait for this user's approval.
+  const batch = form.batch && form.batch.decidable.length > 0 ? form.batch : null;
+  const [batchRejecting, setBatchRejecting] = useState(false);
+  const [batchRemarks, setBatchRemarks] = useState("");
+  const decideBatch = async (decision: "approve" | "reject") => {
+    if (!batch) return false;
+    setBusy(true); setError("");
+    try {
+      const res = await post<{ results?: Array<{ ok: boolean; workOrderNo: string | null; message: string }> }>(
+        `${API}/work-order-batches/${encodeURIComponent(batch.masterId)}/forms-decide`,
+        { decision, remarks: decision === "reject" ? batchRemarks.trim() : undefined, wofuuids: batch.decidable.map((d) => d.wofuuid) });
+      const failed = (res.results ?? []).filter((r) => !r.ok);
+      await onChanged();
+      if (failed.length > 0) { setError(failed.map((r) => `${r.workOrderNo ?? ""}: ${r.message}`).join(" ")); return false; }
+      toast({ title: decision === "approve" ? "Approval recorded on each work order" : "Rejection recorded on each work order" });
+      return true;
+    } catch (e) { setError(e instanceof Error ? e.message : "The decision could not be recorded."); return false; }
+    finally { setBusy(false); }
+  };
 
   const run = async (action: () => Promise<unknown>, done: string) => {
     setBusy(true); setError("");
@@ -161,6 +193,31 @@ function FormDialog({ form, onClose, onChanged, toast }: { form: WorkOrderFormVi
         {form.override && <div className="mt-1 text-xs text-red-700">Overridden by Master · {form.override.byName || "—"} · {when(form.override.at)} · {form.override.reason}</div>}
         {form.lockedReason && <div className="mt-2 flex items-center gap-1 text-xs text-gray-600"><Lock className="h-3 w-3" />{form.lockedReason}</div>}
       </div>
+
+      {batch && <section className="rounded-md border border-amber-300 bg-amber-50/60 p-3 text-sm" data-testid="wo-form-batch-approval">
+        <div className="font-semibold" style={{ color: "#1E3A5F" }}>Office approval for the batch</div>
+        <p className="mt-1 text-xs text-gray-700">This form was filled once on this Master work order. {batch.decidable.length === 1 ? "This work order has its own copy that waits" : `These ${batch.decidable.length} work orders each have their own copy that waits`} for your approval:</p>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {batch.decidable.map((d) => <span key={d.wofuuid} className="rounded border bg-white px-2 py-0.5 text-xs font-medium text-gray-800">{d.workOrderNo}</span>)}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">Read the form with View or Download below. The result is recorded on each work order. A work order whose copy is rejected leaves the batch and is corrected on its own.</p>
+        {!batchRejecting && <div className="mt-2 flex flex-wrap gap-2">
+          <Button type="button" size="sm" disabled={busy} className="bg-emerald-600 hover:bg-emerald-700" data-testid="button-approve-form-batch"
+            onClick={() => void decideBatch("approve")}>Approve{batch.decidable.length > 1 ? ` for ${batch.decidable.length} work orders` : ""}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={busy} className="text-destructive" data-testid="button-reject-form-batch"
+            onClick={() => { setBatchRejecting(true); setBatchRemarks(""); setError(""); }}>Reject</Button>
+        </div>}
+        {batchRejecting && <div className="mt-2 rounded-md border border-destructive/30 bg-white p-3">
+          <label className="text-sm font-semibold">Remarks for rejecting the form: <span className="text-destructive">*</span>
+            <textarea value={batchRemarks} maxLength={500} onChange={(e) => setBatchRemarks(e.target.value)} rows={2} className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm font-normal" data-testid="input-batch-approval-reason" />
+          </label>
+          <div className="mt-2 flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBatchRejecting(false)}>Cancel</Button>
+            <Button type="button" size="sm" variant="destructive" disabled={busy || batchRemarks.trim().length < 3} data-testid="button-reject-form-batch-confirm"
+              onClick={() => void decideBatch("reject").then((ok) => ok && setBatchRejecting(false))}>Reject form</Button>
+          </div>
+        </div>}
+      </section>}
 
       {form.whenNeeded === "office_approval" && form.copyNo === 1 && <section className="rounded-md border p-3 text-sm" data-testid="wo-form-approval">
         <div className="font-semibold" style={{ color: "#1E3A5F" }}>Office approval{approval.rule ? ` (${approval.rule === "all" ? "all" : "any one"})` : ""}</div>

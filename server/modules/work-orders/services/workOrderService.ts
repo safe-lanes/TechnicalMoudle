@@ -599,9 +599,12 @@ export async function listWorkOrders(vesselId?: string, vesselIds?: string[], pr
   });
 
   // Work Order Batching: Master / Inherited mark of each row (lists, dashboard). Skipped for the alert scan.
-  if (preloadedRows) return sortedWorkOrders;
-  const { markBatchRows } = await import('./workOrderBatchService');
-  return markBatchRows(sortedWorkOrders);
+  // 11-Dec-2026: an Inherited work order is shown as postponed while its Master's postponement is approved
+  // (computed here, nothing stored), for the lists, the reports and the overdue alert scan alike.
+  const { markBatchRows, overlayBatchPostponement } = await import('./workOrderBatchService');
+  const withPostponement = await overlayBatchPostponement(sortedWorkOrders);
+  if (preloadedRows) return withPostponement;
+  return markBatchRows(withPostponement);
 }
 
 /**
@@ -781,7 +784,7 @@ export async function getWorkOrder(id: string) {
         : vesselSettings.calendarLeadDaysNonCritical)
     : undefined;
 
-  return {
+  const enrichedWorkOrder = {
     ...workOrder,
     computedStatus: computeWorkOrderStatus({
       dueDate: workOrder.dueDate,
@@ -800,6 +803,9 @@ export async function getWorkOrder(id: string) {
     leadTimeValue,
     leadTimeUnit
   };
+  // 11-Dec-2026: an Inherited work order is shown as postponed while its Master's postponement is approved.
+  const { overlayBatchPostponement } = await import('./workOrderBatchService');
+  return (await overlayBatchPostponement([enrichedWorkOrder]))[0];
 }
 
 // ── Create Work Order ──

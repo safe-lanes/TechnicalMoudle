@@ -177,6 +177,15 @@ export interface WorkOrderFormView {
   history: WorkOrderFormEventView[];
   /** Office approval of the form (only for Office Approval Before Starting Work). */
   approval: WorkOrderFormApprovalView;
+  /**
+   * Work Order Batching: set on a form row of a Master work order that is filled for its batch. `level` is the
+   * strictest "When needed" setting among the work orders of the batch; `decidable` are the copies on the
+   * Inherited work orders that wait for the office approval of the signed-in user.
+   */
+  batch?: {
+    masterId: string; key: string; level: FormLevel; levelLabel: string; requiredBy: string[];
+    awaiting: number; decidable: Array<{ wofuuid: string; workOrderNo: string | null }>;
+  };
 }
 export interface WorkOrderFormApprovalView {
   /** workflow = a request is running or has run · none = no approval needed or not started · office = this is a vessel. */

@@ -131,6 +131,51 @@ function cleanup() {
   check('the Excel export has the Batch / Master WO column', xl.status === 200 && col > 0, header);
   check('it shows MASTER, the Master of an Inherited work order, and nothing for a single work order', /^MASTER/.test(cell(2)) && cell(3) === `INHERITED of ${M.no}` && cell(4) === '', [cell(2), cell(3), cell(4)]);
 
+  hr('L2b. Every tab: a batch is listed together, the Master first (11-Dec-2026)');
+  let openTab = '';
+  for (const t of ['Planned', 'Due', 'Overdue']) {
+    const rows = await listPage(t);
+    if (!row(rows, M)) continue;
+    openTab = t;
+    const i = (w: { wouuid: string }) => rows.findIndex((r) => r.wouuid === w.wouuid);
+    check(`tab ${t}: the Inherited work orders are directly under their Master`, [i(I1), i(I2)].sort((x, y) => x - y).join() === [i(M) + 1, i(M) + 2].join(), [i(M), i(I1), i(I2), i(FREE)]);
+    const only = await listPage(t, 'batched');
+    const j = (w: { wouuid: string }) => only.findIndex((r) => r.wouuid === w.wouuid);
+    check(`tab ${t} with the Batch filter: same order`, j(M) >= 0 && [j(I1), j(I2)].sort((x, y) => x - y).join() === [j(M) + 1, j(M) + 2].join(), [j(M), j(I1), j(I2)]);
+  }
+  check('the Master was found in one of the open tabs', openTab !== '', openTab);
+
+  hr("L2c. The Master's postponement is approved: the Inherited work orders are shown as postponed with it (11-Dec-2026)");
+  const stored = (w: { wouuid: string }) => shipSql(`SELECT status || '|' || coalesce(postponement_end_date,'') FROM work_orders WHERE wouuid='${w.wouuid}'`);
+  const before = { m: stored(M), i1: stored(I1), i2: stored(I2) };
+  quiet(`UPDATE work_orders SET status='Postponement Approved', postponement_end_date='2027-02-15', postponement_reason='Awaiting Spares' WHERE wouuid='${M.wouuid}';`);
+  const pp = await listPage('Postponed');
+  const k = (w: { wouuid: string }) => pp.findIndex((r) => r.wouuid === w.wouuid);
+  check('the Postponed tab shows the Master and both Inherited work orders', k(M) >= 0 && k(I1) >= 0 && k(I2) >= 0 && k(FREE) < 0, [k(M), k(I1), k(I2), k(FREE)]);
+  check('directly under the Master', [k(I1), k(I2)].sort((x, y) => x - y).join() === [k(M) + 1, k(M) + 2].join(), [k(M), k(I1), k(I2)]);
+  check("each Inherited work order shows Postponement Approved and the Master's date and reason",
+    [I1, I2].every((w) => row(pp, w)?.computedStatus === 'Postponement Approved' && row(pp, w)?.postponementEndDate === '2027-02-15' && row(pp, w)?.postponementReason === 'Awaiting Spares' && row(pp, w)?.postponedWithMaster === true && row(pp, w)?.postponedWithMasterNo === M.no),
+    row(pp, I1) && { s: row(pp, I1).computedStatus, d: row(pp, I1).postponementEndDate, r: row(pp, I1).postponementReason, w: row(pp, I1).postponedWithMaster });
+  const stillOpen = await allTabs();
+  check('they are no longer in Planned / Due / Overdue; the single work order still is', [M, I1, I2].every((w) => !row(stillOpen, w)) && !!row(stillOpen, FREE));
+  check('nothing is stored on the Inherited work orders', stored(I1) === before.i1 && stored(I2) === before.i2, [stored(I1), stored(I2)]);
+  const oneWo = (await call('GET', `/work-orders/${I1.id}`, undefined, CE)).json;
+  const oneRow = oneWo?.workOrder ?? oneWo?.data ?? oneWo;
+  check('the work order itself, when opened, shows the same', oneRow?.computedStatus === 'Postponement Approved' && oneRow?.postponementEndDate === '2027-02-15', oneRow && { s: oneRow.computedStatus, d: oneRow.postponementEndDate });
+  const rePp = await call('POST', `/work-orders/${I1.id}/re-postpone-request`, { nextDueDate: '2027-03-20', reason: `${TAG} re-postpone`, postponementReason: 'Awaiting Spares' }, CE);
+  check('an Inherited work order still cannot be postponed on its own', rePp.status >= 400 && stored(I1) === before.i1, rePp.text.slice(0, 200));
+  const out = await call('POST', `/work-order-batches/${M.id}/remove`, { workOrderId: I2.id }, CE);
+  check('an Inherited work order can leave the batch while the Master is postponed', out.status === 200, out.text.slice(0, 200));
+  const afterOpen = await allTabs(); const afterPp = await listPage('Postponed');
+  check('after leaving it shows its own status again, without the postponement date', !!row(afterOpen, I2) && !row(afterPp, I2) && row(afterOpen, I2)?.computedStatus !== 'Postponement Approved' && !row(afterOpen, I2)?.postponementEndDate && !row(afterOpen, I2)?.postponedWithMaster,
+    row(afterOpen, I2) && { s: row(afterOpen, I2).computedStatus, d: row(afterOpen, I2).postponementEndDate });
+  check('the other Inherited work order stays postponed with the Master', row(afterPp, I1)?.computedStatus === 'Postponement Approved');
+  quiet(`UPDATE work_orders SET status='${before.m.split('|')[0]}', postponement_end_date=NULL, postponement_reason=NULL WHERE wouuid='${M.wouuid}';`);
+  const backOpen = await allTabs();
+  check('when the Master is no longer postponed the Inherited work order shows its own status again', !!row(backOpen, I1) && row(backOpen, I1)?.computedStatus !== 'Postponement Approved' && !row(backOpen, I1)?.postponedWithMaster, row(backOpen, I1)?.computedStatus);
+  const again = await call('POST', '/work-order-batches', { masterId: M.id, workOrderIds: [I2.id], source: 'planner' }, CE);
+  check('the work order that left is added to the batch again for the next part', again.status === 200 && again.json?.batch?.members?.length === 2, again.text.slice(0, 200));
+
   hr('L3. Pending Approval: the batch is listed together');
   const now = () => new Date().toISOString();
   const partB = { startDateTime: now(), completionDateTime: now(), dateCompleted: now(), performedBy: 'Third Engineer', executionAssignedTo: 'Third Engineer', noOfPersons: '2', totalTimeHours: '3', manhours: '6',

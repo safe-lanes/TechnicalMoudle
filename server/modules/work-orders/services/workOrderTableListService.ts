@@ -49,8 +49,9 @@ export function buildWorkOrderTablePage<T extends WorkOrderListRow & { vesselId?
   }, value => parseTableBrowserDate(value, q.timeZone))
     .filter(tablePeriodMatcher(q.period, q.timeZone))
     .filter((row) => (batch === 'batched' ? inBatch(row) : batch === 'not_batched' ? !inBatch(row) : true));
-  // In Pending Approval a batch is shown together, the Inherited work orders under their Master.
-  const filtered = q.status === 'Pending Approval' ? groupBatches(filteredAll as Array<T & BatchMarked>) as T[] : filteredAll;
+  // 11-Dec-2026 (Jeevan, QA round 1): in every tab a batch is shown together, the Master first and its
+  // Inherited work orders directly under it, at the place the first of them has in the chosen sort order.
+  const filtered = groupBatches(filteredAll as Array<T & BatchMarked>) as T[];
   const approvalTierCounts = countWorkOrderListTiers(filtered, row => {
     const tier = row.approvalTier || 'standard';
     return tier === 'superintendent_locked' && !locks.get(row.vesselId ?? '')

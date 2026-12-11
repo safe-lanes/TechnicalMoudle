@@ -1035,6 +1035,11 @@ const WorkOrders: React.FC = () => {
       setPostponeApprovalDialogOpen(true);
       return;
     }
+    // Work Order Batching: an Inherited work order is postponed with its Master; the postponement is changed there.
+    if ((workOrder as any).postponedWithMaster) {
+      toast({ title: 'Postponed with its Master', description: `This work order is postponed together with its Master work order${(workOrder as any).postponedWithMasterNo ? ` ${(workOrder as any).postponedWithMasterNo}` : ''}. Change the postponement on the Master.` });
+      return;
+    }
     // WO already has an approved postponement — open the Re-Postponement screen
     if (workOrder.status === 'Postponement Approved' || workOrder.computedStatus === 'Postponement Approved') {
       setSelectedWorkOrder(workOrder);
