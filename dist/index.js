@@ -24903,6 +24903,7 @@ __export(workOrderBatchService_exports, {
   linkWorkOrders: () => linkWorkOrders,
   listCandidates: () => listCandidates,
   markBatchRows: () => markBatchRows,
+  overlayBatchPostponement: () => overlayBatchPostponement,
   releaseLink: () => releaseLink,
   removeFromBatch: () => removeFromBatch,
   statusBlockReason: () => statusBlockReason,
@@ -25201,6 +25202,47 @@ async function markBatchRows(rows) {
     return rows;
   }
 }
+async function overlayBatchPostponement(rows) {
+  try {
+    if (rows.length === 0) return rows;
+    const active3 = await findActiveAll();
+    if (active3.length === 0) return rows;
+    const masterOf = /* @__PURE__ */ new Map();
+    for (const l of active3) masterOf.set(l.inheritedWoId, l.masterWoId);
+    const byWouuid = /* @__PURE__ */ new Map();
+    for (const r of rows) if (r.wouuid) byWouuid.set(r.wouuid, r);
+    const masters = /* @__PURE__ */ new Map();
+    const out = [];
+    let changed = false;
+    for (const r of rows) {
+      const masterId = r.wouuid ? masterOf.get(r.wouuid) : void 0;
+      if (!masterId || !FOLLOWS_POSTPONEMENT(r.status)) {
+        out.push(r);
+        continue;
+      }
+      if (!masters.has(masterId)) masters.set(masterId, byWouuid.get(masterId) ?? await findById2(masterId) ?? null);
+      const master2 = masters.get(masterId);
+      if (!master2 || master2.isDeleted || !MASTER_POSTPONED.includes(String(master2.status ?? ""))) {
+        out.push(r);
+        continue;
+      }
+      changed = true;
+      out.push({
+        ...r,
+        computedStatus: "Postponement Approved",
+        postponedWithMaster: true,
+        postponedWithMasterNo: master2.workOrderNo ?? null,
+        postponementEndDate: master2.postponementEndDate ?? null,
+        postponementReason: master2.postponementReason ?? null,
+        postponementRemarks: master2.postponementRemarks ?? null
+      });
+    }
+    return changed ? out : rows;
+  } catch (e) {
+    console.error("[work-order-batch] postponement with the Master skipped:", e?.message || e);
+    return rows;
+  }
+}
 async function withBatchNote(wouuid, remarks) {
   try {
     if (!wouuid) return remarks;
@@ -25254,7 +25296,7 @@ async function getBatchDocument(woRef) {
   }
   return { vesselName: vesselName2, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), master: await one(master2, "master"), members };
 }
-var MAX_INHERITED, BATCH_OPEN_STATUSES, code, norm2, brief, isOpen, BATCH_DONE_STATUSES, BATCH_REWORK_STATUSES, savePlanned;
+var MAX_INHERITED, BATCH_OPEN_STATUSES, code, norm2, brief, isOpen, BATCH_DONE_STATUSES, BATCH_REWORK_STATUSES, savePlanned, MASTER_POSTPONED, FOLLOWS_POSTPONEMENT;
 var init_workOrderBatchService = __esm({
   "server/modules/work-orders/services/workOrderBatchService.ts"() {
     "use strict";
@@ -25285,6 +25327,8 @@ var init_workOrderBatchService = __esm({
       const planner = await Promise.resolve().then(() => (init_workOrderPlannerService(), workOrderPlannerService_exports));
       await planner.savePlannedDate(key.vesselId, key.jobId, key.componentId, date2);
     };
+    MASTER_POSTPONED = ["Postponement Approved", "Postponed"];
+    FOLLOWS_POSTPONEMENT = (status2) => !BATCH_DONE_STATUSES.includes(String(status2 ?? "")) && !["Awaiting Office Approval", "Postponement Approved", "Postponed", "Cancelled"].includes(String(status2 ?? ""));
   }
 });
 
@@ -25295,6 +25339,7 @@ __export(workOrderBatchFormService_exports, {
   decideBatchForms: () => decideBatchForms,
   getBatchForms: () => getBatchForms,
   inheritedMasterOf: () => inheritedMasterOf,
+  leadFormBatchInfo: () => leadFormBatchInfo,
   linkForm: () => linkForm,
   mergeBatchGate: () => mergeBatchGate,
   onFormCompleted: () => onFormCompleted,
@@ -25481,7 +25526,13 @@ async function getBatchForms(masterRef, actor4) {
       revisionsDiffer: new Set(revisions).size > 1,
       requiredBy,
       copies,
-      canLink: others.length === 0 && !lead ? [] : batch.members.filter((m) => !have.has(m.wo.wouuid) && !BATCH_DONE_STATUSES.includes(String(m.wo.status ?? ""))).map((m) => ({ workOrderId: m.wo.id, wouuid: m.wo.wouuid, workOrderNo: m.wo.workOrderNo ?? null }))
+      canLink: others.length === 0 && !lead ? [] : batch.members.filter((m) => !have.has(m.wo.wouuid) && !BATCH_DONE_STATUSES.includes(String(m.wo.status ?? ""))).map((m) => ({
+        workOrderId: m.wo.id,
+        wouuid: m.wo.wouuid,
+        workOrderNo: m.wo.workOrderNo ?? null,
+        jobTitle: m.wo.jobTitle ?? null,
+        component: m.wo.component ?? null
+      }))
     });
   }
   const isMaster2 = /^master$/i.test(String(actor4.position ?? "").trim());
@@ -25493,6 +25544,29 @@ async function getBatchForms(masterRef, actor4) {
     awaitingApproval,
     canOverride: here && isMaster2 && awaitingApproval > 0 && !BATCH_DONE_STATUSES.includes(String(master2.status ?? ""))
   };
+}
+async function leadFormBatchInfo(wouuid, actor4) {
+  try {
+    if (!await batchOfMaster(wouuid)) return null;
+    const view3 = await getBatchForms(wouuid, actor4);
+    const out = /* @__PURE__ */ new Map();
+    for (const g of view3.groups) {
+      if (!g.lead || g.copies.length === 0) continue;
+      out.set(g.lead.wofuuid, {
+        masterId: view3.masterId,
+        key: g.key,
+        level: g.strictestLevel,
+        levelLabel: g.strictestLabel,
+        requiredBy: g.requiredBy,
+        awaiting: g.copies.filter((c) => c.state === "completed" && c.approvalStatus === "awaiting" && c.whenNeeded === "office_approval").length,
+        decidable: g.copies.filter((c) => c.canDecide).map((c) => ({ wofuuid: c.wofuuid, workOrderNo: c.workOrderNo }))
+      });
+    }
+    return out;
+  } catch (e) {
+    console.error("[work-order-batch] leadFormBatchInfo failed:", e?.message || e);
+    return null;
+  }
 }
 async function copyLeadTo(lead, target, targetWo, actor4) {
   const base = { workOrderNo: targetWo.workOrderNo ?? null, wofuuid: target.wofuuid };
@@ -25842,10 +25916,11 @@ async function view(row, position, wo, editableHere, events, actor4, inheritedMa
 async function listForWorkOrder(workOrderId, actor4) {
   const wo = await loadWorkOrder(workOrderId);
   assertVesselAccess(actor4, wo.vesselId);
+  const batchForms = await Promise.resolve().then(() => (init_workOrderBatchFormService(), workOrderBatchFormService_exports));
+  const leadInfo = await batchForms.leadFormBatchInfo(wo.wouuid, actor4);
   const rows = await listWorkOrderForms(wo.wouuid);
   const events = rows.length ? await listWorkOrderFormEvents(wo.wouuid) : [];
   const editableHere = rows.length ? await formsAreEditableHere(wo.vesselId) : false;
-  const batchForms = await Promise.resolve().then(() => (init_workOrderBatchFormService(), workOrderBatchFormService_exports));
   const inherited = rows.length ? await batchForms.inheritedMasterOf(wo.wouuid) : null;
   const inheritedMasterNo = inherited ? inherited.masterNo ?? "" : null;
   const section = async (key) => {
@@ -25853,7 +25928,9 @@ async function listForWorkOrder(workOrderId, actor4) {
     const out = [];
     for (const r of rows.filter((x) => x.section === key)) {
       const origin = base.findIndex((b) => b.jobFormUuid === r.jobFormUuid && b.formId === r.formId);
-      out.push(await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor4, inheritedMasterNo));
+      const one = await view(r, (origin >= 0 ? origin : out.length) + 1, wo, editableHere, events, actor4, inheritedMasterNo);
+      const info = r.copyNo === 1 ? leadInfo?.get(r.wofuuid) : void 0;
+      out.push(info ? { ...one, batch: { masterId: info.masterId, key: info.key, level: info.level, levelLabel: info.levelLabel, requiredBy: info.requiredBy, awaiting: info.awaiting, decidable: info.decidable } } : one);
     }
     return out;
   };
@@ -35028,9 +35105,10 @@ async function listWorkOrders(vesselId, vesselIds, preloadedRows) {
     }
     return 0;
   });
-  if (preloadedRows) return sortedWorkOrders;
-  const { markBatchRows: markBatchRows2 } = await Promise.resolve().then(() => (init_workOrderBatchService(), workOrderBatchService_exports));
-  return markBatchRows2(sortedWorkOrders);
+  const { markBatchRows: markBatchRows2, overlayBatchPostponement: overlayBatchPostponement2 } = await Promise.resolve().then(() => (init_workOrderBatchService(), workOrderBatchService_exports));
+  const withPostponement = await overlayBatchPostponement2(sortedWorkOrders);
+  if (preloadedRows) return withPostponement;
+  return markBatchRows2(withPostponement);
 }
 async function getWorkOrdersWithComputedStatus(vesselId, vesselIds) {
   const enriched = await listWorkOrders(vesselId, vesselIds);
@@ -35130,7 +35208,7 @@ async function getWorkOrder3(id) {
   const isJobCritical3 = job?.jobPriority === "Critical" || job?.classRelated === "true" || job?.classRelated === true;
   const rhLeadTimeHours = workOrder.maintenanceBasis === "Running Hours" ? isJobCritical3 ? vesselSettings?.rhLeadHoursCritical ?? WORK_ORDER_THRESHOLDS.RH_LEAD_TIME_HOURS_CRITICAL : vesselSettings?.rhLeadHoursNonCritical ?? WORK_ORDER_THRESHOLDS.RH_LEAD_TIME_HOURS_NON_CRITICAL : void 0;
   const calendarLeadTimeDays2 = workOrder.maintenanceBasis !== "Running Hours" && vesselSettings ? isJobCritical3 ? vesselSettings.calendarLeadDaysCritical : vesselSettings.calendarLeadDaysNonCritical : void 0;
-  return {
+  const enrichedWorkOrder = {
     ...workOrder,
     computedStatus: computeWorkOrderStatus({
       dueDate: workOrder.dueDate,
@@ -35149,6 +35227,8 @@ async function getWorkOrder3(id) {
     leadTimeValue,
     leadTimeUnit
   };
+  const { overlayBatchPostponement: overlayBatchPostponement2 } = await Promise.resolve().then(() => (init_workOrderBatchService(), workOrderBatchService_exports));
+  return (await overlayBatchPostponement2([enrichedWorkOrder]))[0];
 }
 async function createWorkOrder(body) {
   const { insertWorkOrderSchema: insertWorkOrderSchema2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
@@ -74103,7 +74183,7 @@ function buildWorkOrderTablePage(rows, q, locks) {
     // Browser-local period matching is applied separately, not in server-local TZ.
     period: null
   }, (value) => parseTableBrowserDate(value, q.timeZone)).filter(tablePeriodMatcher(q.period, q.timeZone)).filter((row) => batch === "batched" ? inBatch(row) : batch === "not_batched" ? !inBatch(row) : true);
-  const filtered = q.status === "Pending Approval" ? groupBatches(filteredAll) : filteredAll;
+  const filtered = groupBatches(filteredAll);
   const approvalTierCounts = countWorkOrderListTiers(filtered, (row) => {
     const tier = row.approvalTier || "standard";
     return tier === "superintendent_locked" && !locks.get(row.vesselId ?? "") ? "superintendent_notification" : tier;
