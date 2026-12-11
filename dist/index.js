@@ -12484,6 +12484,9 @@ var init_maintenanceHistoryPersistence = __esm({
 });
 
 // shared/accessControlPolicy.ts
+function isRbacBypassRole(roleName) {
+  return !!roleName && RBAC_BYPASS_ROLE_NAMES.includes(roleName);
+}
 function isViewOnlyMenuName(menuName) {
   return !!menuName && VIEW_ONLY_MENU_NAMES.includes(menuName);
 }
@@ -12525,6 +12528,11 @@ function planRoleMenuPermissionSave(existing, submitted) {
     if (row.isDeleted !== true && !wanted.has(muid)) plan.softDelete.push(muid);
   });
   return plan;
+}
+function isPermissionEnforced(status2, roleName) {
+  if (status2 === "configured" || status2 === "error") return true;
+  if (status2 === "unconfigured") return !isRbacBypassRole(roleName);
+  return false;
 }
 var RBAC_BYPASS_ROLE_NAMES, VIEW_ONLY_MENU_NAMES;
 var init_accessControlPolicy = __esm({
@@ -37655,7 +37663,7 @@ function computeDefectStatus(defect, now = /* @__PURE__ */ new Date()) {
   const target = parseDefectDate(defect.targetCloseDate);
   if (target && today > target) return COMPUTED_STATUS.OVERDUE;
   if (defect.isDeferred === true) return COMPUTED_STATUS.EXTENDED;
-  if (Array.isArray(defect.actions) && defect.actions.length > 0) return COMPUTED_STATUS.IN_PROGRESS;
+  if (defect.hasActions === true || Array.isArray(defect.actions) && defect.actions.length > 0) return COMPUTED_STATUS.IN_PROGRESS;
   return COMPUTED_STATUS.REPORTED;
 }
 function isDefectOverdue(defect, now = /* @__PURE__ */ new Date()) {
@@ -78396,6 +78404,18 @@ function logEligibility(input) {
   } else if (input.vesselIds?.length) {
     conditions.push(inArray11(defects.vesselId, input.vesselIds));
   }
+  const selectedVessel = input.match.selectedVessel;
+  if (selectedVessel && selectedVessel !== "all") {
+    const normalizedName = input.match.selectedVesselName?.toLowerCase().trim();
+    if (normalizedName) {
+      conditions.push(or11(
+        eq38(defects.vesselId, selectedVessel),
+        sql39`lower(btrim(coalesce(${defects.vesselName}, ''))) = ${normalizedName}`
+      ));
+    } else {
+      conditions.push(eq38(defects.vesselId, selectedVessel));
+    }
+  }
   const today = /* @__PURE__ */ new Date();
   today.setHours(0, 0, 0, 0);
   const backendDay = today.toISOString().split("T")[0];
@@ -78409,7 +78429,38 @@ function logEligibility(input) {
   return and31(...conditions);
 }
 function needsLogMatching(input) {
-  return Boolean(input.match.selectedVessel && input.match.selectedVessel !== "all" || input.match.selectedVesselNames?.length || input.match.search?.trim() || input.match.periodValue || input.match.dueOverdue && input.match.dueOverdue !== "all");
+  return Boolean(input.match.selectedVesselNames?.length || input.match.search?.trim() || input.match.periodValue || input.match.dueOverdue && input.match.dueOverdue !== "all");
+}
+function logTableFields() {
+  return {
+    id: defects.id,
+    duuid: defects.duuid,
+    vesselId: defects.vesselId,
+    vesselName: defects.vesselName,
+    issueDate: defects.issueDate,
+    category: defects.category,
+    is_coc: defects.is_coc,
+    componentHardwareLevel3: defects.componentHardwareLevel3,
+    description: defects.description,
+    actionTakenRequested: sql39`CASE
+      WHEN json_typeof(${defects.actions}) = 'array'
+        AND json_array_length(${defects.actions}) > 0
+        AND json_typeof(${defects.actions} -> 0) = 'object'
+        AND json_typeof(${defects.actions} -> 0 -> 'actionDescription') = 'string'
+        AND (${defects.actions} -> 0 ->> 'actionDescription') <> ''
+      THEN (${defects.actions} -> 0 ->> 'actionDescription')
+      ELSE coalesce(${defects.actionTakenRequested}, '')
+    END`,
+    targetCloseDate: defects.targetCloseDate,
+    dateCompleted: defects.dateCompleted,
+    status: defects.status,
+    priority: defects.priority,
+    verified: defects.verified,
+    isDeferred: defects.isDeferred,
+    linkedDefects: defects.linkedDefects,
+    hasActions: sql39`CASE WHEN json_typeof(${defects.actions}) = 'array'
+      THEN json_array_length(${defects.actions}) > 0 ELSE false END`
+  };
 }
 function logScanFields(input) {
   return {
@@ -78446,15 +78497,6 @@ function firstActionDescription(row) {
     actionTakenRequested: row.actions && row.actions.length > 0 && row.actions[0].actionDescription ? row.actions[0].actionDescription : row.actionTakenRequested || ""
   };
 }
-function listActionDescription(row) {
-  const actions = row.actions;
-  const first = Array.isArray(actions) ? actions[0] : void 0;
-  const description = first !== null && typeof first === "object" && !Array.isArray(first) && "actionDescription" in first ? first.actionDescription : void 0;
-  return {
-    ...row,
-    actionTakenRequested: typeof description === "string" && description ? description : typeof row.actionTakenRequested === "string" ? row.actionTakenRequested : ""
-  };
-}
 async function readDefectLog(input, exporting = false) {
   if (!Number.isInteger(input.page) || input.page < 1 || !Number.isInteger(input.pageSize) || input.pageSize < 1 || input.pageSize > 100) {
     throw new RangeError("Invalid Defect Log page bounds");
@@ -78464,7 +78506,9 @@ async function readDefectLog(input, exporting = false) {
   return db14.transaction(async (tx) => {
     const where = logEligibility(input);
     const order = [desc6(defects.issueDate), asc8(defects.duuid)];
-    const detail = (ids) => tx.select(getTableColumns4(defects)).from(defects).where(and31(where, inArray11(defects.duuid, ids))).orderBy(...order).limit(ids.length);
+    const tableColumns = logTableFields();
+    const exportDetail = (ids) => tx.select(getTableColumns4(defects)).from(defects).where(and31(where, inArray11(defects.duuid, ids))).orderBy(...order).limit(ids.length);
+    const tableDetail = (ids) => tx.select(tableColumns).from(defects).where(and31(where, inArray11(defects.duuid, ids))).orderBy(...order).limit(ids.length);
     const matching = needsLogMatching(input);
     if (!matching && !exporting) {
       const [{ total: total2 }] = await tx.select({ total: sql39`count(*)::int` }).from(defects).where(where);
@@ -78472,9 +78516,9 @@ async function readDefectLog(input, exporting = false) {
       const totalPages2 = Math.max(1, Math.ceil(total2 / input.pageSize));
       const page5 = Math.min(input.page, totalPages2);
       const selected = tx.select({ duuid: defects.duuid }).from(defects).where(where).orderBy(...order).limit(input.pageSize).offset((page5 - 1) * input.pageSize).as("defect_log_page");
-      const rows2 = await tx.select(getTableColumns4(defects)).from(defects).innerJoin(selected, eq38(defects.duuid, selected.duuid)).orderBy(...order);
+      const rows2 = await tx.select(tableColumns).from(defects).innerJoin(selected, eq38(defects.duuid, selected.duuid)).orderBy(...order);
       input.signal?.throwIfAborted();
-      return { items: rows2.map(listActionDescription), total: total2, page: page5, pageSize: input.pageSize, totalPages: totalPages2 };
+      return { items: rows2, total: total2, page: page5, pageSize: input.pageSize, totalPages: totalPages2 };
     }
     const matches = createDefectLogMatcher(input.match);
     let total = 0;
@@ -78485,7 +78529,7 @@ async function readDefectLog(input, exporting = false) {
     const items = [];
     const flushExport = async () => {
       input.signal?.throwIfAborted();
-      if (exportIds.length) items.push(...(await detail(exportIds)).map(firstActionDescription));
+      if (exportIds.length) items.push(...(await exportDetail(exportIds)).map(firstActionDescription));
       exportIds = [];
     };
     for (; ; ) {
@@ -78516,9 +78560,9 @@ async function readDefectLog(input, exporting = false) {
     }
     input.signal?.throwIfAborted();
     const selectedIds = input.page > totalPages ? lastPageIds : pageIds;
-    const rows = selectedIds.length ? await detail(selectedIds) : [];
+    const rows = selectedIds.length ? await tableDetail(selectedIds) : [];
     input.signal?.throwIfAborted();
-    return { items: rows.map(listActionDescription), total, page: page4, pageSize: input.pageSize, totalPages };
+    return { items: rows, total, page: page4, pageSize: input.pageSize, totalPages };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -108166,8 +108210,285 @@ async function resolveViewModeHandler(req, res) {
   }
 }
 
+// server/modules/access-control/controllers/menuAccessController.ts
+init_auth();
+init_storage();
+
+// server/modules/access-control/services/menuAccessService.ts
+init_accessControlPolicy();
+init_storage();
+var TECHNICAL_MODULE_META = {
+  id: 6,
+  amuuid: "cd534c61-34c6-11f1-8b1c-067c10f01bd7",
+  modulename: "Technical",
+  shortname: "Technical",
+  isActive: 1,
+  isMain: 0,
+  url: null,
+  iconName: "modTechnical",
+  sortOrder: 6
+};
+var DEFAULT_MAIN_MENU_NAME = "pms";
+var MULTI_PAGE_PARENT_MENU_NAMES = /* @__PURE__ */ new Set([
+  "pms",
+  "defects",
+  "cert-surveys",
+  "admin"
+]);
+var DISABLED_MENU_NAMES = /* @__PURE__ */ new Set(["noon-report"]);
+var ORPHAN_ADMIN_MENU_NAMES = /* @__PURE__ */ new Set([
+  "admin-ranks",
+  "admin-sync-conflicts"
+]);
+var MENU_ICON_MAP = {
+  // Top-level menus
+  pms: "Wrench",
+  defects: "AlertTriangle",
+  "cert-surveys": "FileCheck",
+  admin: "Shield",
+  purchasing: "ShoppingCart",
+  "my-files": "FolderOpen",
+  "noon-report": "Anchor",
+  // PMS sub-menus & tabs
+  "pms-dashboard": "LayoutDashboard",
+  "pms-components": "Package",
+  "pms-work-orders": "ClipboardList",
+  "pms-running-hrs": "Clock",
+  "pms-spares": "Archive",
+  "pms-stores": "Store",
+  "pms-stores-stores": "Store",
+  "pms-stores-lubes": "Store",
+  "pms-stores-chemicals": "Store",
+  "pms-stores-others": "Store",
+  "pms-reports": "FileText",
+  "pms-modify-pms": "Settings2",
+  "pms-admin": "Settings",
+  "change-requests": "Settings2",
+  // Defects sub-menus
+  "defects-dashboard": "LayoutDashboard",
+  "defects-active": "List",
+  "defects-coc": "Flag",
+  "defects-recurring": "RefreshCw",
+  "defects-resolved": "CheckCircle",
+  "defects-reports": "FileText",
+  // Cert. & Surveys sub-menus
+  "cert-certificates": "FileSpreadsheet",
+  "cert-surveys-page": "ClipboardList",
+  // Admin sub-menus & nested items
+  "admin-masters": "FileSpreadsheet",
+  "admin-ships-certificates": "Shield",
+  "admin-ships-surveys": "ClipboardCheck",
+  "admin-ranks": "UserCog",
+  "admin-access-control": "ShieldCheck",
+  "admin-sync-dashboard": "Cloud",
+  "admin-sync-conflicts": "GitPullRequest",
+  "admin-sync-provisioning": "HardDrive",
+  "admin-sync-fleet": "Globe",
+  "admin-shipskart-catalogue": "ShoppingCart",
+  "admin-approval-workflow": "Workflow",
+  "approval-workflow-pms": "Workflow",
+  "approval-workflow-defects": "Workflow",
+  "admin-forms": "ClipboardCheck"
+};
+function toBinary(value) {
+  return value === true ? 1 : 0;
+}
+function compareMenuOrder(a, b) {
+  const aSort = a.sortOrder ?? Number.MAX_SAFE_INTEGER;
+  const bSort = b.sortOrder ?? Number.MAX_SAFE_INTEGER;
+  if (aSort !== bSort) return aSort - bSort;
+  return a.id - b.id;
+}
+function hasAnyDescendantView(children) {
+  return children.some(
+    (child) => child.view === 1 || hasAnyDescendantView(child.children)
+  );
+}
+function buildTechnicalMenuAccessResponse(params) {
+  const { roleName, menuItems, permissions } = params;
+  const activeMenus = menuItems.filter(
+    (m) => m.isActive !== false && m.isDeleted !== true
+  );
+  const disabledMuids = new Set(
+    activeMenus.filter((m) => DISABLED_MENU_NAMES.has(m.name)).map((m) => m.muid)
+  );
+  let expandedDisabled = true;
+  while (expandedDisabled) {
+    expandedDisabled = false;
+    for (const m of activeMenus) {
+      if (m.parentMenu && disabledMuids.has(m.parentMenu) && !disabledMuids.has(m.muid)) {
+        disabledMuids.add(m.muid);
+        expandedDisabled = true;
+      }
+    }
+  }
+  const visibleMenus = activeMenus.filter((m) => !disabledMuids.has(m.muid));
+  const activePerms = permissions.filter((p) => p.isDeleted !== true);
+  const status2 = roleName && activePerms.length > 0 ? "configured" : "unconfigured";
+  const enforced = isPermissionEnforced(status2, roleName);
+  const permsByMuid = /* @__PURE__ */ new Map();
+  for (const p of activePerms) {
+    permsByMuid.set(p.menuMuid, p);
+  }
+  const adminMenu = visibleMenus.find((m) => m.name === "admin");
+  const adminMuid = adminMenu?.muid ?? null;
+  const menuByMuid = /* @__PURE__ */ new Map();
+  for (const m of visibleMenus) {
+    menuByMuid.set(m.muid, m);
+  }
+  const childrenByParent = /* @__PURE__ */ new Map();
+  for (const m of visibleMenus) {
+    let effectiveParent = m.parentMenu ?? null;
+    if (!effectiveParent && adminMuid && ORPHAN_ADMIN_MENU_NAMES.has(m.name)) {
+      effectiveParent = adminMuid;
+    }
+    if (effectiveParent && !menuByMuid.has(effectiveParent)) {
+      effectiveParent = null;
+    }
+    const bucket = childrenByParent.get(effectiveParent) ?? [];
+    bucket.push(m);
+    childrenByParent.set(effectiveParent, bucket);
+  }
+  const evaluateDirectFlags = (menu) => {
+    const viewOnly = isViewOnlyMenuName(menu.name);
+    if (!enforced) {
+      return {
+        view: 1,
+        create: viewOnly ? 0 : 1,
+        edit: viewOnly ? 0 : 1,
+        delete: viewOnly ? 0 : 1
+      };
+    }
+    if (status2 !== "configured") {
+      return { view: 0, create: 0, edit: 0, delete: 0 };
+    }
+    const perm = permsByMuid.get(menu.muid);
+    if (!perm) {
+      return { view: 0, create: 0, edit: 0, delete: 0 };
+    }
+    return {
+      view: toBinary(perm.canView),
+      create: viewOnly ? 0 : toBinary(perm.canCreate),
+      edit: viewOnly ? 0 : toBinary(perm.canEdit),
+      delete: viewOnly ? 0 : toBinary(perm.canDelete)
+    };
+  };
+  const buildNode = (menu, visited) => {
+    const nextVisited = new Set(visited);
+    nextVisited.add(menu.muid);
+    const rawChildren = (childrenByParent.get(menu.muid) ?? []).filter((child) => !nextVisited.has(child.muid)).sort(compareMenuOrder);
+    const children = rawChildren.map((child) => buildNode(child, nextVisited));
+    const flags = evaluateDirectFlags(menu);
+    const effectiveView = MULTI_PAGE_PARENT_MENU_NAMES.has(menu.name) && children.length > 0 ? hasAnyDescendantView(children) ? 1 : 0 : flags.view;
+    return {
+      menuId: menu.muid,
+      menuName: menu.name,
+      shortCode: menu.name,
+      displayName: menu.displayName,
+      iconName: MENU_ICON_MAP[menu.name] ?? null,
+      route: menu.route ?? null,
+      moduleId: TECHNICAL_MODULE_META.id,
+      isMain: menu.name === DEFAULT_MAIN_MENU_NAME ? 1 : 0,
+      sortOrder: menu.sortOrder ?? null,
+      view: effectiveView,
+      create: flags.create,
+      edit: flags.edit,
+      delete: flags.delete,
+      children
+    };
+  };
+  const topLevelMenus = (childrenByParent.get(null) ?? []).slice().sort(compareMenuOrder).map((m) => buildNode(m, /* @__PURE__ */ new Set()));
+  const hasAccess = topLevelMenus.some((m) => m.view === 1);
+  return {
+    scope: "technical",
+    modules: {
+      ...TECHNICAL_MODULE_META,
+      hasAccess,
+      menus: topLevelMenus
+    }
+  };
+}
+async function getTechnicalMenuAccess(roleName) {
+  const normalizedRole = typeof roleName === "string" && roleName.trim() ? roleName.trim() : null;
+  const [menuItems, role] = await Promise.all([
+    storage.getActiveMenuItems(),
+    normalizedRole ? storage.getRoleByName(normalizedRole) : Promise.resolve(void 0)
+  ]);
+  const permissions = role ? await storage.getRoleMenuPermissions(role.ruid) : [];
+  return buildTechnicalMenuAccessResponse({
+    roleName: normalizedRole,
+    menuItems,
+    permissions
+  });
+}
+async function getTechnicalMenuAccessForRole(roleRuid, roleName) {
+  const [menuItems, permissions] = await Promise.all([
+    storage.getActiveMenuItems(),
+    storage.getRoleMenuPermissions(roleRuid)
+  ]);
+  return buildTechnicalMenuAccessResponse({
+    roleName,
+    menuItems,
+    permissions
+  });
+}
+
+// server/modules/access-control/controllers/menuAccessController.ts
+function resolveCallerRole(req) {
+  const jwtRole = req.verifiedUser?.role;
+  if (typeof jwtRole === "string" && jwtRole.trim()) {
+    return jwtRole.trim();
+  }
+  const forwardedRole = getRbacIdentity(req).role;
+  if (typeof forwardedRole === "string" && forwardedRole.trim()) {
+    return forwardedRole.trim();
+  }
+  return null;
+}
+var ROLE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function getMyTechnicalMenusHandler(req, res) {
+  const roleRuid = req.query.roleRuid;
+  if (roleRuid !== void 0) {
+    if (typeof roleRuid !== "string" || !ROLE_UUID_RE.test(roleRuid)) {
+      return res.status(400).json({
+        error: "Invalid roleRuid",
+        message: "roleRuid must be a valid UUID"
+      });
+    }
+    try {
+      const role = (await storage.getActiveRoles()).find(
+        (candidate) => candidate.isActive === true && candidate.isDeleted !== true && candidate.ruid.toLowerCase() === roleRuid.toLowerCase()
+      );
+      if (!role) {
+        return res.status(404).json({
+          error: "Role not found",
+          message: "No active, non-deleted role exists for the supplied roleRuid"
+        });
+      }
+      const payload = await getTechnicalMenuAccessForRole(role.ruid, role.assignedRole);
+      return res.json(payload);
+    } catch (error) {
+      return res.status(500).json({
+        error: "Failed to fetch Technical menu access",
+        details: error?.message ?? "Unknown error"
+      });
+    }
+  }
+  try {
+    const roleName = resolveCallerRole(req);
+    const payload = await getTechnicalMenuAccess(roleName);
+    res.json(payload);
+  } catch (error) {
+    res.status(500).json({
+      error: "Failed to fetch Technical menu access",
+      details: error?.message ?? "Unknown error"
+    });
+  }
+}
+
 // server/modules/access-control/routes.ts
 var router21 = Router22();
+router21.get("/access-control/my-menus", getMyTechnicalMenusHandler);
 router21.get("/admin/view-modes", requireAuth, getViewModesHandler);
 router21.get("/admin/role-view-mappings/resolve", requireAuth, resolveViewModeHandler);
 router21.get("/admin/role-view-mappings", requireAuth, getRoleViewMappingsHandler);
