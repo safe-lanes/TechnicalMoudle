@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
+import { masterDataHeaders, requireSailerpDomain } from "./config/masterDataAuth";
 import * as fs from "fs";
 import * as path from "path";
 import moduleRouter from "./modules";
@@ -71,7 +72,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/technical/api/admin/approvers', async (req, res) => {
+  // AST-81738: signed-in SAILERP user, own client only (the server call uses the service key).
+  app.get('/technical/api/admin/approvers', requireSailerpDomain('query'), async (req, res) => {
     const domain = req.query.domain as string;
     if (!domain || domain.trim().length === 0) {
       return res.status(400).json({ error: 'Missing required "domain" query parameter.' });
@@ -80,7 +82,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { getExternalMasterDataBaseUrl } = await import('./config/externalApi');
       const baseUrl = getExternalMasterDataBaseUrl();
       const url = `${baseUrl}/mocapprovers?domain=${encodeURIComponent(domain)}`;
-      const apiResponse = await fetch(url, { method: 'GET', headers: { 'accept': '*/*' } });
+      const apiResponse = await fetch(url, { method: 'GET', headers: masterDataHeaders(req) });
       if (!apiResponse.ok) {
         return res.status(apiResponse.status).json({ error: `External API returned ${apiResponse.status}` });
       }
@@ -100,7 +102,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     'mocapprovers',
   ];
 
-  app.get('/technical/api/external/master-data/:endpoint', async (req, res) => {
+  // AST-81738: signed-in SAILERP user, own client only (the server call uses the service key).
+  app.get('/technical/api/external/master-data/:endpoint', requireSailerpDomain('query'), async (req, res) => {
     const { endpoint } = req.params;
     if (!ALLOWED_EXTERNAL_ENDPOINTS.includes(endpoint.toLowerCase())) {
       return res.status(400).json({ error: `Unknown endpoint: ${endpoint}` });
@@ -116,7 +119,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const url = buildExternalMasterDataUrl(endpoint, domain);
       const apiResponse = await fetch(url, {
         method: 'GET',
-        headers: { 'accept': '*/*' },
+        headers: masterDataHeaders(req),
       });
 
       if (!apiResponse.ok) {
@@ -254,7 +257,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         try {
           const apiResponse = await fetch(buildExternalMasterDataUrl('vessels', domain), {
             method: 'GET',
-            headers: { 'accept': '*/*' }
+            headers: masterDataHeaders(req),
           });
           if (apiResponse.ok) {
             const apiData = await apiResponse.json();
