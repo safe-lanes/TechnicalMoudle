@@ -21,6 +21,15 @@ import {
 import { PeriodFilter, PeriodFilterValue } from "@/components/filters/PeriodFilter";
 import { getDisplayStatus, getDisplayedWorkOrderDueDate, getEffectiveStatus, isDisplayedWorkOrderDueDateExpected, shouldShowNextDueHourColumn } from "@shared/utils/workOrderFilters";
 import { workOrderTablePageQuery } from "./workOrdersList";
+import {
+  ensureSelectedRankInOptions,
+  readWorkOrdersRankOverride,
+  resolveWorkOrderRankFilterState,
+  shouldResetWorkOrdersPage,
+  writeWorkOrdersRankOverride,
+  type StoredRankOverride,
+} from "./workOrderRankFilter";
+import type { RankApiRow } from "@/hooks/useRanks";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -190,7 +199,6 @@ const WorkOrders: React.FC = () => {
   const [componentJobsExportIssues, setComponentJobsExportIssues] = useState<string[] | null>(null);
   const [searchTerm, setSearchTerm] = useState(() => readListState<string>('workOrdersSearch', ""));
   const [periodFilter, setPeriodFilter] = useState<PeriodFilterValue | null>(() => readListState<PeriodFilterValue | null>('workOrdersPeriodFilter', null));
-  const [selectedRank, setSelectedRank] = useState(() => readListState<string>('workOrdersRank', ""));
   const [criticalitySelections, setCriticalitySelections] = useState<Set<string>>(() => new Set(readListState<string[]>('workOrdersCriticality', [])));
   const [criticalityPopoverOpen, setCriticalityPopoverOpen] = useState(false);
   const [selectedPostponementReason, setSelectedPostponementReason] = useState(() => readListState<string>('workOrdersPostponementReason', ""));
@@ -235,7 +243,6 @@ const WorkOrders: React.FC = () => {
   // Write-through persistence for the list state restored above.
   useEffect(() => { writeListState('workOrdersSearch', searchTerm); }, [searchTerm]);
   useEffect(() => { writeListState('workOrdersPeriodFilter', periodFilter); }, [periodFilter]);
-  useEffect(() => { writeListState('workOrdersRank', selectedRank); }, [selectedRank]);
   useEffect(() => { writeListState('workOrdersCriticality', Array.from(criticalitySelections)); }, [criticalitySelections]);
   useEffect(() => { writeListState('workOrdersPostponementReason', selectedPostponementReason); }, [selectedPostponementReason]);
   useEffect(() => { writeListState('workOrdersPage', currentPage); }, [currentPage]);
@@ -254,6 +261,54 @@ const WorkOrders: React.FC = () => {
   const { isSailAdmin, isClientAdmin, isVessel, isHeadOfDept } = useUIRole();
   const { isOfficeUser, currentUser, domain } = useAuth();
   const accountScopeKey = `${domain ?? ''}|${currentUser?.userUuid ?? ''}|${currentUser?.role ?? ''}|${currentUser?.userType ?? ''}`;
+  const rankOverrideAccountKey = `${accountScopeKey}|${currentUser?.id ?? ''}|${currentUser?.username ?? ''}`;
+  const [manualRankOverride, setManualRankOverride] = useState<StoredRankOverride | null>(() =>
+    readWorkOrdersRankOverride(rankOverrideAccountKey),
+  );
+  const effectiveManualOverride = useMemo<StoredRankOverride | null>(() => {
+    if (manualRankOverride && manualRankOverride.accountKey === rankOverrideAccountKey) {
+      return manualRankOverride;
+    }
+    return readWorkOrdersRankOverride(rankOverrideAccountKey);
+  }, [rankOverrideAccountKey, manualRankOverride]);
+
+  const needsRankIdLookup =
+    !!currentUser &&
+    currentUser.userType === "Ship" &&
+    effectiveManualOverride === null &&
+    !currentUser.rank_name?.trim() &&
+    !!currentUser.rankId?.trim();
+
+  const { data: availableRanksData, isPending: availableRanksPending } = useQuery<RankApiRow[]>({
+    queryKey: ['/technical/api/admin/available-ranks'],
+    staleTime: 5 * 60 * 1000,
+    enabled: needsRankIdLookup,
+    retry: false,
+  });
+
+  const { selectedRank, isReady: rankFilterReady } = useMemo(
+    () =>
+      resolveWorkOrderRankFilterState({
+        currentUser,
+        accountKey: rankOverrideAccountKey,
+        manualOverride: effectiveManualOverride,
+        availableRanks: availableRanksData,
+        availableRanksPending,
+      }),
+    [currentUser, rankOverrideAccountKey, effectiveManualOverride, availableRanksData, availableRanksPending],
+  );
+
+  const handleRankChange = useCallback(
+    (nextRank: string) => {
+      const nextOverride: StoredRankOverride = {
+        accountKey: rankOverrideAccountKey,
+        value: nextRank,
+      };
+      writeWorkOrdersRankOverride(nextOverride);
+      setManualRankOverride(nextOverride);
+    },
+    [rankOverrideAccountKey],
+  );
   const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const { resolvedUserName } = useResolvedUserName();
   // Office (shore) replacement for the removed every-minute auto-scan: on shore,
@@ -303,20 +358,25 @@ const WorkOrders: React.FC = () => {
 
   // Only the main table uses application-server paging. Independent SQL reads
   // (exports, review queue and availability) retain their existing paths.
+  const listQueryReady = vesselScopeReady && rankFilterReady;
   const listParams = getReadParams();
   listParams.set('page', String(currentPage));
   listParams.set('pageSize', String(itemsPerPage));
   const { data: listPage, isLoading, isFetching, error } = useQuery(
     workOrderTablePageQuery<WorkOrderWithHydratedData>(
       accountScopeKey, vesselScopeKey,
-      `/technical/api/work-orders/list-page?${listParams.toString()}`, vesselScopeReady,
+      `/technical/api/work-orders/list-page?${listParams.toString()}`, listQueryReady,
     ),
   );
-  const paginatedWorkOrders = vesselScopeReady ? listPage?.items ?? [] : [];
-  const totalItems = vesselScopeReady ? listPage?.total ?? 0 : 0;
-  const statusCounts = vesselScopeReady ? listPage?.statusCounts ?? {} : {};
-  const uniqueRanks = vesselScopeReady ? listPage?.rankOptions ?? [] : [];
-  const approvalTierCounts = vesselScopeReady ? listPage?.approvalTierCounts : undefined;
+  const paginatedWorkOrders = listQueryReady ? listPage?.items ?? [] : [];
+  const totalItems = listQueryReady ? listPage?.total ?? 0 : 0;
+  const statusCounts = listQueryReady ? listPage?.statusCounts ?? {} : {};
+  const uniqueRanks = listQueryReady ? listPage?.rankOptions ?? [] : [];
+  const rankDropdownOptions = useMemo(
+    () => ensureSelectedRankInOptions(uniqueRanks, selectedRank),
+    [uniqueRanks, selectedRank],
+  );
+  const approvalTierCounts = listQueryReady ? listPage?.approvalTierCounts : undefined;
 
   const { data: componentJobsAvailability, isError: componentJobsLoadError } = useQuery<{ count: number }>({
     queryKey: ['/technical/api/work-orders/component-jobs-availability', accountScopeKey, vesselScopeKey],
@@ -925,20 +985,33 @@ const WorkOrders: React.FC = () => {
   // The server selects a page after complete-scope filtering and approved ordering.
   const totalPages = Math.ceil(totalItems / itemsPerPage);
   
-  // Reset to page 1 when filters or sort CHANGE. Two non-changes must be
+  // Reset to page 1 when filters or sort CHANGE. Non-user hydrations must be
   // skipped or they clobber the page just restored from sessionStorage (the
-  // approve-and-return reset bug): (1) the initial mount run, and (2) the
-  // VesselContext's ASYNC hydration — vesselId transitions ''/undefined → the
-  // restored vessel shortly AFTER mount, which is not a user vessel switch.
+  // approve-and-return reset bug): (1) the initial mount run, (2) VesselContext's
+  // async hydration, and (3) Ship default-rank hydration (including async rank_id lookup).
   const skipMountPageReset = useRef(true);
   const prevVesselIdRef = useRef<string | null | undefined>(undefined);
+  const prevRankFilterReadyRef = useRef(false);
   useEffect(() => {
-    const prevVessel = prevVesselIdRef.current;
+    const isMount = skipMountPageReset.current;
+    if (isMount) skipMountPageReset.current = false;
+    const prevVesselId = prevVesselIdRef.current;
     prevVesselIdRef.current = vesselId;
-    if (skipMountPageReset.current) { skipMountPageReset.current = false; return; }
-    if (!prevVessel && vesselId) return; // vessel hydration, not a user change
+    const prevRankFilterReady = prevRankFilterReadyRef.current;
+    prevRankFilterReadyRef.current = rankFilterReady;
+    if (
+      !shouldResetWorkOrdersPage({
+        isMount,
+        prevVesselId,
+        vesselId,
+        prevRankFilterReady,
+        rankFilterReady,
+      })
+    ) {
+      return;
+    }
     setCurrentPage(1);
-  }, [activeTab, debouncedSearch, periodFilter, selectedRank, criticalitySelections, selectedPostponementReason, vesselId, woSortField, woSortDir]);
+  }, [activeTab, debouncedSearch, periodFilter, selectedRank, rankFilterReady, criticalitySelections, selectedPostponementReason, vesselId, woSortField, woSortDir]);
 
   const skipMountSortReset = useRef(true);
   useEffect(() => {
@@ -1451,7 +1524,7 @@ const WorkOrders: React.FC = () => {
           />
         </div>
 
-        <Select value={selectedRank} onValueChange={setSelectedRank}>
+        <Select value={selectedRank} onValueChange={handleRankChange}>
           <SelectTrigger
             className="w-40 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
             data-testid="C12"
@@ -1461,7 +1534,7 @@ const WorkOrders: React.FC = () => {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Ranks</SelectItem>
-            {uniqueRanks.map((rank) => (
+            {rankDropdownOptions.map((rank) => (
               <SelectItem key={rank} value={rank}>
                 {rank}
               </SelectItem>
@@ -1567,7 +1640,7 @@ const WorkOrders: React.FC = () => {
           onClick={() => {
             setSearchTerm("");
             setPeriodFilter(null);
-            setSelectedRank("");
+            handleRankChange("");
             setCriticalitySelections(new Set());
             setSelectedPostponementReason("");
             setBatchFilter('');
@@ -1632,7 +1705,7 @@ const WorkOrders: React.FC = () => {
         <WOAgGridTable
           columnDefs={woColumnDefs}
           rowData={paginatedWorkOrders}
-          loading={vesselScopeReady && (isLoading || isFetching)}
+          loading={vesselScopeReady && (!rankFilterReady || isLoading || isFetching)}
           height="100%"
           onRowClicked={(event: RowClickedEvent) => {
             const target = event.event?.target as HTMLElement;

@@ -216,6 +216,28 @@ function toActiveIdentity(
  * ⚠️ THE GUARD MUST BE CLEARED ON LOGOUT — see clearVesselCaptureGuard below.
  */
 const VESSEL_CAPTURE_GUARD = "pms.vesselAssignmentsPosted";
+const WORK_ORDERS_RANK_OVERRIDE_KEY = "workOrdersRankOverride";
+const LEGACY_WORK_ORDERS_RANK_KEY = "workOrdersRank";
+
+function normalizeRankId(raw: unknown): string | undefined {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? trimmed : undefined;
+  }
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return String(raw);
+  }
+  return undefined;
+}
+
+function clearWorkOrdersRankFilterState(): void {
+  try {
+    sessionStorage.removeItem(WORK_ORDERS_RANK_OVERRIDE_KEY);
+    sessionStorage.removeItem(LEGACY_WORK_ORDERS_RANK_KEY);
+  } catch {
+    // private-mode / storage-disabled: nothing to clear
+  }
+}
 
 /**
  * Drop the once-per-session capture guard so the NEXT login re-posts the vessel list.
@@ -333,6 +355,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
         isActive: true,
         crewDesignation: encryptedProfile.crewDesignation || null,
 
+        rankId: normalizeRankId(
+          encryptedProfile.rank_id ?? encryptedProfile.rankId,
+        ),
         rank_name:
           encryptedProfile.rank_name || encryptedProfile.rankName || null,
         userUuid: resolved.userUuid || undefined,
@@ -416,6 +441,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const login = (user: PublicUser) => {
+    // Keep assigned-fleet ("My Vessel") scope in sync with the freshly
+    // logged-in account. The vessel assignments live on the stored
+    // userProfile (ENCRYPTED ONLY — plain-text storage is untrusted), so
+    // re-read it here rather than relying solely on the initial mount hydration.
+    let loginMyVessels: MyVesselAssignment[] = [];
+    const encLoginProfile = secureGetItem<Record<string, any>>("userProfile");
+    if (encLoginProfile) {
+      loginMyVessels = normalizeMyVessels(encLoginProfile);
+    }
+
     const sanitizedUser: PublicUser = {
       id: user.id,
       username: user.username,
@@ -427,6 +462,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
       department: user.department,
       isActive: user.isActive,
       crewDesignation: user.crewDesignation,
+      rankId: normalizeRankId(
+        user.rankId ??
+          (user as Record<string, any>).rank_id ??
+          encLoginProfile?.rank_id ??
+          encLoginProfile?.rankId,
+      ),
       rank_name: user.rank_name,
       userUuid: user.userUuid,
       createdAt: user.createdAt,
@@ -441,20 +482,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // next hydration trusts the freshly stored profile (and, in Replit,
     // restores the dev fallback convenience).
     clearLoggedOutMarker();
+    // Clear any previous session's Work Orders rank filter override so the
+    // newly logged-in user starts with their own default rank behavior.
+    clearWorkOrdersRankFilterState();
 
     // View mode resolves reactively from the server via useViewModeResolution
     // once currentUser updates (Task #324) — no synchronous mapping here.
     setCurrentUser(sanitizedUser);
 
-    // Keep assigned-fleet ("My Vessel") scope in sync with the freshly
-    // logged-in account. The vessel assignments live on the stored
-    // userProfile (ENCRYPTED ONLY — plain-text storage is untrusted), so
-    // re-read it here rather than relying solely on the initial mount hydration.
-    let loginMyVessels: MyVesselAssignment[] = [];
-    const encLoginProfile = secureGetItem<Record<string, any>>("userProfile");
-    if (encLoginProfile) {
-      loginMyVessels = normalizeMyVessels(encLoginProfile);
-    }
     setMyVessels(loginMyVessels);
     setDomain(resolveDomain());
 
@@ -499,6 +534,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // the next login in the SAME TAB skips the vessel capture, so an assignment
     // changed between the two logins never reaches the server.
     clearVesselCaptureGuard();
+    // Clear any saved Work Orders rank filter override so the next user starts
+    // with the right default (Ship rank or Office All Ranks).
+    clearWorkOrdersRankFilterState();
     // Suppress the Replit dev default-user fallback on the next hydration so
     // an intentional logout sticks across reloads. Cleared by login().
     setLoggedOutMarker();
