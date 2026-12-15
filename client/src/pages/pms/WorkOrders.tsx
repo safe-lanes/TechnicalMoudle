@@ -1307,13 +1307,13 @@ const WorkOrders: React.FC = () => {
   return (
     <div className="flex flex-col h-full space-y-4">
       {/* Header with Status Tabs */}
-      <div className="flex items-center justify-between relative">
-        <h1 className="text-2xl font-bold text-gray-900" data-testid="C1">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <h1 className="text-2xl font-bold text-gray-900 shrink-0" data-testid="C1">
           <Marker id="C1" />Work Orders (W.O)
         </h1>
         
-        {/* Status Tabs - Center aligned */}
-        <div className="absolute left-1/2 -translate-x-1/2 bg-gray-100 rounded-md p-1 flex items-center gap-0.5">
+        {/* Status Tabs */}
+        <div className="bg-gray-100 rounded-md p-1 flex items-center gap-0.5">
           {tabs.map((tab, index) => {
             const markerId = index === 0 ? "C4" : index === 1 ? "C5" : index === 2 ? "C6" : index === 3 ? "C33" : index === 4 ? "C98" : index === 5 ? "C7" : "C8";
             return (

@@ -717,7 +717,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
   };
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col h-full">
       <div className="flex-shrink-0 space-y-4 pb-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -925,22 +925,24 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         </div>
       ) : (
         <>
-          <WOAgGridTable
-            columnDefs={plannerColumnDefs}
-            rowData={plannerRowData}
-            height="calc(100vh - 340px)"
-            onSortChanged={handlePlannerSortChanged}
-            getRowClass={(params: any) => {
-              const key = params.data ? itemKey(params.data) : '';
-              const isSelected = selectedKeys.has(key);
-              const isPlanned = !!params.data?.plannedDate;
-              if (isSelected) return 'planner-row-selected';
-              if (isPlanned) return 'planner-row-planned';
-              return undefined;
-            }}
-            noRowsMessage="No jobs found for the selected planning horizon"
-            testId="planner-grid"
-          />
+          <div className="flex-1 min-h-[300px] overflow-hidden">
+            <WOAgGridTable
+              columnDefs={plannerColumnDefs}
+              rowData={plannerRowData}
+              height="100%"
+              onSortChanged={handlePlannerSortChanged}
+              getRowClass={(params: any) => {
+                const key = params.data ? itemKey(params.data) : '';
+                const isSelected = selectedKeys.has(key);
+                const isPlanned = !!params.data?.plannedDate;
+                if (isSelected) return 'planner-row-selected';
+                if (isPlanned) return 'planner-row-planned';
+                return undefined;
+              }}
+              noRowsMessage="No jobs found for the selected planning horizon"
+              testId="planner-grid"
+            />
+          </div>
 
           {totalItems > 0 && (
             <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
