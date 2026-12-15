@@ -9,6 +9,7 @@ import { useUIRole } from "@/contexts/UIRoleContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useResolvedUserName } from "@/hooks/useResolvedUserName";
 import { useToast } from "@/hooks/use-toast";
+import { computeTop5Reasons } from "./top5ReasonsHelper";
 import { apiRequest, invalidateByUrlPrefix } from "@/lib/queryClient";
 import {
   CheckCircle,
@@ -2671,55 +2672,13 @@ const Dashboard = () => {
     });
   }, [modifyPmsPeriodKPIs.changeRequestsFull]);
 
-  // Task #81: Top 5 reasons chart driven by the global dashboardPeriod
-  // filter (replaces YTD-only logic). In-period predicate matches the
-  // Postponed gauge / Modify PMS denominator: non-execution WO whose
-  // dueDate falls within the selected window. Cleared period = all-time.
-  const top5ReasonsData = useMemo(() => {
-    const inRange = (raw: string | Date | null | undefined) => {
-      if (!raw) return false;
-      const d = raw instanceof Date ? raw : new Date(raw);
-      if (isNaN(d.getTime())) return false;
-      if (!dashboardPeriodRange) return true; // cleared = all-time
-      return d >= dashboardPeriodRange.from && d <= dashboardPeriodRange.to;
-    };
-    const periodWOs = (workOrdersData as EnrichedWorkOrder[]).filter(wo => {
-      if (!wo || wo.isExecution) return false;
-      return inRange(wo.dueDate ?? null);
-    });
-
-    const overdueWOs = periodWOs.filter(wo => wo.computedStatus === 'Overdue');
-    const overdueByReason = new Map<string, EnrichedWorkOrder[]>();
-    overdueWOs.forEach(wo => {
-      const reason = String(wo.overdueReason ?? '').trim();
-      if (reason) {
-        const arr = overdueByReason.get(reason) || [];
-        arr.push(wo);
-        overdueByReason.set(reason, arr);
-      }
-    });
-    const overdueTop5 = Array.from(overdueByReason.entries())
-      .map(([reason, wos]) => ({ reason, count: wos.length, workOrders: wos }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5);
-
-    const postponedWOs = periodWOs.filter(wo => wo.computedStatus === 'Postponed');
-    const postponeByReason = new Map<string, EnrichedWorkOrder[]>();
-    postponedWOs.forEach(wo => {
-      const reason = String(wo.postponementReason ?? '').trim();
-      if (reason) {
-        const arr = postponeByReason.get(reason) || [];
-        arr.push(wo);
-        postponeByReason.set(reason, arr);
-      }
-    });
-    const postponeTop5 = Array.from(postponeByReason.entries())
-      .map(([reason, wos]) => ({ reason, count: wos.length, workOrders: wos }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5);
-
-    return { overdueTop5, postponeTop5 };
-  }, [workOrdersData, dashboardPeriodRange]);
+  // Top 5 reasons chart driven by filteredWorkOrdersData & dashboardPeriodRange.
+  // Includes carry-over active overdue WOs and all postponement statuses
+  // (Postponed, Postponement Approved, Awaiting Office Approval, elapsed postponements).
+  const top5ReasonsData = useMemo(
+    () => computeTop5Reasons(filteredWorkOrdersData as EnrichedWorkOrder[], dashboardPeriodRange),
+    [filteredWorkOrdersData, dashboardPeriodRange],
+  );
 
   const HEADER_BLUE = '#1a3a5c';
 
@@ -4278,9 +4237,9 @@ const Dashboard = () => {
                       </button>
                     </div>
                   </div>
-                  <div className="flex-1">
+                  <div className="flex-1 min-h-[180px]">
                     {(reasonsToggle === 'overdue' ? top5ReasonsData.overdueTop5 : top5ReasonsData.postponeTop5).length > 0 ? (
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height={180}>
                         <BarChart
                           layout="vertical"
                           data={reasonsToggle === 'overdue' ? top5ReasonsData.overdueTop5 : top5ReasonsData.postponeTop5}
@@ -4314,8 +4273,13 @@ const Dashboard = () => {
                         </BarChart>
                       </ResponsiveContainer>
                     ) : (
-                      <div className="h-full flex items-center justify-center" style={{ color: '#9E9E9E', fontSize: '11px' }}>
-                        No {reasonsToggle === 'overdue' ? 'overdue' : 'postponement'} reasons recorded
+                      <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-4" style={{ color: '#9E9E9E', fontSize: '11px' }}>
+                        <span>No {reasonsToggle === 'overdue' ? 'overdue' : 'postponement'} reasons recorded</span>
+                        {reasonsToggle === 'overdue' && top5ReasonsData.activeOverdueCount > 0 && (
+                          <span className="mt-1 text-[10px] text-gray-400">
+                            ({top5ReasonsData.activeOverdueCount} active overdue WO{top5ReasonsData.activeOverdueCount === 1 ? '' : 's'} without a recorded reason)
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
