@@ -1407,7 +1407,10 @@ const WorkOrders: React.FC = () => {
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
-              <SelectTrigger className="w-[200px]" data-testid="C15">
+              <SelectTrigger
+                className="w-[200px] h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
+                data-testid="C15"
+              >
                 <Marker id="C15" />
                 <SelectValue placeholder="Choose vessel" />
               </SelectTrigger>
@@ -1428,14 +1431,14 @@ const WorkOrders: React.FC = () => {
           </div>
         )}
 
-        <div className="relative w-72" data-testid="C10">
+        <div className="relative w-64" data-testid="C10">
           <Marker id="C10" />
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
             placeholder="Search work orders..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10"
+            className="pl-10 h-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
           />
         </div>
 
@@ -1444,12 +1447,15 @@ const WorkOrders: React.FC = () => {
           <PeriodFilter
             value={periodFilter}
             onChange={setPeriodFilter}
-            className="w-40"
+            className="w-40 h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
           />
         </div>
 
         <Select value={selectedRank} onValueChange={setSelectedRank}>
-          <SelectTrigger className="w-40" data-testid="C12">
+          <SelectTrigger
+            className="w-40 h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
+            data-testid="C12"
+          >
             <Marker id="C12" />
             <SelectValue placeholder="All Ranks" />
           </SelectTrigger>
@@ -1467,7 +1473,7 @@ const WorkOrders: React.FC = () => {
           <PopoverTrigger asChild>
             <Button
               variant="outline"
-              className="w-44 justify-between text-sm font-normal text-gray-600"
+              className="w-44 h-9 justify-between px-3 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-700"
               data-testid="C14"
             >
               <Marker id="C14" />
@@ -1481,7 +1487,7 @@ const WorkOrders: React.FC = () => {
                   return labels.join(", ");
                 })()}
               </span>
-              <ChevronDown className="h-3.5 w-3.5 ml-1 shrink-0 opacity-50" />
+              <ChevronDown className="h-4 w-4 ml-1 shrink-0 opacity-50" />
             </Button>
           </PopoverTrigger>
           <PopoverContent className="w-56 p-1" align="start">
@@ -1537,22 +1543,27 @@ const WorkOrders: React.FC = () => {
           </PopoverContent>
         </Popover>
 
-
-        <select
-          className="h-10 border border-gray-300 rounded-md px-2 text-sm text-gray-700 bg-white"
-          value={batchFilter}
-          onChange={(e) => setBatchFilter(e.target.value as '' | 'batched' | 'not_batched')}
-          title="Work orders completed together as a batch (one Master and its Inherited work orders)"
-          data-testid="select-batch-filter"
+        <Select
+          value={batchFilter || "all"}
+          onValueChange={(v) => setBatchFilter((v === "all" ? "" : v) as '' | 'batched' | 'not_batched')}
         >
-          <option value="">Batch: all</option>
-          <option value="batched">In a batch</option>
-          <option value="not_batched">Not in a batch</option>
-        </select>
+          <SelectTrigger
+            className="w-32 h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
+            title="Work orders completed together as a batch (one Master and its Inherited work orders)"
+            data-testid="select-batch-filter"
+          >
+            <SelectValue placeholder="Batch: all" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Batch: all</SelectItem>
+            <SelectItem value="batched">In a batch</SelectItem>
+            <SelectItem value="not_batched">Not in a batch</SelectItem>
+          </SelectContent>
+        </Select>
 
         <Button
           variant="outline"
-          className="text-gray-600"
+          className="h-9 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           onClick={() => {
             setSearchTerm("");
             setPeriodFilter(null);

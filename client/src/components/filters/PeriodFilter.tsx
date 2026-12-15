@@ -6,6 +6,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar as CalendarComponent } from '@/components/ui/calendar';
 import { format } from 'date-fns';
+import { cn } from '@/lib/utils';
 
 type FilterMode = 'year-only' | 'year-quarter' | 'year-months' | 'date-range';
 
@@ -227,7 +228,10 @@ export const PeriodFilter = ({ value, onChange, className }: PeriodFilterProps) 
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={`flex items-center gap-2 h-[32px] px-3 rounded-md border border-gray-300 bg-white dark:bg-neutral-900 text-xs cursor-pointer hover:bg-gray-50 dark:hover:bg-neutral-800 transition-colors ${className || ''}`}
+          className={cn(
+            'flex items-center gap-2 h-[32px] px-3 rounded-md border border-gray-300 bg-white dark:bg-neutral-900 text-xs cursor-pointer hover:bg-gray-50 dark:hover:bg-neutral-800 transition-colors',
+            className,
+          )}
           data-testid="period-filter-trigger"
         >
           <span className={`flex-1 text-left truncate ${displayValue ? 'text-[#0f172a] dark:text-gray-200' : 'text-gray-500 dark:text-gray-400'}`}>
