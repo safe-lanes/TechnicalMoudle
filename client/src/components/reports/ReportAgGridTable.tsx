@@ -142,6 +142,7 @@ const ReportAgGridTable: React.FC<ReportAgGridTableProps> = ({
       };
       if (col.headerClass) def.headerClass = col.headerClass;
       if (col.cellClass) def.cellClass = col.cellClass as ColDef['cellClass'];
+      if (col.hide !== undefined) def.hide = col.hide;
       if (col.headerComponent) {
         const renderHeader = col.headerComponent;
         def.headerComponent = (params: any) => <HeaderRendererWrapper render={renderHeader} />;
@@ -206,6 +207,30 @@ const ReportAgGridTable: React.FC<ReportAgGridTableProps> = ({
     autoHeight: false,
   }), []);
 
+  const hasOptionalColumns = useMemo(() => columns.some((c) => c.hide === true), [columns]);
+
+  const sideBar = useMemo(() => {
+    if (!hasOptionalColumns) return false;
+    return {
+      toolPanels: [
+        {
+          id: 'columns',
+          labelDefault: 'Columns',
+          labelKey: 'columns',
+          iconKey: 'columns',
+          toolPanel: 'agColumnsToolPanel',
+          toolPanelParams: {
+            suppressRowGroups: true,
+            suppressValues: true,
+            suppressPivots: true,
+            suppressPivotMode: true,
+          },
+        },
+      ],
+      defaultToolPanel: '',
+    };
+  }, [hasOptionalColumns]);
+
   const onGridReady = useCallback((event: GridReadyEvent) => {
     gridApiRef.current = event.api;
   }, []);
@@ -240,6 +265,7 @@ const ReportAgGridTable: React.FC<ReportAgGridTableProps> = ({
         rowData={data}
         columnDefs={columnDefs}
         defaultColDef={defaultColDef}
+        sideBar={sideBar}
         onGridReady={onGridReady}
         onSortChanged={onSortChanged ? handleSortChanged : undefined}
         onRowClicked={onRowClicked}

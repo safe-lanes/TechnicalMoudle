@@ -24,6 +24,7 @@ export interface ReportColumn {
   headerComponent?: () => React.ReactNode;
   headerClass?: string;
   cellClass?: string | ((params: any) => string | string[] | undefined);
+  hide?: boolean;
 }
 
 export interface ReportSummaryItem {

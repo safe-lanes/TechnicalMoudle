@@ -215,18 +215,21 @@ describe('Component Jobs Report Service', () => {
     expect(res.rows[0]).toMatchObject({
       componentCode: '601.001',
       componentName: 'Main Engine',
+      frequency: '1 Months',
       calendarFrequency: '1 Months',
       rhInterval: '-',
       status: 'Active',
     });
     expect(res.rows[1]).toMatchObject({
       jobCode: 'JOB-003',
+      frequency: '6 Months / 2,000 Hrs',
       calendarFrequency: '6 Months',
       rhInterval: '2,000 Hrs',
       status: 'Inactive',
     });
     expect(res.rows[2]).toMatchObject({
       jobCode: 'JOB-002',
+      frequency: '500 Hrs',
       calendarFrequency: '-',
       rhInterval: '500 Hrs',
       lastDoneRH: '1,000 Hrs',

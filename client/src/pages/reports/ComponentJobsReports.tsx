@@ -183,27 +183,30 @@ const ComponentJobsReports: React.FC<Props> = ({
     const summary = payload.summary || {};
 
     const columns = [
-      { header: 'S. No.', field: 'sno', width: 7 },
-      ...(isMultiVessel ? [{ header: 'Vessel', field: 'vesselName', width: 18 }] : []),
+      // Default visible columns (9 core columns)
+      { header: 'SL No', field: 'sno', width: 7 },
       { header: 'Component Code', field: 'componentCode', width: 14 },
       { header: 'Component Name', field: 'componentName', width: 26 },
       { header: 'Job Code', field: 'jobCode', width: 15 },
       { header: 'Job Title', field: 'jobTitle', width: 30 },
-      { header: 'Department', field: 'department', width: 13 },
       { header: 'Task Type', field: 'taskType', width: 13 },
-      { header: 'Maintenance Basis', field: 'maintenanceBasis', width: 15 },
-      { header: 'Calendar Frequency', field: 'calendarFrequency', width: 15 },
-      { header: 'RH Interval', field: 'rhInterval', width: 13 },
+      { header: 'Frequency', field: 'frequency', width: 16 },
       { header: 'Assigned To', field: 'assignedTo', width: 15 },
-      { header: 'Approver', field: 'approver', width: 15 },
-      { header: 'Job Priority', field: 'jobPriority', width: 11 },
-      { header: 'Criticality', field: 'criticality', width: 10 },
-      { header: 'Class Related', field: 'classRelated', width: 11 },
-      { header: 'Last Done Date', field: 'lastDoneDate', width: 13 },
-      { header: 'Last Done RH', field: 'lastDoneRH', width: 13 },
-      { header: 'Next Due Date', field: 'nextDueDate', width: 13 },
-      { header: 'Next Due RH', field: 'nextDueRH', width: 13 },
-      { header: 'Job Status', field: 'status', width: 11 },
+      { header: 'Last Done Date', field: 'lastDoneDate', width: 14 },
+      // Optional columns (hidden by default; toggleable via AG Grid column control)
+      ...(isMultiVessel ? [{ header: 'Vessel', field: 'vesselName', width: 18, hide: true }] : []),
+      { header: 'Department', field: 'department', width: 13, hide: true },
+      { header: 'Maintenance Basis', field: 'maintenanceBasis', width: 15, hide: true },
+      { header: 'Calendar Frequency', field: 'calendarFrequency', width: 15, hide: true },
+      { header: 'RH Interval', field: 'rhInterval', width: 13, hide: true },
+      { header: 'Approver', field: 'approver', width: 15, hide: true },
+      { header: 'Job Priority', field: 'jobPriority', width: 11, hide: true },
+      { header: 'Criticality', field: 'criticality', width: 10, hide: true },
+      { header: 'Class Related', field: 'classRelated', width: 11, hide: true },
+      { header: 'Last Done RH', field: 'lastDoneRH', width: 13, hide: true },
+      { header: 'Next Due Date', field: 'nextDueDate', width: 13, hide: true },
+      { header: 'Next Due RH', field: 'nextDueRH', width: 13, hide: true },
+      { header: 'Job Status', field: 'status', width: 11, hide: true },
     ];
 
     const emptyRow = {
@@ -216,6 +219,7 @@ const ComponentJobsReports: React.FC<Props> = ({
       department: '-',
       taskType: '-',
       maintenanceBasis: '-',
+      frequency: '-',
       calendarFrequency: '-',
       rhInterval: '-',
       assignedTo: '-',
@@ -307,7 +311,7 @@ const ComponentJobsReports: React.FC<Props> = ({
         orientation: 'landscape',
         dateRange: data.dateRange,
       },
-      data.columns,
+      data.columns.filter((c) => !c.hide),
       data.data,
     );
   };

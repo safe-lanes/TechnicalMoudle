@@ -62,6 +62,7 @@ export interface ComponentJobReportRow {
   department: string;
   taskType: string;
   maintenanceBasis: string;
+  frequency: string;
   calendarFrequency: string;
   rhInterval: string;
   assignedTo: string;
@@ -436,6 +437,19 @@ export async function getComponentJobsReport(params: {
         rhInterval = formatRhDisplay(job.intervalRunningHour);
       }
 
+      let frequency = '-';
+      if (basisKind === 'calendar') {
+        frequency = calendarFrequency;
+      } else if (basisKind === 'rh') {
+        frequency = rhInterval;
+      } else if (basisKind === 'dual') {
+        const parts = [calendarFrequency, rhInterval].filter((p) => p !== '-');
+        frequency = parts.length > 0 ? parts.join(' / ') : '-';
+      } else {
+        const fallback = [job.frequencyValue, job.frequencyUnit].filter((v) => !isBlank(v)).join(' ').trim();
+        if (fallback) frequency = fallback;
+      }
+
       const isActiveBool = job.isActive !== false;
       const statusLabel = isActiveBool ? 'Active' : 'Inactive';
 
@@ -451,6 +465,7 @@ export async function getComponentJobsReport(params: {
         department: resolvedDepartment || '-',
         taskType: taskType || '-',
         maintenanceBasis: rawBasis || '-',
+        frequency,
         calendarFrequency,
         rhInterval,
         assignedTo: firstNonBlank(job.assignedTo) || '-',
