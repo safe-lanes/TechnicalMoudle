@@ -13,6 +13,7 @@ export interface ReportColumn {
   header: string;
   field: string;
   width?: number;
+  gridWidth?: number;
   flex?: number;
   minWidth?: number;
   sortable?: boolean;

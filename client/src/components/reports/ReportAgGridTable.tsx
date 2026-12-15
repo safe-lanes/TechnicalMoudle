@@ -114,11 +114,12 @@ const ReportAgGridTable: React.FC<ReportAgGridTableProps> = ({
       const isActionsCol = !col.field || /^action(s)?$/i.test(col.field);
       const filterDisabled = col.filter === false || isSerial || isActionsCol;
       const innerFilter = detectFilterTypeByField(col.field);
+      const hasGridWidth = col.gridWidth !== undefined;
       const def: ColDef = {
         headerName: col.header,
         field: col.field,
-        minWidth: col.minWidth ?? col.width ?? (isSerial ? 60 : 80),
-        flex: col.flex ?? 1,
+        minWidth: col.minWidth ?? (hasGridWidth ? Math.min(col.gridWidth!, isSerial ? 60 : 80) : (col.width ?? (isSerial ? 60 : 80))),
+        flex: col.flex !== undefined ? col.flex : (hasGridWidth ? 0 : 1),
         sortable: col.sortable ?? !isActionsCol,
         resizable: true,
         filter: filterDisabled ? false : 'agMultiColumnFilter',
@@ -140,6 +141,7 @@ const ReportAgGridTable: React.FC<ReportAgGridTableProps> = ({
           textOverflow: 'ellipsis',
         },
       };
+      if (hasGridWidth) def.width = col.gridWidth;
       if (col.headerClass) def.headerClass = col.headerClass;
       if (col.cellClass) def.cellClass = col.cellClass as ColDef['cellClass'];
       if (col.hide !== undefined) def.hide = col.hide;
