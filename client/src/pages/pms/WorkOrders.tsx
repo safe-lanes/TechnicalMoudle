@@ -1408,7 +1408,7 @@ const WorkOrders: React.FC = () => {
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
               <SelectTrigger
-                className="w-[200px] h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
+                className="w-[200px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
                 data-testid="C15"
               >
                 <Marker id="C15" />
@@ -1438,7 +1438,7 @@ const WorkOrders: React.FC = () => {
             placeholder="Search work orders..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 h-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
+            className="pl-10 h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
           />
         </div>
 
@@ -1447,13 +1447,13 @@ const WorkOrders: React.FC = () => {
           <PeriodFilter
             value={periodFilter}
             onChange={setPeriodFilter}
-            className="w-40 h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
+            className="w-40 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
           />
         </div>
 
         <Select value={selectedRank} onValueChange={setSelectedRank}>
           <SelectTrigger
-            className="w-40 h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
+            className="w-40 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
             data-testid="C12"
           >
             <Marker id="C12" />
@@ -1473,7 +1473,7 @@ const WorkOrders: React.FC = () => {
           <PopoverTrigger asChild>
             <Button
               variant="outline"
-              className="w-44 h-9 justify-between px-3 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-700"
+              className="w-44 h-8 justify-between px-3 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-700"
               data-testid="C14"
             >
               <Marker id="C14" />
@@ -1548,7 +1548,7 @@ const WorkOrders: React.FC = () => {
           onValueChange={(v) => setBatchFilter((v === "all" ? "" : v) as '' | 'batched' | 'not_batched')}
         >
           <SelectTrigger
-            className="w-32 h-9 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
+            className="w-32 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
             title="Work orders completed together as a batch (one Master and its Inherited work orders)"
             data-testid="select-batch-filter"
           >
@@ -1563,7 +1563,7 @@ const WorkOrders: React.FC = () => {
 
         <Button
           variant="outline"
-          className="h-9 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
+          className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           onClick={() => {
             setSearchTerm("");
             setPeriodFilter(null);
