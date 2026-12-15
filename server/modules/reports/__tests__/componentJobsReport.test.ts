@@ -339,4 +339,108 @@ describe('Component Jobs Report Service', () => {
     expect(valueByHeader('Office Reviewer')).toBe('Tech Superintendent');
     expect(valueByHeader('Office Reviewer Rule')).toBe('All');
   });
+
+  it('filters accurately by equipmentScope (critical-equipment, lsa-ffa, environmental, class-equipment) and exports Excel with scope filenames', async () => {
+    const scopedComponents = [
+      {
+        id: 'comp-crit',
+        cuuid: 'comp-crit',
+        vesselId: 'V001',
+        componentCode: '101.001',
+        name: 'Main Engine',
+        eqptSystemDept: 'Engine',
+        critical: true,
+        classItem: false,
+        isDeleted: false,
+      },
+      {
+        id: 'comp-lsa',
+        cuuid: 'comp-lsa',
+        vesselId: 'V001',
+        componentCode: '201.001',
+        name: 'Lifeboat No.1',
+        eqptSystemDept: 'LSA',
+        critical: false,
+        classItem: false,
+        isDeleted: false,
+      },
+      {
+        id: 'comp-ffa',
+        cuuid: 'comp-ffa',
+        vesselId: 'V001',
+        componentCode: '202.001',
+        name: 'CO2 System',
+        eqptSystemDept: 'FFA',
+        critical: false,
+        classItem: false,
+        isDeleted: false,
+      },
+      {
+        id: 'comp-env',
+        cuuid: 'comp-env',
+        vesselId: 'V001',
+        componentCode: '301.001',
+        name: 'Oily Water Separator',
+        eqptSystemDept: 'Environmental',
+        critical: false,
+        classItem: false,
+        isDeleted: false,
+      },
+      {
+        id: 'comp-class',
+        cuuid: 'comp-class',
+        vesselId: 'V001',
+        componentCode: '401.001',
+        name: 'Hull Rudder',
+        eqptSystemDept: 'Deck',
+        critical: false,
+        classItem: true,
+        isDeleted: false,
+      },
+    ];
+
+    const scopedJobs = [
+      { id: 'j-crit', juuid: 'j-crit', vesselId: 'V001', jobNo: 'J-CRIT', jobTitle: 'Critical Job', maintenanceBasis: 'Calendar', isActive: true, isDeleted: false, dataScope: 'vessel' },
+      { id: 'j-lsa', juuid: 'j-lsa', vesselId: 'V001', jobNo: 'J-LSA', jobTitle: 'LSA Job', maintenanceBasis: 'Calendar', isActive: true, isDeleted: false, dataScope: 'vessel' },
+      { id: 'j-ffa', juuid: 'j-ffa', vesselId: 'V001', jobNo: 'J-FFA', jobTitle: 'FFA Job', maintenanceBasis: 'Calendar', isActive: true, isDeleted: false, dataScope: 'vessel' },
+      { id: 'j-env', juuid: 'j-env', vesselId: 'V001', jobNo: 'J-ENV', jobTitle: 'Env Job', maintenanceBasis: 'Calendar', isActive: true, isDeleted: false, dataScope: 'vessel' },
+      { id: 'j-class', juuid: 'j-class', vesselId: 'V001', jobNo: 'J-CLASS', jobTitle: 'Class Job', maintenanceBasis: 'Calendar', isActive: true, isDeleted: false, dataScope: 'vessel' },
+    ];
+
+    const scopedLinks = [
+      { vesselId: 'V001', jobId: 'j-crit', componentId: 'comp-crit', componentCode: '101.001', isDeleted: false },
+      { vesselId: 'V001', jobId: 'j-lsa', componentId: 'comp-lsa', componentCode: '201.001', isDeleted: false },
+      { vesselId: 'V001', jobId: 'j-ffa', componentId: 'comp-ffa', componentCode: '202.001', isDeleted: false },
+      { vesselId: 'V001', jobId: 'j-env', componentId: 'comp-env', componentCode: '301.001', isDeleted: false },
+      { vesselId: 'V001', jobId: 'j-class', componentId: 'comp-class', componentCode: '401.001', isDeleted: false },
+    ];
+
+    repoMocks.getComponents.mockResolvedValue(scopedComponents);
+    repoMocks.getJobs.mockResolvedValue(scopedJobs);
+    repoMocks.getJobComponentLinks.mockResolvedValue(scopedLinks);
+
+    const crit = await getComponentJobsReport({ vesselId: 'V001', basis: 'all', equipmentScope: 'critical-equipment' });
+    const lsaFfa = await getComponentJobsReport({ vesselId: 'V001', basis: 'all', equipmentScope: 'lsa-ffa' });
+    const env = await getComponentJobsReport({ vesselId: 'V001', basis: 'all', equipmentScope: 'environmental' });
+    const cls = await getComponentJobsReport({ vesselId: 'V001', basis: 'all', equipmentScope: 'class-equipment' });
+
+    expect(crit.type === 'json' && crit.rows.map((r) => r.jobCode)).toEqual(['J-CRIT']);
+    expect(lsaFfa.type === 'json' && lsaFfa.rows.map((r) => r.jobCode)).toEqual(['J-LSA', 'J-FFA']);
+    expect(env.type === 'json' && env.rows.map((r) => r.jobCode)).toEqual(['J-ENV']);
+    expect(cls.type === 'json' && cls.rows.map((r) => r.jobCode)).toEqual(['J-CLASS']);
+
+    const excelRes = await getComponentJobsReport({
+      vesselId: 'V001',
+      basis: 'all',
+      equipmentScope: 'lsa-ffa',
+      format: 'excel',
+    });
+    expect(excelRes.type).toBe('excel');
+    if (excelRes.type !== 'excel') return;
+    expect(excelRes.filename).toContain('_lsa-ffa-equipment-jobs_');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(excelRes.buffer);
+    const sheet = wb.getWorksheet('Vessel_Job')!;
+    expect(sheet.rowCount).toBe(3); // header + 2 LSA/FFA jobs
+  });
 });

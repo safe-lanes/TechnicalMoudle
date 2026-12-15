@@ -127,6 +127,7 @@ const REPORT_CATEGORIES: ReportCategory[] = [
     reports: [
       { id: "critical-components-list", name: "Critical Components Master List" },
       { id: "critical-equipment-schedule", name: "Maintenance Schedule & Status" },
+      { id: "critical-equipment-jobs", name: "Critical Equipment Jobs" },
     ],
   },
   {
@@ -136,6 +137,7 @@ const REPORT_CATEGORIES: ReportCategory[] = [
     reports: [
       { id: "lsa-ffa-master-list", name: "LSA/FFA Equipment Master List" },
       { id: "lsa-ffa-maintenance-schedule", name: "Maintenance Schedule & Status" },
+      { id: "lsa-ffa-equipment-jobs", name: "LSA/FFA Equipment Jobs" },
     ],
   },
   {
@@ -145,6 +147,7 @@ const REPORT_CATEGORIES: ReportCategory[] = [
     reports: [
       { id: "environmental-equipment-master-list", name: "Environmental Equipment Master List" },
       { id: "environmental-equipment-maintenance-schedule", name: "Maintenance Schedule & Status" },
+      { id: "environmental-equipment-jobs", name: "Environmental Equipment Jobs" },
     ],
   },
   {
@@ -154,6 +157,7 @@ const REPORT_CATEGORIES: ReportCategory[] = [
     reports: [
       { id: "class-items-master-list", name: "Class Items Master List" },
       { id: "class-items-jobs-status", name: "Class Items Jobs Status" },
+      { id: "class-equipment-jobs", name: "Class Equipment Jobs" },
     ],
   },
   {
@@ -439,12 +443,24 @@ const ReportsModule = () => {
       case "change-requests":
         return <ChangeRequestReports {...embeddedProps} />;
       case "critical-equipment":
+        if (selectedReportId === 'critical-equipment-jobs') {
+          return <ComponentJobsReports {...embeddedProps} />;
+        }
         return <CriticalEquipmentReports {...embeddedProps} />;
       case "lsa-ffa-equipment":
+        if (selectedReportId === 'lsa-ffa-equipment-jobs') {
+          return <ComponentJobsReports {...embeddedProps} />;
+        }
         return <LsaFfaReports {...embeddedProps} />;
       case "environmental-equipment":
+        if (selectedReportId === 'environmental-equipment-jobs') {
+          return <ComponentJobsReports {...embeddedProps} />;
+        }
         return <EnvironmentalEquipmentReports {...embeddedProps} />;
       case "class-items":
+        if (selectedReportId === 'class-equipment-jobs') {
+          return <ComponentJobsReports {...embeddedProps} />;
+        }
         if (selectedReportId === 'class-items-jobs-status') {
           return <ClassItemsJobsStatus {...embeddedProps} />;
         }

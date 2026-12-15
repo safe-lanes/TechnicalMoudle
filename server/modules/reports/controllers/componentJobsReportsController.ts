@@ -2,7 +2,9 @@ import type { Request, Response } from 'express';
 import * as componentJobsReportService from '../services/componentJobsReportService';
 import {
   COMPONENT_JOBS_BASIS_FILTERS,
+  COMPONENT_JOBS_EQUIPMENT_SCOPES,
   type ComponentJobsBasisFilter,
+  type ComponentJobsEquipmentScope,
 } from '../services/componentJobsReportService';
 
 export async function getComponentJobsReport(req: Request, res: Response) {
@@ -19,6 +21,17 @@ export async function getComponentJobsReport(req: Request, res: Response) {
       });
     }
 
+    const rawEquipmentScope = ((req.query.equipmentScope as string) || '').trim().toLowerCase();
+    let equipmentScope: ComponentJobsEquipmentScope | undefined;
+    if (rawEquipmentScope) {
+      if (!COMPONENT_JOBS_EQUIPMENT_SCOPES.includes(rawEquipmentScope as ComponentJobsEquipmentScope)) {
+        return res.status(400).json({
+          error: `Invalid equipmentScope "${rawEquipmentScope}". Allowed values: ${COMPONENT_JOBS_EQUIPMENT_SCOPES.join(', ')}`,
+        });
+      }
+      equipmentScope = rawEquipmentScope as ComponentJobsEquipmentScope;
+    }
+
     const search = (req.query.search as string) || (req.query.component as string) || undefined;
     const department = req.query.department as string | undefined;
     const dateFrom = req.query.dateFrom as string | undefined;
@@ -31,6 +44,7 @@ export async function getComponentJobsReport(req: Request, res: Response) {
     const result = await componentJobsReportService.getComponentJobsReport({
       vesselId,
       basis: rawBasis as ComponentJobsBasisFilter,
+      equipmentScope,
       search,
       department,
       dateFrom,

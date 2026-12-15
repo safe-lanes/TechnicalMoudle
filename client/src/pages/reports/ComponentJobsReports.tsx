@@ -26,10 +26,16 @@ interface Props {
 }
 
 type ComponentJobsBasis = 'all' | 'calendar' | 'rh' | 'dual' | 'critical';
+type ComponentJobsEquipmentScope =
+  | 'critical-equipment'
+  | 'lsa-ffa'
+  | 'environmental'
+  | 'class-equipment';
 
 interface ComponentJobsReportConfig {
   id: string;
   basis: ComponentJobsBasis;
+  equipmentScope?: ComponentJobsEquipmentScope;
   title: string;
   description: string;
   emptyText: string;
@@ -70,6 +76,38 @@ const REPORT_CONFIGS: Record<string, ComponentJobsReportConfig> = {
     title: 'Critical Jobs',
     description: 'Component-linked maintenance jobs marked as critical.',
     emptyText: 'No critical component jobs found',
+  },
+  'critical-equipment-jobs': {
+    id: 'critical-equipment-jobs',
+    basis: 'all',
+    equipmentScope: 'critical-equipment',
+    title: 'Critical Equipment Jobs',
+    description: 'Configured maintenance jobs linked to critical vessel components.',
+    emptyText: 'No critical equipment jobs found',
+  },
+  'lsa-ffa-equipment-jobs': {
+    id: 'lsa-ffa-equipment-jobs',
+    basis: 'all',
+    equipmentScope: 'lsa-ffa',
+    title: 'LSA/FFA Equipment Jobs',
+    description: 'Configured maintenance jobs linked to LSA and FFA equipment components.',
+    emptyText: 'No LSA/FFA equipment jobs found',
+  },
+  'environmental-equipment-jobs': {
+    id: 'environmental-equipment-jobs',
+    basis: 'all',
+    equipmentScope: 'environmental',
+    title: 'Environmental Equipment Jobs',
+    description: 'Configured maintenance jobs linked to Environmental equipment components.',
+    emptyText: 'No environmental equipment jobs found',
+  },
+  'class-equipment-jobs': {
+    id: 'class-equipment-jobs',
+    basis: 'all',
+    equipmentScope: 'class-equipment',
+    title: 'Class Equipment Jobs',
+    description: 'Configured maintenance jobs linked to Class Item vessel components.',
+    emptyText: 'No class equipment jobs found',
   },
 };
 
@@ -142,10 +180,14 @@ const ComponentJobsReports: React.FC<Props> = ({
 
   const isMultiVessel = effectiveVesselId === 'all';
 
-  const buildParams = (basis: ComponentJobsBasis, extra?: Record<string, string>) => {
+  const buildParams = (
+    config: Pick<ComponentJobsReportConfig, 'basis' | 'equipmentScope'>,
+    extra?: Record<string, string>,
+  ) => {
     const p = new URLSearchParams();
     p.set('vesselId', effectiveVesselId || 'all');
-    p.set('basis', basis);
+    p.set('basis', config.basis);
+    if (config.equipmentScope) p.set('equipmentScope', config.equipmentScope);
     if (isMultiVessel && globalVessels.length > 0) p.set('vesselIds', globalVessels.join(','));
     if (globalComponent) p.set('search', globalComponent);
     if (globalDepartment) p.set('department', globalDepartment);
@@ -163,6 +205,7 @@ const ComponentJobsReports: React.FC<Props> = ({
     queryKey: [
       '/technical/api/reports/component-jobs',
       activeConfig.basis,
+      activeConfig.equipmentScope || '',
       effectiveVesselId,
       globalComponent,
       globalDepartment,
@@ -172,7 +215,7 @@ const ComponentJobsReports: React.FC<Props> = ({
     ],
     queryFn: async () => {
       const res = await fetch(
-        `/technical/api/reports/component-jobs?${buildParams(activeConfig.basis)}`,
+        `/technical/api/reports/component-jobs?${buildParams(activeConfig)}`,
         { credentials: 'include' },
       );
       if (!res.ok) throw new Error(`Failed to fetch component jobs report (status ${res.status})`);
@@ -284,7 +327,7 @@ const ComponentJobsReports: React.FC<Props> = ({
 
   const handleExcelExport = async (config: ComponentJobsReportConfig) => {
     const response = await fetch(
-      `/technical/api/reports/component-jobs?${buildParams(config.basis, { format: 'excel' })}`,
+      `/technical/api/reports/component-jobs?${buildParams(config, { format: 'excel' })}`,
       { credentials: 'include' },
     );
     if (!response.ok) throw new Error('Export failed');
@@ -305,7 +348,7 @@ const ComponentJobsReports: React.FC<Props> = ({
     let payload = config.id === activeConfig.id ? jobsData : null;
     if (!payload) {
       const res = await fetch(
-        `/technical/api/reports/component-jobs?${buildParams(config.basis)}`,
+        `/technical/api/reports/component-jobs?${buildParams(config)}`,
         { credentials: 'include' },
       );
       if (!res.ok) throw new Error(`Failed to fetch ${config.title}`);
@@ -415,7 +458,9 @@ const ComponentJobsReports: React.FC<Props> = ({
       <CategoryFilters filters={categoryFilters} onFiltersChange={setCategoryFilters} />
 
       <div className="space-y-4">
-        {Object.values(REPORT_CONFIGS).map((config) => (
+        {Object.values(REPORT_CONFIGS)
+          .filter((config) => !config.equipmentScope)
+          .map((config) => (
           <Card key={config.id} data-testid={`card-report-${config.id}`}>
             <CardHeader>
               <div className="flex items-start justify-between">

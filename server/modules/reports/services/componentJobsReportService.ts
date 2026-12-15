@@ -12,6 +12,19 @@ export const COMPONENT_JOBS_BASIS_FILTERS: readonly ComponentJobsBasisFilter[] =
   'critical',
 ] as const;
 
+export type ComponentJobsEquipmentScope =
+  | 'critical-equipment'
+  | 'lsa-ffa'
+  | 'environmental'
+  | 'class-equipment';
+
+export const COMPONENT_JOBS_EQUIPMENT_SCOPES: readonly ComponentJobsEquipmentScope[] = [
+  'critical-equipment',
+  'lsa-ffa',
+  'environmental',
+  'class-equipment',
+] as const;
+
 /**
  * Exact 30-column header specification from the Job Import Template
  * (server/modules/bulk-upload/services/templateService.ts -> generateJobsTemplate).
@@ -158,6 +171,31 @@ function matchesBasisFilter(
   return basisKind === filter;
 }
 
+function matchesEquipmentScope(
+  component: any | null,
+  scope?: ComponentJobsEquipmentScope,
+): boolean {
+  if (!scope) return true;
+  if (!component) return false;
+  const effectiveDept = String(
+    component.eqptSystemDept || component.deptCategory || component.department || '',
+  ).trim();
+  switch (scope) {
+    case 'critical-equipment':
+      return component.critical === true || component.critical === 'true';
+    case 'lsa-ffa': {
+      const upper = effectiveDept.toUpperCase();
+      return upper === 'LSA' || upper === 'FFA';
+    }
+    case 'environmental':
+      return effectiveDept.toLowerCase() === 'environmental';
+    case 'class-equipment':
+      return component.classItem === true || component.classItem === 'true';
+    default:
+      return true;
+  }
+}
+
 function parseReportDate(raw: unknown): number {
   if (isBlank(raw)) return NaN;
   const s = String(raw).trim();
@@ -224,7 +262,17 @@ function formatRhDisplay(value: unknown): string {
   return String(value).trim();
 }
 
-function buildFilename(basis: ComponentJobsBasisFilter, vesselLabel: string): string {
+function buildFilename(
+  basis: ComponentJobsBasisFilter,
+  vesselLabel: string,
+  equipmentScope?: ComponentJobsEquipmentScope,
+): string {
+  const scopeSlugMap: Record<ComponentJobsEquipmentScope, string> = {
+    'critical-equipment': 'critical-equipment-jobs',
+    'lsa-ffa': 'lsa-ffa-equipment-jobs',
+    environmental: 'environmental-equipment-jobs',
+    'class-equipment': 'class-equipment-jobs',
+  };
   const slugMap: Record<ComponentJobsBasisFilter, string> = {
     all: 'all-component-jobs',
     calendar: 'calendar-based-jobs',
@@ -232,14 +280,16 @@ function buildFilename(basis: ComponentJobsBasisFilter, vesselLabel: string): st
     dual: 'dual-frequency-jobs',
     critical: 'critical-jobs',
   };
+  const slug = equipmentScope ? scopeSlugMap[equipmentScope] : slugMap[basis];
   const safeVessel = vesselLabel.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'vessels';
   const today = new Date().toISOString().slice(0, 10);
-  return `${safeVessel}_${slugMap[basis]}_${today}.xlsx`;
+  return `${safeVessel}_${slug}_${today}.xlsx`;
 }
 
 export async function getComponentJobsReport(params: {
   vesselId: string;
   basis?: ComponentJobsBasisFilter;
+  equipmentScope?: ComponentJobsEquipmentScope;
   search?: string;
   department?: string;
   dateFrom?: string;
@@ -253,6 +303,7 @@ export async function getComponentJobsReport(params: {
   const {
     vesselId,
     basis = 'all',
+    equipmentScope,
     search,
     department,
     dateFrom,
@@ -383,6 +434,8 @@ export async function getComponentJobsReport(params: {
     }
 
     for (const { component, link } of targets) {
+      if (!matchesEquipmentScope(component, equipmentScope)) continue;
+
       const rowVesselId = String(link?.vesselId || job.vesselId || component?.vesselId || '');
       const vessel = vesselById.get(rowVesselId);
       const vesselName = vessel?.name || rowVesselId || '-';
@@ -565,7 +618,7 @@ export async function getComponentJobsReport(params: {
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const vesselLabel =
       scopedVessels.length === 1 ? scopedVessels[0].name || scopedVessels[0].code || vesselId : 'All_Vessels';
-    const filename = buildFilename(basis, vesselLabel);
+    const filename = buildFilename(basis, vesselLabel, equipmentScope);
     return { type: 'excel', buffer, filename };
   }
 
