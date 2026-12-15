@@ -9,6 +9,7 @@ import * as opsCtrl from './controllers/operationsReportsController';
 import * as snapCtrl from './controllers/snapshotController';
 import * as crCtrl from './controllers/changeRequestReportsController';
 import * as favCtrl from './controllers/favoritesController';
+import * as compJobsCtrl from './controllers/componentJobsReportsController';
 
 const router = Router();
 
@@ -59,6 +60,9 @@ router.get('/reports/environmental-equipment-maintenance-schedule', asyncHandler
 router.get('/reports/critical-equipment-schedule', asyncHandler(equipCtrl.getCriticalEquipmentSchedule));
 router.get('/reports/class-items-master-list', asyncHandler(equipCtrl.getClassItemsMasterList));
 router.get('/reports/class-items-jobs', asyncHandler(equipCtrl.getClassItemsJobsStatus));
+
+// ── Component Jobs Reports ──
+router.get('/reports/component-jobs', asyncHandler(compJobsCtrl.getComponentJobsReport));
 
 // ── Maintenance Reports ──
 router.get('/reports/due-jobs-7-days/preview', asyncHandler(maintCtrl.getDueJobs7DaysPreview));

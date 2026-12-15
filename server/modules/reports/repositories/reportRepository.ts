@@ -1,7 +1,13 @@
 import { storage } from '../../../storage';
 import { getDb } from '../../../db';
-import { reportSnapshots, storesLedger } from '@shared/schema';
-import { eq, and, gte, desc, sql } from 'drizzle-orm';
+import {
+  reportSnapshots,
+  storesLedger,
+  admnRoleMaster,
+  jobWorkInstructionLinks,
+  jobWorkInstructionFiles,
+} from '@shared/schema';
+import { eq, and, or, isNull, gte, desc, asc, inArray, sql } from 'drizzle-orm';
 
 // ═══ Vessel lookups ═══
 export async function getVessels() {
@@ -168,4 +174,63 @@ export async function getPmsVesselSettings(vesselId: string) {
 // ═══ Running Hours Audit ═══
 export async function getRunningHoursAudits(componentId: string) {
   return storage.getRunningHoursAudits(componentId);
+}
+
+// ═══ Active Roles (for Office Reviewer name lookup) ═══
+export async function getActiveRoleNamesByRuid(): Promise<Map<string, string>> {
+  const db = await getDb();
+  const rows = await db
+    .select({
+      ruid: sql<string>`${admnRoleMaster.ruid}::text`,
+      assignedRole: admnRoleMaster.assignedRole,
+    })
+    .from(admnRoleMaster)
+    .where(or(eq(admnRoleMaster.isDeleted, false), isNull(admnRoleMaster.isDeleted)));
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    if (row.ruid && row.assignedRole) {
+      map.set(row.ruid, row.assignedRole);
+    }
+  }
+  return map;
+}
+
+// ═══ Job Work Instruction Attachments (active PDF filenames per job) ═══
+export async function getJobAttachmentNamesByJobId(vesselIds: string[]): Promise<Map<string, string[]>> {
+  const uniqueVesselIds = Array.from(new Set(vesselIds.filter(Boolean)));
+  const map = new Map<string, string[]>();
+  if (uniqueVesselIds.length === 0) return map;
+
+  const db = await getDb();
+  const rows = await db
+    .select({
+      jobId: jobWorkInstructionLinks.jobId,
+      fileName: jobWorkInstructionFiles.fileName,
+    })
+    .from(jobWorkInstructionLinks)
+    .innerJoin(
+      jobWorkInstructionFiles,
+      and(
+        eq(jobWorkInstructionFiles.jwfuuid, jobWorkInstructionLinks.fileUuid),
+        eq(jobWorkInstructionFiles.isDeleted, false),
+      ),
+    )
+    .where(
+      and(
+        inArray(jobWorkInstructionLinks.vesselId, uniqueVesselIds),
+        eq(jobWorkInstructionLinks.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(jobWorkInstructionLinks.attachedAt));
+
+  for (const row of rows) {
+    if (!row.jobId || !row.fileName) continue;
+    const list = map.get(row.jobId);
+    if (list) {
+      if (!list.includes(row.fileName)) list.push(row.fileName);
+    } else {
+      map.set(row.jobId, [row.fileName]);
+    }
+  }
+  return map;
 }

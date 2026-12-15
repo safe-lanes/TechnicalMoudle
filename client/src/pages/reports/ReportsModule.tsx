@@ -13,6 +13,7 @@ import {
   LifeBuoy,
   Leaf,
   Shield,
+  Wrench,
   ChevronRight,
   ChevronDown,
   FileText,
@@ -40,6 +41,7 @@ import LsaFfaReports from "./LsaFfaReports";
 import EnvironmentalEquipmentReports from "./EnvironmentalEquipmentReports";
 import ClassItemsMasterList from "./ClassItemsMasterList";
 import ClassItemsJobsStatus from "./ClassItemsJobsStatus";
+import ComponentJobsReports from "./ComponentJobsReports";
 import GlobalFilters, { FilterValues } from "@/components/reports/GlobalFilters";
 
 interface ReportItem {
@@ -152,6 +154,17 @@ const REPORT_CATEGORIES: ReportCategory[] = [
     reports: [
       { id: "class-items-master-list", name: "Class Items Master List" },
       { id: "class-items-jobs-status", name: "Class Items Jobs Status" },
+    ],
+  },
+  {
+    id: "component-jobs",
+    title: "Component Jobs Report",
+    icon: Wrench,
+    reports: [
+      { id: "component-jobs-all", name: "All Component Jobs" },
+      { id: "component-jobs-calendar", name: "All Calendar Based Jobs" },
+      { id: "component-jobs-rh", name: "All RH Based Jobs" },
+      { id: "component-jobs-dual", name: "All Dual Freq Jobs" },
     ],
   },
 ];
@@ -435,6 +448,8 @@ const ReportsModule = () => {
           return <ClassItemsJobsStatus {...embeddedProps} />;
         }
         return <ClassItemsMasterList {...embeddedProps} />;
+      case "component-jobs":
+        return <ComponentJobsReports {...embeddedProps} />;
       default:
         return null;
     }
