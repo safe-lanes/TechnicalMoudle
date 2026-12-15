@@ -1602,7 +1602,7 @@ const RunningHours = () => {
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium text-gray-600">Vessel:</span>
                 <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
-                  <SelectTrigger className="w-[200px]" data-testid="vessel-selector-rh">
+                  <SelectTrigger className="w-[200px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="vessel-selector-rh">
                     <SelectValue placeholder="Choose vessel" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1629,17 +1629,17 @@ const RunningHours = () => {
                 placeholder="Search Component"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-10"
+                className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
               />
             </div>
 
             <div className="flex items-center gap-2" data-testid="utilization-period-selector">
               <Clock className="h-4 w-4 text-gray-500" />
               <span className="text-sm text-gray-600 whitespace-nowrap">Utilization Period:</span>
-              <PeriodFilter value={periodFilter} onChange={setPeriodFilter} className="w-[200px]" />
+              <PeriodFilter value={periodFilter} onChange={setPeriodFilter} className="w-[200px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" />
             </div>
 
-            <Button variant="outline" onClick={clearFilters} className="text-gray-600" data-testid="D4">
+            <Button variant="outline" onClick={clearFilters} className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900" data-testid="D4">
               <Marker id="D4" />Clear
             </Button>
           </div>
@@ -1654,7 +1654,7 @@ const RunningHours = () => {
                 placeholder="Search Component"
                 value={historyComponentSearch}
                 onChange={(e) => setHistoryComponentSearch(e.target.value)}
-                className="pl-10 h-9"
+                className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                 data-testid="input-history-component-search"
               />
             </div>
@@ -1682,7 +1682,7 @@ const RunningHours = () => {
                 placeholder="Search history..."
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
-                className="pl-10 h-9"
+                className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                 data-testid="input-history-search"
               />
             </div>
@@ -1690,7 +1690,7 @@ const RunningHours = () => {
             <PeriodFilter
               value={historyPeriodFilter}
               onChange={setHistoryPeriodFilter}
-              className="min-w-[180px]"
+              className="min-w-[180px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
             />
 
             <Button variant="outline" size="sm" className="text-xs text-[#8798ad] border-[#e1e8ed] h-9" onClick={exportHistoryToCSV} data-testid="button-export-history">
@@ -1698,7 +1698,7 @@ const RunningHours = () => {
               Export CSV
             </Button>
 
-            <Button variant="outline" size="sm" onClick={clearHistoryFilters} className="h-9 text-gray-600" data-testid="button-clear-history-filters">
+            <Button variant="outline" size="sm" onClick={clearHistoryFilters} className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900" data-testid="button-clear-history-filters">
               Clear
             </Button>
           </div>

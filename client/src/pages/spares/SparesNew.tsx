@@ -3531,13 +3531,13 @@ const Spares: React.FC = () => {
             placeholder="Search history..."
             value={historySearch}
             onChange={(e) => setHistorySearch(e.target.value)}
-            className="pl-10"
+            className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-history-search"
           />
         </div>
         <div>
           <Select value={historyEventFilter} onValueChange={setHistoryEventFilter}>
-            <SelectTrigger className="w-40 text-sm" data-testid="select-history-event-filter">
+            <SelectTrigger className="w-40 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="select-history-event-filter">
               <SelectValue placeholder="All Events" />
             </SelectTrigger>
             <SelectContent>
@@ -3552,11 +3552,11 @@ const Spares: React.FC = () => {
         <PeriodFilter
           value={historyPeriodFilter}
           onChange={setHistoryPeriodFilter}
-          className="min-w-[180px]"
+          className="min-w-[180px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
         />
         <Button
           variant="outline"
-          className="text-gray-600"
+          className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           onClick={() => {
             setHistorySearch("");
             setHistoryEventFilter("all");
@@ -3576,7 +3576,7 @@ const Spares: React.FC = () => {
             <Marker id="E4" />
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
-              <SelectTrigger className="w-[200px]">
+              <SelectTrigger className="w-[200px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
                 <SelectValue placeholder="Choose vessel" />
               </SelectTrigger>
               <SelectContent>
@@ -3603,14 +3603,14 @@ const Spares: React.FC = () => {
             placeholder="Search parts or components..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10"
+            className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
           />
         </div>
 
         <div className="relative" data-testid="E6">
           <Marker id="E6" />
           <Select value={criticalityFilter} onValueChange={setCriticalityFilter}>
-            <SelectTrigger className="w-32">
+            <SelectTrigger className="w-32 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
               <SelectValue placeholder="Criticality" />
             </SelectTrigger>
             <SelectContent>
@@ -3623,7 +3623,7 @@ const Spares: React.FC = () => {
 
         <div className="relative" data-testid="filter-rotation-item">
           <Select value={rotationItemFilter} onValueChange={setRotationItemFilter}>
-            <SelectTrigger className="w-40">
+            <SelectTrigger className="w-40 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
               <SelectValue placeholder="Rotation Item" />
             </SelectTrigger>
             <SelectContent>
@@ -3637,7 +3637,7 @@ const Spares: React.FC = () => {
         <div className="relative" data-testid="E7">
           <Marker id="E7" />
           <Select value={stockFilter} onValueChange={setStockFilter}>
-            <SelectTrigger className="w-32">
+            <SelectTrigger className="w-32 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
               <SelectValue placeholder="Stock" />
             </SelectTrigger>
             <SelectContent>
@@ -3652,7 +3652,7 @@ const Spares: React.FC = () => {
         <Button 
           variant="outline"
           onClick={clearFilters}
-          className="text-gray-600"
+          className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           data-testid="E8"
         >
           <Marker id="E8" />

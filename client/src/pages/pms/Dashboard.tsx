@@ -2934,13 +2934,17 @@ const Dashboard = () => {
         <div className="flex items-center gap-3 flex-wrap" data-testid="bar-fleet-vessel-context">
           <div className="flex items-center gap-2">
             <span className="text-sm text-gray-600 font-medium">Period:</span>
-            <PeriodFilter value={dashboardPeriod} onChange={setDashboardPeriod} />
+            <PeriodFilter
+              value={dashboardPeriod}
+              onChange={setDashboardPeriod}
+              className="h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
+            />
           </div>
 
           <div className="flex items-center gap-2">
             <span className="text-sm text-gray-600 font-medium">Vessel:</span>
             <Select value={mgmtVesselId} onValueChange={handleVesselChange}>
-              <SelectTrigger className="w-[180px]" data-testid="select-context-vessel">
+              <SelectTrigger className="w-[180px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="select-context-vessel">
                 <SelectValue placeholder="Select vessel" />
               </SelectTrigger>
               <SelectContent>
@@ -2966,7 +2970,7 @@ const Dashboard = () => {
           <div className="flex items-center gap-2">
             <span className="text-sm text-gray-600 font-medium">Scope:</span>
             <Select value={scopeValue} onValueChange={(val) => handleScopeChange(val as 'all' | 'my')}>
-              <SelectTrigger className="w-[140px]" data-testid="select-vessel-scope">
+              <SelectTrigger className="w-[140px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="select-vessel-scope">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -2977,7 +2981,7 @@ const Dashboard = () => {
           </div>
 
           <Select value={selectedCriticality} onValueChange={setSelectedCriticality}>
-            <SelectTrigger className="w-32" data-testid="select-criticality">
+            <SelectTrigger className="w-32 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="select-criticality">
               <SelectValue placeholder="Criticality" />
             </SelectTrigger>
             <SelectContent>
@@ -2989,7 +2993,7 @@ const Dashboard = () => {
 
           <Button
             variant="outline"
-            className="text-gray-600"
+            className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
             onClick={() => {
               setSelectedCriticality("");
               // Reset to the default scope/vessel: All Vessel scope, entire

@@ -266,7 +266,7 @@ const GlobalFilters: React.FC<GlobalFiltersProps> = ({
               variant="outline"
               role="combobox"
               aria-expanded={vesselPopoverOpen}
-              className="w-[220px] justify-between h-9 text-sm font-normal"
+              className="w-[220px] justify-between h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm"
               data-testid="select-vessel-multi"
             >
               <div className="flex items-center gap-2 truncate">
@@ -344,7 +344,7 @@ const GlobalFilters: React.FC<GlobalFiltersProps> = ({
           onChange={(e) => handleComponentInputChange(e.target.value)}
           onKeyDown={handleComponentKeyDown}
           onFocus={() => { if (componentInput.length >= 2) setComponentDropdownOpen(true); }}
-          className="pl-9 h-9 text-sm"
+          className="pl-9 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
           data-testid="input-component-search"
         />
         {componentInput && (
@@ -400,14 +400,14 @@ const GlobalFilters: React.FC<GlobalFiltersProps> = ({
       <PeriodFilter
         value={filters.periodFilter || null}
         onChange={handlePeriodFilterChange}
-        className="min-w-[180px]"
+        className="min-w-[180px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
       />
 
       <Select
         value={filters.department || "all"}
         onValueChange={(val) => onFiltersChange({ ...filters, department: val === "all" ? "" : val })}
       >
-        <SelectTrigger className="w-[180px] h-9 text-sm" data-testid="select-department">
+        <SelectTrigger className="w-[180px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="select-department">
           <div className="flex items-center gap-2">
             <Building2 className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
             <SelectValue placeholder="All Departments" />
@@ -426,7 +426,7 @@ const GlobalFilters: React.FC<GlobalFiltersProps> = ({
           variant="ghost"
           size="sm"
           onClick={onReset}
-          className="flex items-center gap-1 text-muted-foreground hover:text-foreground"
+          className="h-8 flex items-center gap-1 rounded-md bg-white border border-gray-300 px-3 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           data-testid="button-clear-all-filters"
         >
           <RotateCcw className="h-3.5 w-3.5" />

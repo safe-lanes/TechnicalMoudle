@@ -2678,7 +2678,7 @@ const Stores: React.FC = () => {
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
-              <SelectTrigger className="w-[200px]" data-testid="stores-loc-vessel-selector">
+              <SelectTrigger className="w-[200px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="stores-loc-vessel-selector">
                 <SelectValue placeholder="Choose vessel" />
               </SelectTrigger>
               <SelectContent>
@@ -2703,13 +2703,13 @@ const Stores: React.FC = () => {
             placeholder="Search"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10"
+            className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="stores-loc-search"
           />
         </div>
         <div>
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger className="w-40" data-testid="stores-loc-category-filter">
+            <SelectTrigger className="w-40 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="stores-loc-category-filter">
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
             <SelectContent>
@@ -2723,7 +2723,7 @@ const Stores: React.FC = () => {
         </div>
         <div>
           <Select value={stockFilter} onValueChange={setStockFilter}>
-            <SelectTrigger className="w-32" data-testid="stores-loc-stock-filter">
+            <SelectTrigger className="w-32 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid="stores-loc-stock-filter">
               <SelectValue placeholder="Stock" />
             </SelectTrigger>
             <SelectContent>
@@ -2736,7 +2736,7 @@ const Stores: React.FC = () => {
         <Button 
           variant="outline" 
           size="sm" 
-          className="text-gray-600"
+          className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           onClick={() => {
             setSearchTerm("");
             setCategoryFilter("all");
@@ -2763,7 +2763,7 @@ const Stores: React.FC = () => {
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
-              <SelectTrigger className="w-[200px]" data-testid={getMarkerId(activeTab, "4")}>
+              <SelectTrigger className="w-[200px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid={getMarkerId(activeTab, "4")}>
                 <Marker id={getMarkerId(activeTab, "4")} />
                 <SelectValue placeholder="Choose vessel" />
               </SelectTrigger>
@@ -2790,13 +2790,13 @@ const Stores: React.FC = () => {
             placeholder="Search"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10"
+            className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid={getMarkerId(activeTab, "5")}
           />
         </div>
         <div>
           <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-            <SelectTrigger className="w-40" data-testid={getMarkerId(activeTab, "6")}>
+            <SelectTrigger className="w-40 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid={getMarkerId(activeTab, "6")}>
               <Marker id={getMarkerId(activeTab, "6")} />
               <SelectValue placeholder="All Categories" />
             </SelectTrigger>
@@ -2811,7 +2811,7 @@ const Stores: React.FC = () => {
         </div>
         <div>
           <Select value={stockFilter} onValueChange={setStockFilter}>
-            <SelectTrigger className="w-32" data-testid={getMarkerId(activeTab, "7")}>
+            <SelectTrigger className="w-32 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid={getMarkerId(activeTab, "7")}>
               <Marker id={getMarkerId(activeTab, "7")} />
               <SelectValue placeholder="Stock" />
             </SelectTrigger>
@@ -2825,7 +2825,7 @@ const Stores: React.FC = () => {
         <Button 
           variant="outline" 
           size="sm" 
-          className="text-gray-600"
+          className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           onClick={() => {
             setSearchTerm("");
             setCategoryFilter("all");
@@ -2847,13 +2847,13 @@ const Stores: React.FC = () => {
             placeholder="Search history..."
             value={historySearch}
             onChange={(e) => setHistorySearch(e.target.value)}
-            className="pl-10"
+            className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid={getMarkerId(activeTab, "2.9")}
           />
         </div>
         <div>
           <Select value={historyEventFilter} onValueChange={setHistoryEventFilter}>
-            <SelectTrigger className="w-40 text-sm" data-testid={getMarkerId(activeTab, "2.10")}>
+            <SelectTrigger className="w-40 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm" data-testid={getMarkerId(activeTab, "2.10")}>
               <Marker id={getMarkerId(activeTab, "2.10")} />
               <SelectValue placeholder="All Events" />
             </SelectTrigger>
@@ -2870,12 +2870,12 @@ const Stores: React.FC = () => {
           <PeriodFilter
             value={historyPeriodFilter}
             onChange={setHistoryPeriodFilter}
-            className="min-w-[180px]"
+            className="min-w-[180px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm"
           />
         </div>
         <Button
           variant="outline"
-          className="text-gray-600"
+          className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           onClick={() => {
             setHistorySearch("");
             setHistoryEventFilter("all");

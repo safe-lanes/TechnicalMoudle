@@ -4091,7 +4091,7 @@ const Components: React.FC = () => {
             <Marker id="B2" />
             <span className={`text-sm font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'}`}>Vessel:</span>
             <Select value={(vesselId === 'all' || vesselId === 'my') ? '' : vesselId} onValueChange={setVesselId}>
-              <SelectTrigger className={`w-[200px] ${isChangeRequestMode ? 'border-white bg-white/10 text-white' : ''}`}>
+              <SelectTrigger className="w-[200px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
                 <SelectValue placeholder="Choose vessel" />
               </SelectTrigger>
               <SelectContent>
@@ -4118,7 +4118,7 @@ const Components: React.FC = () => {
               placeholder="Search by Name, SFI Code, Fleet Equipment Code, Maker, or Se..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className={`pl-10 ${isChangeRequestMode ? 'border-white bg-white/10 text-white placeholder:text-white/70' : ''}`}
+              className="pl-10 h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             />
           </div>
 
@@ -4126,7 +4126,7 @@ const Components: React.FC = () => {
             <Marker id="B3" />
             <span className={`text-sm font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'}`}>Critical Item:</span>
             <Select value={criticalFilter} onValueChange={setCriticalFilter}>
-              <SelectTrigger className={`w-[140px] ${isChangeRequestMode ? 'border-white bg-white/10 text-white' : ''}`}>
+              <SelectTrigger className="w-[140px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
                 <SelectValue placeholder="All Items" />
               </SelectTrigger>
               <SelectContent>
@@ -4139,7 +4139,7 @@ const Components: React.FC = () => {
           <div className="flex items-center gap-2" data-testid="component-department-filter">
             <span className={`text-sm font-medium ${isChangeRequestMode ? 'text-white' : 'text-gray-600'}`}>Department:</span>
             <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
-              <SelectTrigger className={`w-[170px] ${isChangeRequestMode ? 'border-white bg-white/10 text-white' : ''}`}>
+              <SelectTrigger className="w-[170px] h-8 rounded-md bg-white border-gray-300 text-sm text-gray-700 shadow-sm">
                 <SelectValue placeholder="All Departments" />
               </SelectTrigger>
               <SelectContent>
@@ -4152,7 +4152,7 @@ const Components: React.FC = () => {
           </div>
           <Button
             variant="outline"
-            className="text-gray-600"
+            className="h-8 rounded-md bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
             onClick={() => {
               setSearchTerm("");
               setCriticalFilter("all");
