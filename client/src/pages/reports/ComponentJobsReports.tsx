@@ -182,6 +182,8 @@ const ComponentJobsReports: React.FC<Props> = ({
     const rows = payload.rows || [];
     const summary = payload.summary || {};
 
+    const isRhReport = config.basis === 'rh';
+
     const columns = [
       // Default visible columns (9 core columns)
       { header: 'SL No', field: 'sno', width: 7, gridWidth: 68, minWidth: 60 },
@@ -192,7 +194,9 @@ const ComponentJobsReports: React.FC<Props> = ({
       { header: 'Task Type', field: 'taskType', width: 13, gridWidth: 115, minWidth: 100 },
       { header: 'Frequency', field: 'frequency', width: 16, gridWidth: 120, minWidth: 100 },
       { header: 'Assigned To', field: 'assignedTo', width: 15, gridWidth: 135, minWidth: 115 },
-      { header: 'Last Done Date', field: 'lastDoneDate', width: 14, gridWidth: 140, minWidth: 120 },
+      isRhReport
+        ? { header: 'Last Done Hour', field: 'lastDoneRH', width: 14, gridWidth: 140, minWidth: 120 }
+        : { header: 'Last Done Date', field: 'lastDoneDate', width: 14, gridWidth: 140, minWidth: 120 },
       // Optional columns (hidden by default; toggleable via AG Grid column control)
       ...(isMultiVessel ? [{ header: 'Vessel', field: 'vesselName', width: 18, gridWidth: 160, hide: true }] : []),
       { header: 'Department', field: 'department', width: 13, gridWidth: 130, hide: true },
@@ -203,7 +207,9 @@ const ComponentJobsReports: React.FC<Props> = ({
       { header: 'Job Priority', field: 'jobPriority', width: 11, gridWidth: 120, hide: true },
       { header: 'Criticality', field: 'criticality', width: 10, gridWidth: 110, hide: true },
       { header: 'Class Related', field: 'classRelated', width: 11, gridWidth: 125, hide: true },
-      { header: 'Last Done RH', field: 'lastDoneRH', width: 13, gridWidth: 130, hide: true },
+      isRhReport
+        ? { header: 'Last Done Date', field: 'lastDoneDate', width: 14, gridWidth: 140, hide: true }
+        : { header: 'Last Done Hour', field: 'lastDoneRH', width: 13, gridWidth: 130, hide: true },
       { header: 'Next Due Date', field: 'nextDueDate', width: 13, gridWidth: 135, hide: true },
       { header: 'Next Due RH', field: 'nextDueRH', width: 13, gridWidth: 130, hide: true },
       { header: 'Job Status', field: 'status', width: 11, gridWidth: 115, hide: true },
@@ -372,6 +378,7 @@ const ComponentJobsReports: React.FC<Props> = ({
           </div>
         ) : previewData ? (
           <InlineReportPreview
+            key={activeConfig.id}
             reportData={{ ...previewData, reportId: previewData.reportId ?? activeConfig.id }}
             embedded={embedded}
           />
