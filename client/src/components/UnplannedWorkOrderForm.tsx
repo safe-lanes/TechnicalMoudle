@@ -134,6 +134,7 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
         componentCode: selectedComponent.componentCode || '',
         componentName: selectedComponent.name || '',
         component: selectedComponent.name || '',
+        criticality: selectedComponent.critical === true ? 'Yes' : 'No',
       }));
     }
   };

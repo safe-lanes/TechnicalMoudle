@@ -396,6 +396,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
     componentCode: string;
     isActive: boolean;
     isParent: boolean;
+    critical?: boolean | null;
     currentCumulativeRH?: number;
   }>>({
     queryKey: [`/technical/api/components/${contextVesselId}`],
@@ -414,6 +415,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         componentName: selected.name || '',
         component: selected.name || '',
         componentCode: selected.componentCode || '',
+        criticality: selected.critical === true ? 'Yes' : 'No',
       }));
       if (selected.currentCumulativeRH != null) {
         setExecutionData(prev => ({ ...prev, previousReading: String(selected.currentCumulativeRH) }));
