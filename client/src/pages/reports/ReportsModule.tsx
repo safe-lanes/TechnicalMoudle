@@ -158,13 +158,14 @@ const REPORT_CATEGORIES: ReportCategory[] = [
   },
   {
     id: "component-jobs",
-    title: "Component Jobs Report",
+    title: "Component Jobs",
     icon: Wrench,
     reports: [
       { id: "component-jobs-all", name: "All Component Jobs" },
-      { id: "component-jobs-calendar", name: "All Calendar Based Jobs" },
-      { id: "component-jobs-rh", name: "All RH Based Jobs" },
-      { id: "component-jobs-dual", name: "All Dual Freq Jobs" },
+      { id: "component-jobs-calendar", name: "Calendar Based Jobs" },
+      { id: "component-jobs-rh", name: "Running Hour Based Jobs" },
+      { id: "component-jobs-dual", name: "Dual Frequency Jobs" },
+      { id: "component-jobs-critical", name: "Critical Jobs" },
     ],
   },
 ];

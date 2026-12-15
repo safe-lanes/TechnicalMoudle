@@ -2,13 +2,14 @@ import ExcelJS from 'exceljs';
 import * as repo from '../repositories/reportRepository';
 import { officeReviewerRuleLabel } from '@shared/officeReviewer';
 
-export type ComponentJobsBasisFilter = 'all' | 'calendar' | 'rh' | 'dual';
+export type ComponentJobsBasisFilter = 'all' | 'calendar' | 'rh' | 'dual' | 'critical';
 
 export const COMPONENT_JOBS_BASIS_FILTERS: readonly ComponentJobsBasisFilter[] = [
   'all',
   'calendar',
   'rh',
   'dual',
+  'critical',
 ] as const;
 
 /**
@@ -226,9 +227,10 @@ function formatRhDisplay(value: unknown): string {
 function buildFilename(basis: ComponentJobsBasisFilter, vesselLabel: string): string {
   const slugMap: Record<ComponentJobsBasisFilter, string> = {
     all: 'all-component-jobs',
-    calendar: 'calendar-based-component-jobs',
-    rh: 'rh-based-component-jobs',
-    dual: 'dual-freq-component-jobs',
+    calendar: 'calendar-based-jobs',
+    rh: 'running-hour-based-jobs',
+    dual: 'dual-frequency-jobs',
+    critical: 'critical-jobs',
   };
   const safeVessel = vesselLabel.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'vessels';
   const today = new Date().toISOString().slice(0, 10);
@@ -345,7 +347,11 @@ export async function getComponentJobsReport(params: {
 
     const rawBasis = firstNonBlank(job.maintenanceBasis, job.frequencyType);
     const basisKind = classifyMaintenanceBasis(rawBasis);
-    if (!matchesBasisFilter(basisKind, basis)) continue;
+    if (basis === 'critical') {
+      if (formatYesNo(job.criticality) !== 'Yes') continue;
+    } else if (!matchesBasisFilter(basisKind, basis)) {
+      continue;
+    }
 
     const jobUuid = String(job.juuid || job.id || '');
     const jobLinks = linksByJobId.get(jobUuid) || (job.id ? linksByJobId.get(String(job.id)) : undefined) || [];

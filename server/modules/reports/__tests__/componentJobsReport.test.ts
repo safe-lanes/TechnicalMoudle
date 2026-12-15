@@ -237,14 +237,44 @@ describe('Component Jobs Report Service', () => {
     });
   });
 
-  it('filters accurately by calendar, rh, and dual maintenance basis', async () => {
+  it('filters accurately by calendar, rh, dual, and critical modes', async () => {
     const cal = await getComponentJobsReport({ vesselId: 'V001', basis: 'calendar' });
     const rh = await getComponentJobsReport({ vesselId: 'V001', basis: 'rh' });
     const dual = await getComponentJobsReport({ vesselId: 'V001', basis: 'dual' });
+    const critical = await getComponentJobsReport({ vesselId: 'V001', basis: 'critical' });
 
     expect(cal.type === 'json' && cal.rows.map((r) => r.jobCode)).toEqual(['JOB-001']);
     expect(rh.type === 'json' && rh.rows.map((r) => r.jobCode)).toEqual(['JOB-002']);
     expect(dual.type === 'json' && dual.rows.map((r) => r.jobCode)).toEqual(['JOB-003']);
+    expect(critical.type === 'json' && critical.rows.map((r) => r.jobCode)).toEqual(['JOB-001', 'JOB-003']);
+    if (critical.type === 'json') {
+      expect(critical.summary).toEqual({
+        total: 2,
+        active: 1,
+        inactive: 1,
+        calendar: 1,
+        runningHours: 0,
+        dualFrequency: 1,
+      });
+    }
+  });
+
+  it('exports Critical Jobs Excel with exact Job Import Template headers and critical-jobs filename', async () => {
+    const res = await getComponentJobsReport({ vesselId: 'V001', basis: 'critical', format: 'excel' });
+    expect(res.type).toBe('excel');
+    if (res.type !== 'excel') return;
+
+    expect(res.filename).toContain('_critical-jobs_');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(res.buffer);
+    const sheet = wb.getWorksheet('Vessel_Job')!;
+    const headers: string[] = [];
+    sheet.getRow(1).eachCell((cell, colNumber) => {
+      headers[colNumber - 1] = String(cell.value ?? '');
+    });
+    expect(headers).toEqual(JOB_IMPORT_TEMPLATE_HEADERS);
+    // Header row + 2 critical jobs (JOB-001, JOB-003)
+    expect(sheet.rowCount).toBe(3);
   });
 
   it('applies search and department filters', async () => {

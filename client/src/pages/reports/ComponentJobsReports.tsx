@@ -25,7 +25,7 @@ interface Props {
   actionTrigger?: { type: 'pdf' | 'excel'; ts: number } | null;
 }
 
-type ComponentJobsBasis = 'all' | 'calendar' | 'rh' | 'dual';
+type ComponentJobsBasis = 'all' | 'calendar' | 'rh' | 'dual' | 'critical';
 
 interface ComponentJobsReportConfig {
   id: string;
@@ -46,23 +46,30 @@ const REPORT_CONFIGS: Record<string, ComponentJobsReportConfig> = {
   'component-jobs-calendar': {
     id: 'component-jobs-calendar',
     basis: 'calendar',
-    title: 'All Calendar Based Jobs',
+    title: 'Calendar Based Jobs',
     description: 'Component-linked jobs scheduled on a Calendar maintenance basis.',
     emptyText: 'No calendar-based component jobs found',
   },
   'component-jobs-rh': {
     id: 'component-jobs-rh',
     basis: 'rh',
-    title: 'All RH Based Jobs',
+    title: 'Running Hour Based Jobs',
     description: 'Component-linked jobs scheduled on a Running Hours (RH) maintenance basis.',
-    emptyText: 'No RH-based component jobs found',
+    emptyText: 'No running-hour-based component jobs found',
   },
   'component-jobs-dual': {
     id: 'component-jobs-dual',
     basis: 'dual',
-    title: 'All Dual Freq Jobs',
+    title: 'Dual Frequency Jobs',
     description: 'Component-linked jobs scheduled on a Dual Frequency maintenance basis.',
     emptyText: 'No dual-frequency component jobs found',
+  },
+  'component-jobs-critical': {
+    id: 'component-jobs-critical',
+    basis: 'critical',
+    title: 'Critical Jobs',
+    description: 'Component-linked maintenance jobs marked as critical.',
+    emptyText: 'No critical component jobs found',
   },
 };
 
@@ -243,7 +250,7 @@ const ComponentJobsReports: React.FC<Props> = ({
     const finalData = rows.length > 0 ? rows : [emptyRow];
 
     const summaryCards =
-      config.basis === 'all'
+      config.basis === 'all' || config.basis === 'critical'
         ? [
             { label: 'Total Jobs', value: summary.total ?? rows.length },
             { label: 'Active', value: summary.active ?? 0 },
@@ -397,9 +404,9 @@ const ComponentJobsReports: React.FC<Props> = ({
             <ArrowLeft className="h-4 w-4 mr-1" /> Back
           </Button>
           <div>
-            <h1 className="text-2xl font-semibold">Component Jobs Report</h1>
+            <h1 className="text-2xl font-semibold">Component Jobs</h1>
             <p className="text-sm text-gray-500">
-              Configured maintenance jobs linked to vessel components, grouped by maintenance basis.
+              Configured maintenance jobs linked to vessel components, grouped by maintenance basis and criticality.
             </p>
           </div>
         </div>
