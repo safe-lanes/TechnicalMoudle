@@ -1475,9 +1475,9 @@ const WorkOrders: React.FC = () => {
                 {(() => {
                   if (criticalitySelections.size === 0 || criticalitySelections.size === 3) return "Criticality";
                   const labels: string[] = [];
-                  if (criticalitySelections.has("critical")) labels.push("Critical");
-                  if (criticalitySelections.has("non-critical")) labels.push("Non-Critical");
-                  if (criticalitySelections.has("critical-component")) labels.push("Critical Component WO");
+                  if (criticalitySelections.has("critical")) labels.push("Critical Jobs");
+                  if (criticalitySelections.has("non-critical")) labels.push("Non Critical Jobs");
+                  if (criticalitySelections.has("critical-component")) labels.push("Critical Equipment Jobs");
                   return labels.join(", ");
                 })()}
               </span>
@@ -1490,9 +1490,9 @@ const WorkOrders: React.FC = () => {
                 const INDIVIDUAL_OPTIONS = ["critical", "non-critical", "critical-component"];
                 const OPTIONS = [
                   { value: "all", label: "All" },
-                  { value: "critical", label: "Critical" },
-                  { value: "non-critical", label: "Non-Critical" },
-                  { value: "critical-component", label: "Critical Component WO" },
+                  { value: "critical", label: "Critical Jobs" },
+                  { value: "non-critical", label: "Non Critical Jobs" },
+                  { value: "critical-component", label: "Critical Equipment Jobs" },
                 ];
                 return OPTIONS.map((opt) => {
                 const isAll = opt.value === "all";
