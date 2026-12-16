@@ -285,7 +285,7 @@ export default function AccessControl() {
   const selectedRole = rolesQuery.data?.find((r) => r.ruid === selectedRoleRuid);
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }} data-testid="access-control-page">
+    <div className="flex flex-col h-full min-h-0" data-testid="access-control-page">
       <div className="flex-shrink-0 mb-4">
         <div className="flex items-center gap-3">
           <ShieldCheck className="h-7 w-7 text-blue-600" />

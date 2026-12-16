@@ -2470,12 +2470,12 @@ const Stores: React.FC = () => {
   ], [activeTab]);
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       {/* Header - Fixed */}
       <div className="flex-shrink-0 space-y-4 pb-4">
-        {/* Header with centered module tabs */}
-        <div className="flex items-center justify-between relative">
-        <div className="flex items-center gap-4">
+        {/* Header with module tabs */}
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-4 shrink-0">
           <h1 className="text-2xl font-bold text-gray-800" data-testid={viewMode === "inventory" ? getMarkerId(activeTab, "33") : viewMode === "location" ? getMarkerId(activeTab, "loc.1") : getMarkerId(activeTab, "2.1")}>
             {viewMode === "inventory" && <Marker id={getMarkerId(activeTab, "33")} />}
             {viewMode === "location" && <Marker id={getMarkerId(activeTab, "loc.1")} />}
@@ -2492,8 +2492,8 @@ const Stores: React.FC = () => {
           )}
         </div>
         
-        {/* Module Tabs - Center aligned with pill styling */}
-        <div className="absolute left-1/2 -translate-x-1/2 bg-gray-100 rounded-md p-1 flex items-center gap-1">
+        {/* Module Tabs with pill styling */}
+        <div className="bg-gray-100 rounded-md p-1 flex items-center gap-1">
           <button
             onClick={() => setActiveTab("stores")}
             className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${

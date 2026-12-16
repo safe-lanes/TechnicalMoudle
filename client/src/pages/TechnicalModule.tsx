@@ -123,7 +123,6 @@ export const TechnicalModule = () => {
   const [selectedMenuItem, setSelectedMenuItem] = useState(menuItem);
   const mainContentRef = useRef<HTMLDivElement>(null);
   const isComponentsPage = selectedSubModule === "pms" && selectedMenuItem === "components";
-  const isWorkOrdersPage = selectedSubModule === "pms" && selectedMenuItem === "work-orders";
   
   // Update state when URL changes
   useEffect(() => {
@@ -209,7 +208,7 @@ export const TechnicalModule = () => {
         <div
           ref={mainContentRef}
           className={`flex-1 min-h-0 ${isComponentsPage ? "overflow-hidden" : "overflow-auto"} ${selectedMenuItem === "fleet-component-editor" ? "" : "p-6"}`}
-          style={isWorkOrdersPage ? { zoom: 0.8 } : undefined}
+          style={{ zoom: 0.8 }}
         >
           {(permissionsEnforced && !(["access-control", "audit-trail", "retention-settings"].includes(selectedMenuItem) && isSailAdmin) && !(selectedSubModule === "pms" && selectedMenuItem === "forms-master") && !canViewSidebarItem(selectedSubModule, selectedMenuItem === "approval-engine" ? "approval-workflow" : selectedMenuItem)) ? (
             <div className="flex items-center justify-center h-full min-h-[400px]" data-testid="access-denied">

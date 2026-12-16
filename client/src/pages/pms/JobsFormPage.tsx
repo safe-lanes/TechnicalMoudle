@@ -965,7 +965,7 @@ const JobsFormPage: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+      <div className="flex-1 min-h-full bg-gray-50 flex items-center justify-center">
         <div className="text-gray-500">Loading job details...</div>
       </div>
     );
@@ -973,7 +973,7 @@ const JobsFormPage: React.FC = () => {
 
   if (isError || !jobContext) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+      <div className="flex-1 min-h-full bg-gray-50 flex items-center justify-center p-6">
         <div className="w-full max-w-md rounded-lg border border-gray-200 bg-white p-8 text-center shadow-sm" data-testid="job-unavailable">
           <h1 className="text-xl font-semibold text-gray-900">Job unavailable</h1>
           <p className="mt-3 text-sm text-gray-600">
@@ -989,7 +989,7 @@ const JobsFormPage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="flex-1 min-h-full bg-gray-50">
       {/* Modification Mode Banner */}
       {isModifyMode && (
         <div className="bg-amber-50 border-b border-amber-200 px-6 py-3">

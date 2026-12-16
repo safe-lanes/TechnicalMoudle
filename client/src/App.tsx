@@ -25,6 +25,28 @@ import BulkUpdateStores from "./pages/stores/BulkUpdateStores";
 import NotFound from "./pages/not-found";
 import { ChatButton } from "./components/chat/ChatButton";
 
+function ScaledStandalonePage({
+  children,
+  fixedHeight = false,
+}: {
+  children: React.ReactNode;
+  fixedHeight?: boolean;
+}) {
+  return (
+    <div
+      className={
+        fixedHeight
+          ? "h-screen w-full flex flex-col overflow-hidden bg-gray-50"
+          : "min-h-screen w-full flex flex-col bg-gray-50"
+      }
+    >
+      <div className="flex-1 min-h-0 flex flex-col" style={{ zoom: 0.8 }}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function App() {
   return (
     <MarkerProvider>
@@ -48,52 +70,52 @@ function App() {
                 
                 {/* Anomalies page - standalone, no TechnicalModule layout */}
                 <Route path="/pms/anomalies">
-                  {() => <ProtectedRoute><AnomaliesPage /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage fixedHeight><AnomaliesPage /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 
                 {/* Work Order form routes - standalone, no TechnicalModule layout */}
                 <Route path="/pms/work-order/new/:componentId">
-                  {() => <ProtectedRoute><WorkOrderFormPage mode="new" /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><WorkOrderFormPage mode="new" /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 <Route path="/pms/work-order/unplanned/new">
-                  {() => <ProtectedRoute><WorkOrderFormPage mode="unplanned-create" /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><WorkOrderFormPage mode="unplanned-create" /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 {/* key={id}: approval-queue advance navigates id→id on the SAME route —
                     without a key React reuses the mounted form and local state (remarks,
                     justification, execution fields) would leak across work orders. */}
                 <Route path="/pms/work-order/:id">
-                  {(params) => <ProtectedRoute><WorkOrderFormPage key={params.id} mode="execution" /></ProtectedRoute>}
+                  {(params) => <ProtectedRoute><ScaledStandalonePage><WorkOrderFormPage key={params.id} mode="execution" /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 
                 {/* Jobs Form route - standalone, no TechnicalModule layout */}
                 <Route path="/pms/job/:id">
-                  {() => <ProtectedRoute><JobsFormPage /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><JobsFormPage /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 
                 <Route path="/pms/modify-pms/jobs" component={TechnicalModule} />
                 <Route path="/pms/:subpage" component={TechnicalModule} />
                 <Route path="/spares" component={TechnicalModule} />
                 <Route path="/spares/bulk-update">
-                  {() => <ProtectedRoute><BulkUpdateSpares /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage fixedHeight><BulkUpdateSpares /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 <Route path="/stores" component={TechnicalModule} />
                 <Route path="/stores/bulk-update">
-                  {() => <ProtectedRoute><BulkUpdateStores /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage fixedHeight><BulkUpdateStores /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 <Route path="/reports" component={TechnicalModule} />
                 
                 {/* Defect form routes - standalone, no TechnicalModule layout */}
                 <Route path="/defects/new">
-                  {() => <ProtectedRoute><DefectFormWizard mode="new" /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><DefectFormWizard mode="new" /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 <Route path="/defects/edit/:id">
-                  {() => <ProtectedRoute><DefectFormWizard mode="edit" /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><DefectFormWizard mode="edit" /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 <Route path="/defects/view/:id">
-                  {() => <ProtectedRoute><DefectFormWizard mode="view" /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><DefectFormWizard mode="view" /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 <Route path="/defects/close/:id">
-                  {() => <ProtectedRoute><DefectFormWizard mode="edit" initialStep={3} /></ProtectedRoute>}
+                  {() => <ProtectedRoute><ScaledStandalonePage><DefectFormWizard mode="edit" initialStep={3} /></ScaledStandalonePage></ProtectedRoute>}
                 </Route>
                 
                 {/* Other defects routes - with TechnicalModule layout */}

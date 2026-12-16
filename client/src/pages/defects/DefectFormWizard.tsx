@@ -1298,7 +1298,7 @@ export default function DefectFormWizard({
   
   if (isLoadingDefect) {
     return (
-      <div className="flex items-center justify-center h-screen bg-gray-100">
+      <div className="flex items-center justify-center flex-1 min-h-full bg-gray-100">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
           <p className="text-gray-600">Loading defect...</p>
@@ -1309,7 +1309,7 @@ export default function DefectFormWizard({
   
   if (fetchError) {
     return (
-      <div className="flex items-center justify-center h-screen bg-gray-100">
+      <div className="flex items-center justify-center flex-1 min-h-full bg-gray-100">
         <div className="text-center">
           <div className="mb-4 text-red-500">
             <svg className="h-12 w-12 mx-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor">

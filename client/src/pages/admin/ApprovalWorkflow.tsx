@@ -252,7 +252,7 @@ export default function ApprovalWorkflow() {
   }, [selected, visibleModules]);
 
   return (
-    <div className="flex flex-col" style={{ height: "calc(100vh - 120px)" }}>
+    <div className="flex flex-col h-full min-h-0">
       {/* Title + Search */}
       <div className="flex-shrink-0 mb-4">
         <div className="flex items-center justify-between mb-3">

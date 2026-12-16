@@ -2835,15 +2835,15 @@ const Dashboard = () => {
   const cardStyle = "bg-white rounded-lg shadow-sm border border-gray-200";
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       {/* HEADER ROW — matches Work Orders pattern, directly on background */}
       <div className="flex-shrink-0 space-y-4">
-        <div className="flex items-center justify-between relative">
-          <h1 className="text-2xl font-bold text-gray-900" data-testid="text-dashboard-title">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <h1 className="text-2xl font-bold text-gray-900 shrink-0" data-testid="text-dashboard-title">
             Dashboard
           </h1>
 
-          <div className="absolute left-1/2 -translate-x-1/2 bg-gray-100 rounded-md p-1 flex items-center gap-1">
+          <div className="bg-gray-100 rounded-md p-1 flex items-center gap-1">
             <button
               onClick={() => setActiveTab('overview')}
               className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
@@ -3238,7 +3238,7 @@ const Dashboard = () => {
                       />
                     </div>
                   ) : selectedOpCard === 'pending-approvals' ? (
-                    <div className="flex-1 overflow-auto border border-gray-200 rounded-lg bg-white" data-testid="section-op-pending-approvals">
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden border border-gray-200 rounded-lg bg-white" data-testid="section-op-pending-approvals">
                       <div style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #E0E0E0' }}>
                         <span style={{ fontSize: '13px', fontWeight: 500, color: '#212121' }}>
                           {isHeadOfDept
@@ -3281,7 +3281,7 @@ const Dashboard = () => {
                           </Button>
                         </div>
                       )}
-                      <div style={{ height: 'calc(100vh - 360px)', minHeight: '360px' }} data-testid="ag-grid-op-pending-approvals-wrap">
+                      <div className="flex-1 min-h-[360px]" data-testid="ag-grid-op-pending-approvals-wrap">
                         <WOAgGridTable
                           columnDefs={isHeadOfDept ? hodPendingApprovalColumnDefs : officePendingUnifiedColumnDefs}
                           rowData={operationKPIs.pendingApprovalWOs}
@@ -3310,7 +3310,7 @@ const Dashboard = () => {
                       </div>
                     </div>
                   ) : selectedOpCard === 'critical-spares' ? (
-                    <div className="flex-1 overflow-auto border border-gray-200 rounded-lg bg-white" data-testid="section-op-critical-spares">
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden border border-gray-200 rounded-lg bg-white" data-testid="section-op-critical-spares">
                       <div style={{ padding: '10px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #E0E0E0' }}>
                         <span style={{ fontSize: '13px', fontWeight: 500, color: '#212121' }}>
                           {operationKPIs.criticalSparesLowCount} critical spare{operationKPIs.criticalSparesLowCount !== 1 ? 's' : ''} with low stock
@@ -3354,7 +3354,7 @@ const Dashboard = () => {
                           </Button>
                         )}
                       </div>
-                      <div style={{ height: 'calc(100vh - 360px)', minHeight: '360px' }} data-testid="ag-grid-op-critical-spares-wrap">
+                      <div className="flex-1 min-h-[360px]" data-testid="ag-grid-op-critical-spares-wrap">
                         <WOAgGridTable
                           columnDefs={criticalSparesColumnDefs}
                           rowData={operationKPIs.criticalSparesLowList}
@@ -3369,7 +3369,7 @@ const Dashboard = () => {
                       </div>
                     </div>
                   ) : selectedOpCard === 'modify-pms' ? (
-                    <div className="flex-1 overflow-auto border border-gray-200 rounded-lg bg-white" data-testid="section-op-modify-pms">
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden border border-gray-200 rounded-lg bg-white" data-testid="section-op-modify-pms">
                       <div className="flex items-center justify-between px-4 py-2 border-b border-gray-200">
                         <span className="text-xs font-medium text-gray-700" data-testid="text-op-modify-pms-count">
                           {operationKPIs.openChangeRequests} request{operationKPIs.openChangeRequests !== 1 ? 's' : ''}
@@ -3415,7 +3415,7 @@ const Dashboard = () => {
                           </Button>
                         )}
                       </div>
-                      <div style={{ height: 'calc(100vh - 360px)', minHeight: '360px' }} data-testid="ag-grid-op-modify-pms-wrap">
+                      <div className="flex-1 min-h-[360px]" data-testid="ag-grid-op-modify-pms-wrap">
                         <WOAgGridTable
                           columnDefs={modifyPmsColumnDefs}
                           rowData={operationKPIs.openChangeRequestsList}

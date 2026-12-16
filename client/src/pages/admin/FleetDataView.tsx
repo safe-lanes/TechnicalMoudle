@@ -1422,7 +1422,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
   };
 
   return (
-    <div className="flex flex-col overflow-hidden" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0 overflow-hidden">
       <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0">
         <div className="flex gap-6 h-full min-h-0">
           <div className="w-[30%] min-w-0 shrink-0" data-testid="fleet-tree-panel">

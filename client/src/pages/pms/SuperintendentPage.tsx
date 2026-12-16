@@ -358,8 +358,8 @@ export default function SuperintendentPage() {
     : "/pms/dashboard";
 
   return (
-    <div className="space-y-6" data-testid="superintendent-page">
-      <div className="flex items-center gap-4">
+    <div className="flex flex-col h-full min-h-0 gap-6" data-testid="superintendent-page">
+      <div className="flex items-center gap-4 flex-shrink-0">
         <Button variant="ghost" onClick={() => setLocation(safeReturnTo)} data-testid="button-back-dashboard">
           <ArrowLeft className="h-4 w-4 mr-2" /> Back to Dashboard
         </Button>
@@ -402,8 +402,8 @@ export default function SuperintendentPage() {
         </div>
       )}
 
-      <div className="bg-white rounded-lg border shadow-sm overflow-hidden">
-        {activeTab === "pending" && <div className="flex items-center justify-between px-4 py-2 border-b bg-gray-50">
+      <div className="bg-white rounded-lg border shadow-sm overflow-hidden flex-1 min-h-0 flex flex-col">
+        {activeTab === "pending" && <div className="flex items-center justify-between px-4 py-2 border-b bg-gray-50 flex-shrink-0">
           <span className="text-sm text-gray-500">
             {eligibleSelected.length > 0
               ? `${eligibleSelected.length} WO${eligibleSelected.length !== 1 ? 's' : ''} selected`
@@ -426,7 +426,7 @@ export default function SuperintendentPage() {
         {isLoading ? (
           <div className="p-8 text-center text-gray-500">Loading notifications...</div>
         ) : (
-          <div style={{ height: 'calc(100vh - 360px)', minHeight: '400px' }} data-testid="table-notifications">
+          <div className="flex-1 min-h-[400px]" data-testid="table-notifications">
             <WOAgGridTable
               columnDefs={columnDefs}
               rowData={tabNotifications}

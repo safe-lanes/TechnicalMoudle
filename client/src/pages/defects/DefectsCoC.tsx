@@ -707,7 +707,7 @@ export default function DefectsCoC() {
   };
 
   return (
-    <div className="flex flex-col bg-gray-50 dark:bg-gray-900" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0 bg-gray-50 dark:bg-gray-900">
       {/* Header */}
       <div className="flex-shrink-0">
         <div className="flex items-center justify-between mb-4 gap-4">

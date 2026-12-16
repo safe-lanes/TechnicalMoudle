@@ -699,7 +699,7 @@ export default function BulkUpdateStores() {
   }, [activeTab, transactionMode, locationNames.locationA, locationNames.locationB, bulkUpdateData, chemBulkData, appliedFields, appliedMembership, dateReceived, items, chemUpdateMutation.isPending]);
 
   return (
-    <div className="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
+    <div className="h-full flex flex-col bg-gray-50 dark:bg-gray-900">
       {pageQuery.error && <div role="alert" className="p-3 text-red-700 bg-red-50">
         {pageQuery.error.message} <button className="underline" onClick={() => pageQuery.refetch()}>Retry</button>
       </div>}

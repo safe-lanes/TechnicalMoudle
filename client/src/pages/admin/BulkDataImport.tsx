@@ -299,10 +299,10 @@ export default function BulkDataImport() {
   const currentMarkers = PAGE_MARKERS_BY_TEMPLATE[selectedVesselTemplate];
 
   return (
-    <div>
+    <div className="flex flex-col h-full min-h-0">
       {/* Filter Bar - Vessel Selector above content */}
       {(isSailAdmin || isClientAdmin || isExternal) && !isFleetMode && (
-        <div className="flex items-center gap-3 flex-wrap mb-4">
+        <div className="flex items-center gap-3 flex-wrap mb-4 flex-shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={selectedVessel} onValueChange={(value) => setSelectedVessel(value)}>
@@ -329,7 +329,7 @@ export default function BulkDataImport() {
         </div>
       )}
 
-      <div className={`flex gap-6 ${(isSailAdmin || isClientAdmin || isExternal) && !isFleetMode ? 'h-[calc(100vh-188px)]' : 'h-[calc(100vh-140px)]'}`}>
+      <div className="flex gap-6 flex-1 min-h-0">
       {/* Left Sidebar - Templates */}
       <div className="w-[200px] flex-shrink-0">
         <div className="bg-white rounded-lg shadow-sm h-full flex flex-col">

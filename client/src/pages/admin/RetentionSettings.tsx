@@ -62,7 +62,7 @@ export default function RetentionSettings() {
   }, [disposeTarget, actionMut]);
 
   return (
-    <div className="flex flex-col" style={{ height: "calc(100vh - 120px)" }} data-testid="retention-settings-page">
+    <div className="flex flex-col h-full min-h-0" data-testid="retention-settings-page">
       <div className="flex-shrink-0 mb-4">
         <div className="flex items-center gap-3">
           <Archive className="h-7 w-7 text-blue-600" />

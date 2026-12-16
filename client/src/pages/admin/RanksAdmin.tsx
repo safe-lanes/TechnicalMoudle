@@ -282,7 +282,7 @@ export default function RanksAdmin() {
   );
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       <div className="flex-shrink-0 mb-6">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-semibold text-gray-800" data-testid="text-ranks-admin-title">Ranks Admin</h1>

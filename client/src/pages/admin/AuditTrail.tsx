@@ -116,7 +116,7 @@ export default function AuditTrail() {
   const capped = total > 10000;
 
   return (
-    <div className="flex flex-col" style={{ height: "calc(100vh - 120px)" }} data-testid="audit-trail-page">
+    <div className="flex flex-col h-full min-h-0" data-testid="audit-trail-page">
       {/* Header */}
       <div className="flex-shrink-0 mb-4">
         <div className="flex items-center gap-3">

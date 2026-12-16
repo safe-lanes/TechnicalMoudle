@@ -492,7 +492,7 @@ export default function BulkUpdateSpares() {
   }, [transactionMode, locationNames.locationA, locationNames.locationB, bulkUpdateData, paginatedSpares.length, spareCategoryLabels]);
 
   return (
-    <div className="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
+    <div className="h-full flex flex-col bg-gray-50 dark:bg-gray-900">
       <div className="bg-white dark:bg-gray-800 border-b px-6 py-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-4">

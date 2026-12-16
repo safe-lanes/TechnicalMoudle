@@ -2587,13 +2587,13 @@ export default function ShipsCertificatesAdmin() {
   };
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       {/* Header - Fixed */}
       <div className="flex-shrink-0 mb-6">
-        <div className="flex items-center justify-between relative">
-          <h1 className="text-2xl font-semibold text-gray-800">Ship Certificates Admin</h1>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <h1 className="text-2xl font-semibold text-gray-800 shrink-0">Ship Certificates Admin</h1>
         
-        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as TabType)} className="absolute left-1/2 -translate-x-1/2">
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as TabType)}>
           <TabsList className="bg-gray-100">
               <TabsTrigger 
                 value="master" 

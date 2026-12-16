@@ -294,9 +294,9 @@ export function ModifyPMS() {
 
   return (
     <>
-    <div className="space-y-4">
+    <div className="flex flex-col h-full min-h-0 space-y-4">
       {/* Header with Title, Centered Tabs, and Button */}
-      <div className="flex items-center justify-between relative">
+      <div className="flex items-center justify-between gap-3 flex-wrap flex-shrink-0">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Modify PMS - Change Requests</h1>
         {!isVessel && canCreateModifyPms && (
           <Button 
@@ -350,7 +350,7 @@ export function ModifyPMS() {
       </div>
 
       {/* Main Content - Two Column Layout */}
-      <div className="flex gap-6" style={{ height: 'calc(100vh - 180px)' }}>
+      <div className="flex gap-6 flex-1 min-h-0">
         {/* Left Panel - Category List */}
         <div className="w-[200px] flex-shrink-0">
           <div className="bg-white rounded-lg shadow-sm h-full flex flex-col">

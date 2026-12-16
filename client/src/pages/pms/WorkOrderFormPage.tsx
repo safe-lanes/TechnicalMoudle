@@ -4133,7 +4133,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="flex-1 min-h-full bg-gray-50">
       {embedded && isReadOnly && (
         <div className="sticky top-0 z-50 bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between">
           <span className="text-sm text-amber-800 font-medium">

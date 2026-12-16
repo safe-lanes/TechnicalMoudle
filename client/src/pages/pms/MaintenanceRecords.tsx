@@ -188,7 +188,7 @@ const MaintenanceRecords: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center h-screen">
+      <div className="flex items-center justify-center h-full">
         <div className="text-gray-500">Loading maintenance records...</div>
       </div>
     );
@@ -274,23 +274,25 @@ const MaintenanceRecords: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto p-6">
-        <WOAgGridTable
-          columnDefs={columnDefs}
-          rowData={rowData}
-          height="calc(100vh - 320px)"
-          onRowClicked={(event) => {
-            if (event.data) handleRowClick(event.data);
-          }}
-          noRowsMessage={
-            searchTerm || selectedDateFilter !== "all"
-              ? "No maintenance records found. Try adjusting your filters."
-              : "No historical maintenance data available for this component."
-          }
-          testId="maintenance-records-grid"
-        />
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-6">
+        <div className="flex-1 min-h-[300px] overflow-hidden">
+          <WOAgGridTable
+            columnDefs={columnDefs}
+            rowData={rowData}
+            height="100%"
+            onRowClicked={(event) => {
+              if (event.data) handleRowClick(event.data);
+            }}
+            noRowsMessage={
+              searchTerm || selectedDateFilter !== "all"
+                ? "No maintenance records found. Try adjusting your filters."
+                : "No historical maintenance data available for this component."
+            }
+            testId="maintenance-records-grid"
+          />
+        </div>
 
-        <div className="bg-gray-50 border border-t-0 border-gray-200 rounded-b-lg px-4 py-3 -mt-2">
+        <div className="flex-shrink-0 bg-gray-50 border border-t-0 border-gray-200 rounded-b-lg px-4 py-3 -mt-2">
           <p className="text-sm text-gray-600" data-testid="text-records-count">
             Showing {filteredExecutions.length} {filteredExecutions.length === 1 ? 'record' : 'records'}
           </p>

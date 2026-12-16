@@ -701,7 +701,7 @@ export default function DefectsLogWithTabs() {
   ];
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       <div className="flex-shrink-0">
         <div className="flex items-center justify-between mb-4 gap-4">
           <h1 className="text-2xl font-bold text-black dark:text-white">Defects Log</h1>

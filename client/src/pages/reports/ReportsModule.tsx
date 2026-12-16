@@ -473,7 +473,7 @@ const ReportsModule = () => {
   };
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       <div className="flex-shrink-0 mb-4">
         <div className="flex justify-between items-center mb-3">
           <h1 className="text-2xl font-bold text-gray-800 dark:text-foreground" data-testid="G1"><Marker id="G1" />Reports</h1>

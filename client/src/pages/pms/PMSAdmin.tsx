@@ -56,15 +56,15 @@ export default function PMSAdmin() {
   const hideHeader = activeTab === "admin-4" && isSubViewActive;
 
   return (
-    <div className="space-y-6">
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+    <div className="h-full min-h-0 flex flex-col">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full flex-1 min-h-0 flex flex-col">
         {!hideHeader && (
-          <div className="flex items-center justify-between relative">
-            <h1 className="text-2xl font-bold text-black dark:text-white" data-testid="I4.QL.3.1">
+          <div className="flex items-center justify-between gap-3 flex-wrap flex-shrink-0">
+            <h1 className="text-2xl font-bold text-black dark:text-white shrink-0" data-testid="I4.QL.3.1">
               <Marker id="I4.QL.3.1" />{getPageTitle()}
             </h1>
             
-            <TabsList className="bg-gray-100 absolute left-1/2 -translate-x-1/2">
+            <TabsList className="bg-gray-100">
               {showBulkDataImp && (
                 <TabsTrigger 
                   value="bulk-data-imp" 
@@ -121,24 +121,24 @@ export default function PMSAdmin() {
           </div>
         )}
 
-        <TabsContent value="bulk-data-imp" className="mt-6">
+        <TabsContent value="bulk-data-imp" className="mt-6 flex-1 min-h-0 flex flex-col data-[state=inactive]:hidden">
           <BulkDataImport />
         </TabsContent>
 
         {!isExternal && (
-          <TabsContent value="alerts" className="mt-6">
+          <TabsContent value="alerts" className="mt-6 flex-1 min-h-0 data-[state=inactive]:hidden">
             <Alerts />
           </TabsContent>
         )}
 
         {!isExternal && (
-          <TabsContent value="forms" className="mt-6">
+          <TabsContent value="forms" className="mt-6 flex-1 min-h-0 data-[state=inactive]:hidden">
             <Forms />
           </TabsContent>
         )}
 
         {showMasterData && (
-          <TabsContent value="admin-4" className={hideHeader ? "mt-0" : "mt-6"}>
+          <TabsContent value="admin-4" className={`${hideHeader ? "mt-0" : "mt-6"} flex-1 min-h-0 flex flex-col data-[state=inactive]:hidden`}>
             <Admin4Dashboard onSubViewChange={handleSubViewChange} formsMasterOnly={!isSailAdmin} />
           </TabsContent>
         )}

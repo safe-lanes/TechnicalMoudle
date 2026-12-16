@@ -164,7 +164,7 @@ export default function AnomaliesPage() {
   const canExport = !!gridApi && !isLoading && anomalies.length > 0;
 
   return (
-    <div style={{ minHeight: '100vh', background: '#f5f5f5' }} data-testid="page-anomalies">
+    <div className="flex flex-col h-full min-h-0" style={{ background: '#f5f5f5' }} data-testid="page-anomalies">
       <div style={{
         background: '#fff',
         borderBottom: '1px solid #e0e0e0',
@@ -268,7 +268,7 @@ export default function AnomaliesPage() {
         </div>
       </div>
 
-      <div style={{ padding: '16px 20px' }}>
+      <div className="flex-1 min-h-0 flex flex-col" style={{ padding: '16px 20px' }}>
         <div style={{
           display: 'flex',
           alignItems: 'center',
@@ -336,7 +336,7 @@ export default function AnomaliesPage() {
           )}
         </div>
 
-        <div style={{ height: 'calc(100vh - 180px)', minHeight: '420px' }} data-testid="ag-grid-anomalies-page-wrap">
+        <div className="flex-1 min-h-[420px]" data-testid="ag-grid-anomalies-page-wrap">
           <WOAgGridTable
             columnDefs={columnDefs}
             rowData={anomalies}

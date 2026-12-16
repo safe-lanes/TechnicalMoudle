@@ -546,7 +546,7 @@ export default function DataMasters() {
     : 'minmax(100px, 140px) 1fr 1fr minmax(60px, 80px)';
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       {/* Header - Fixed */}
       <div className="flex-shrink-0 space-y-6 mb-6">
         <div className="flex items-center justify-between">

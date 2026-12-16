@@ -575,13 +575,13 @@ export default function DefectsDashboard() {
   };
 
   return (
-    <div className="flex flex-col bg-gray-50 dark:bg-gray-900" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0 bg-gray-50 dark:bg-gray-900">
       {/* Header */}
       <div className="flex-shrink-0">
-        <div className="flex items-center justify-between mb-4 gap-4 relative">
-          <h1 className="text-2xl font-bold text-black dark:text-white">Defects Dashboard</h1>
+        <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
+          <h1 className="text-2xl font-bold text-black dark:text-white shrink-0">Defects Dashboard</h1>
 
-          <div className="absolute left-1/2 -translate-x-1/2 bg-gray-100 rounded-md p-1 flex items-center gap-1">
+          <div className="bg-gray-100 rounded-md p-1 flex items-center gap-1">
             <button
               onClick={() => setActiveTab('management')}
               className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${

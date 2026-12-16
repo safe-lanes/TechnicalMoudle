@@ -3426,11 +3426,11 @@ const Spares: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col" style={{ height: 'calc(100vh - 120px)' }}>
+    <div className="flex flex-col h-full min-h-0">
       {/* Header - Fixed */}
       <div className="flex-shrink-0 space-y-4 pb-4">
-        <div className="flex items-center justify-between relative">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-4 shrink-0">
           <h1 className="text-2xl font-bold text-gray-800" data-testid={activeTab === 'inventory' ? "E1" : activeTab === 'by-location' ? "E-LOC-1" : "E3.1"}>
             {activeTab === 'inventory' ? <Marker id="E1" /> : activeTab === 'by-location' ? <Marker id="E-LOC-1" /> : <Marker id="E3.1" />}
             {activeTab === 'inventory' ? 'Spares Inventory' : activeTab === 'by-location' ? 'Spares By Location' : 'Spares - History of Transactions'}
@@ -3442,8 +3442,8 @@ const Spares: React.FC = () => {
           )}
         </div>
         
-        {/* Navigation Tabs - Center aligned */}
-        <div className="absolute left-1/2 -translate-x-1/2 bg-gray-100 rounded-md p-1 flex items-center gap-1">
+        {/* Navigation Tabs */}
+        <div className="bg-gray-100 rounded-md p-1 flex items-center gap-1">
           <button 
             className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${activeTab === 'inventory' ? 'bg-[#52baf3] text-white' : 'text-gray-700 hover:bg-gray-200'}`}
             onClick={() => setActiveTab('inventory')}
