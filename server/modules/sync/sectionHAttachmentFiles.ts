@@ -13,7 +13,7 @@ export async function sectionHTransferOwner(key: string, vesselId: string | null
     JOIN component_class_regulatory e ON e.ccruuid=a.class_regulatory_uuid
     JOIN components c ON c.cuuid=e.component_id JOIN vessels v ON v.vuuid=c.vessel_id
     WHERE a.file_key=$1 AND a.vessel_id=$2 AND a.component_id=c.cuuid AND a.vessel_id=v.vuuid
-      AND (e.vessel_code=v.code OR e.vessel_code=v.id)`, [key, vesselId]);
+      AND (e.vessel_code=v.code OR e.vessel_code=v.id OR e.vessel_code=v.vuuid)`, [key, vesselId]);
   const row = found.rows[0];
   if (!row || row.file_key !== sectionHFileKey(row.vessel_id, row.class_regulatory_uuid, row.ccrauuid, row.original_filename) ||
       row.file_size <= 0 || row.file_size > SECTION_H_FILE_BYTES || (size != null && row.file_size !== size))

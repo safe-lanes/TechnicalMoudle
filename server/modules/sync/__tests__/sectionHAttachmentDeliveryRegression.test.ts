@@ -52,6 +52,16 @@ describe("Section H source failures are isolated from the vessel's other documen
     } finally { await fs.rm(dir, { recursive: true, force: true }); }
   });
 });
+describe("Section H files wait while an entry has no UUID (#815)", () => {
+  it("does not offer or fail the file, and does not count it as remaining", async () => {
+    mocks.pending = [{ queueUuid: "waits", tableName: table, fileKey: "k", vesselId: vessel, fileSizeBytes: 10 }];
+    mocks.query.mockResolvedValueOnce({ rows: [{ "?column?": 1 }] }).mockResolvedValueOnce({ rows: [{ n: 1 }] });
+    const result = await new FileSyncProcessor().listPendingForPull(vessel, 10485760, ["section_h_attachments_v1"]);
+    expect(result).toEqual({ files: [], remainingSmallCount: 0 });
+    expect(mocks.transfer).not.toHaveBeenCalled();
+    expect(mocks.status).not.toHaveBeenCalled();
+  });
+});
 describe("Unchanged document source paths", () => {
   it.each([
     ["work_order_documents", "wo-docs"],

@@ -37,6 +37,7 @@ import { isShipInstanceId } from './syncRole';
 import { sectionHTransferOwner, sectionHTransferPath, SECTION_H_ATTACHMENT_TABLE } from './sectionHAttachmentFiles';
 import { sectionHLocalPath } from '../components/services/sectionHAttachmentStorage';
 import { SECTION_H_UUID, SECTION_H_FILE_BYTES } from '@shared/sectionHAttachments';
+import { sectionHHasEntryWithoutUuid } from './vesselScope';
 
 const CHUNK_SIZE_BYTES = 256 * 1024; // 256KB per chunk
 const MAX_FILE_RETRIES = 3;
@@ -618,8 +619,14 @@ export class FileSyncProcessor {
   ): Promise<{ files: any[]; remainingSmallCount: number }> {
     const pending = await syncRepo.getPendingFiles(vesselId, 'shore_to_ship', 50);
     const files: any[] = [];
+    // #815: Section H files wait with their entries (see vesselScope.ts). They stay pending.
+    let sectionHWaits = !capabilities?.includes('section_h_attachments_v1');
+    if (!sectionHWaits && pending.some(f => f.tableName === SECTION_H_ATTACHMENT_TABLE)) {
+      const { getPool } = await import('../../db');
+      sectionHWaits = await sectionHHasEntryWithoutUuid(await getPool(), vesselId);
+    }
     for (const f of pending) {
-      if (f.tableName === SECTION_H_ATTACHMENT_TABLE && !capabilities?.includes('section_h_attachments_v1')) continue;
+      if (f.tableName === SECTION_H_ATTACHMENT_TABLE && sectionHWaits) continue;
       try {
       const local = f.tableName === SECTION_H_ATTACHMENT_TABLE
         ? await sectionHTransferPath(f.fileKey, f.vesselId, f.fileSizeBytes)
@@ -661,7 +668,7 @@ export class FileSyncProcessor {
       }
     }
     const remainingSmallCount = await syncRepo.getPendingFileCountBySize(vesselId, 'shore_to_ship', maxBytes);
-    if (!capabilities?.includes('section_h_attachments_v1')) {
+    if (sectionHWaits) {
       const { getPool } = await import('../../db');
       const held = await (await getPool()).query(`SELECT count(*)::int AS n FROM sync_file_queue
         WHERE vessel_id=$1 AND direction='shore_to_ship' AND status IN ('pending','in_progress')

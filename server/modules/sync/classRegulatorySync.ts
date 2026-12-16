@@ -27,7 +27,7 @@ export async function applyClassRegulatoryRows(pool: Pool, rows: any[], columns:
       }
       const parents = await conn.query(
         `SELECT c.cuuid FROM components c JOIN vessels v ON v.vuuid = c.vessel_id
-         WHERE c.cuuid = $1 AND (v.code = $2 OR v.id = $2)`, [row.component_id, row.vessel_code]);
+         WHERE c.cuuid = $1 AND (v.code = $2 OR v.id = $2 OR v.vuuid = $2)`, [row.component_id, row.vessel_code]);
       if (!parents.rows.length) throw new Error("Section H component/vessel dependency is missing or inconsistent.");
       for (const [field, type] of [["classification_society_key", "classificationSociety"], ["survey_type_key", "surveyType"]]) {
         if (row[field] != null) {

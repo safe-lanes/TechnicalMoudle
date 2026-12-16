@@ -4,6 +4,7 @@ import { getDb, getPool } from '../../../db';
 import { computeWorkOrderStatus, buildCompanyGraceConfig } from '@shared/workOrders/status';
 import { WORK_ORDER_THRESHOLDS } from '@shared/workOrders/constants';
 import { buildExternalMasterDataUrl, getExternalMasterDataBaseUrl } from '../../../config/externalApi';
+import { masterDataHeaders } from '../../../config/masterDataAuth';
 import { logFieldChanges } from '../../sync';
 import { ensureCompletedWorkOrderDate } from '../../work-orders/utils/completedWorkOrderDate';
 import { sql, eq, and } from 'drizzle-orm';
@@ -421,7 +422,7 @@ export async function syncMasters(req: Request, res: Response) {
   const fetchExternal = async (endpoint: string, key: string) => {
     const url = buildExternalMasterDataUrl(endpoint, domain);
     console.log(`[fetchExternal] Fetching ${endpoint} from ${url}`);
-    const response = await fetch(url);
+    const response = await fetch(url, { headers: masterDataHeaders(req) });
     console.log(`[fetchExternal] ${endpoint} response status: ${response.status}, content-length: ${response.headers.get('content-length')}`);
     if (!response.ok) throw new Error(`Failed to fetch ${endpoint}: ${response.status}`);
     const text = await response.text();
@@ -662,7 +663,7 @@ export async function syncMasters(req: Request, res: Response) {
     const masterBaseUrl = getExternalMasterDataBaseUrl().replace(/\/+$/, '');
     const approversUrl = `${masterBaseUrl}/mocapprovers?domain=${encodeURIComponent(domain)}`;
     console.log(`[fetchExternal] Fetching mocapprovers from crew master: ${approversUrl}`);
-    const approversResponse = await fetch(approversUrl, { method: 'GET', headers: { accept: '*/*' } });
+    const approversResponse = await fetch(approversUrl, { method: 'GET', headers: masterDataHeaders(req) });
     if (!approversResponse.ok) {
       throw new Error(`Failed to fetch mocapprovers: ${approversResponse.status}`);
     }

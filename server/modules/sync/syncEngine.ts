@@ -223,27 +223,6 @@ export class SyncEngine {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // HELPER — Resolve vessel UUID → vessel_code (cached)
-  // ═══════════════════════════════════════════════════════════════
-  private vesselCodeCache = new Map<string, string | null>();
-
-  private async getVesselCode(vesselId: string): Promise<string | null> {
-    if (this.vesselCodeCache.has(vesselId)) return this.vesselCodeCache.get(vesselId)!;
-    try {
-      const pool = await getPool();
-      const result = await pool.query(
-        `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
-        [vesselId]
-      );
-      const code = result.rows[0]?.vessel_code || null;
-      this.vesselCodeCache.set(vesselId, code);
-      return code;
-    } catch {
-      return null;
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════
   // PUBLIC — Run a complete sync cycle
   // ═══════════════════════════════════════════════════════════════
 
@@ -462,8 +441,7 @@ export class SyncEngine {
       let remainingPush = 0;
       if (isShip) {
         try {
-          const vc = await this.getVesselCode(vesselId);
-          remainingPush = await syncRepo.getUnsyncedFieldLogCount(this.instanceId, vesselId, vc);
+          remainingPush = await syncRepo.getUnsyncedFieldLogCount(this.instanceId, vesselId);
         } catch (cntErr: any) {
           console.warn(`[SyncEngine] Could not count remaining push rows: ${cntErr.message}`);
         }
@@ -692,16 +670,14 @@ export class SyncEngine {
     }
 
     // B. Gather BOTH_EDITABLE field logs (unsynced, from this instance)
-    //    Pass vesselCode so logs stored with vessel_code (for vessel_code-scoped tables) are also found
     //    IMPORTANT: Only SHIP instances push field logs. Shore's field logs remain in
     //    sync_field_log (is_synced=false) until the ship pulls them via preparePullData.
     //    If shore pushes to itself in LOCAL mode, the logs get marked is_synced=true
     //    and the ship can never pull them — breaking shore→ship bidirectional sync.
     const isShip = isShipInstanceId(this.instanceId);
-    const vesselCode = await this.getVesselCode(vesselId);
-    syncDiag(`PUSH START: gathering field logs for vessel=${vesselId}, vesselCode=${vesselCode}`);
+    syncDiag(`PUSH START: gathering field logs for vessel=${vesselId}`);
     let fieldLogs = isShip
-      ? await syncRepo.getUnsyncedFieldLogs(this.instanceId, vesselId, vesselCode, this.pushBatchSize)
+      ? await syncRepo.getUnsyncedFieldLogs(this.instanceId, vesselId, null, this.pushBatchSize)
       : [];
     if (!this.remoteSupportsSparePair && fieldLogs.some(log => log.tableName === 'spares' &&
       ['spareCategory', 'optimumQty', 'spare_category', 'optimum_qty'].includes(log.fieldName))) {

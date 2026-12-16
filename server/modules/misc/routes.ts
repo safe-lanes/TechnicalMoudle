@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { asyncHandler } from '../shared/middleware';
 import { requirePMSAdmin } from '../../middleware/auth';
+import { requireSailerpDomain } from '../../config/masterDataAuth';
 import * as docsCtrl from './controllers/documentsController';
 import * as adminCtrl from './controllers/adminController';
 import { userUploadScan } from '../../services/uploadScanGate';
@@ -30,7 +31,8 @@ router.post('/admin/job-due-scan', asyncHandler(adminCtrl.jobDueScan));
 router.post('/admin/purge-jobs', asyncHandler(adminCtrl.purgeJobs));
 router.post('/admin/migrate-inventory', asyncHandler(adminCtrl.migrateInventory));
 router.post('/admin/sync-work-order-status', asyncHandler(adminCtrl.syncWorkOrderStatus));
-router.post('/admin/sync-masters', requirePMSAdmin, asyncHandler(adminCtrl.syncMasters));
+// AST-81738: the sync fetches with the service key, so only for the signed-in user's own client.
+router.post('/admin/sync-masters', requirePMSAdmin, requireSailerpDomain('body'), asyncHandler(adminCtrl.syncMasters));
 router.post('/admin/populate-postponement-history', asyncHandler(adminCtrl.populatePostponementHistory));
 router.get('/admin/rh-diagnostic', requirePMSAdmin, asyncHandler(adminCtrl.rhDiagnostic));
 router.post('/admin/repair-rh-tracking', requirePMSAdmin, asyncHandler(adminCtrl.repairRhTracking));
