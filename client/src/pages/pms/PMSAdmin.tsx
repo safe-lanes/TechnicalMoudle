@@ -59,12 +59,12 @@ export default function PMSAdmin() {
     <div className="h-full min-h-0 flex flex-col">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full flex-1 min-h-0 flex flex-col">
         {!hideHeader && (
-          <div className="flex items-center justify-between gap-3 flex-wrap flex-shrink-0">
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-3 flex-shrink-0">
             <h1 className="text-2xl font-bold text-black dark:text-white shrink-0" data-testid="I4.QL.3.1">
               <Marker id="I4.QL.3.1" />{getPageTitle()}
             </h1>
             
-            <TabsList className="bg-gray-100">
+            <TabsList className="bg-gray-100 justify-self-center">
               {showBulkDataImp && (
                 <TabsTrigger 
                   value="bulk-data-imp" 
@@ -118,6 +118,8 @@ export default function PMSAdmin() {
                 </TabsTrigger>
               )}
             </TabsList>
+
+            <div className="hidden md:block" aria-hidden="true" />
           </div>
         )}
 
