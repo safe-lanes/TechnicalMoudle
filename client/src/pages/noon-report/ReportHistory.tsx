@@ -126,7 +126,7 @@ export default function ReportHistory() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search reports…"
-          className="pl-9 h-9 text-sm"
+          className="pl-9 h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
           data-testid="input-search"
         />
       </div>

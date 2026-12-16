@@ -745,7 +745,7 @@ export default function DefectsLogWithTabs() {
             <div className="flex items-center gap-2">
               <Ship className="h-4 w-4 text-[#8798ad]" />
               <Select value={selectedVessel} onValueChange={setSelectedVessel}>
-                <SelectTrigger className="w-[150px] h-8 text-xs text-[#8798ad]" data-testid="select-vessel-log">
+                <SelectTrigger className="w-[150px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-vessel-log">
                   <SelectValue placeholder="All Vessels" />
                 </SelectTrigger>
                 <SelectContent>
@@ -765,12 +765,12 @@ export default function DefectsLogWithTabs() {
             />
 
             <div className="relative">
-              <Search className="absolute left-2 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-500" />
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
               <Input
                 placeholder="Search Defect"
                 value={filters.search || ""}
                 onChange={(e) => handleFilterChange('search', e.target.value)}
-                className="w-[140px] h-8 text-xs pl-8 border-gray-300 bg-transparent text-gray-700"
+                className="w-[160px] h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
               />
             </div>
 
@@ -783,7 +783,7 @@ export default function DefectsLogWithTabs() {
             )}
 
             <Select value={filters.dueOverdue || ""} onValueChange={(value) => handleFilterChange('dueOverdue', value)}>
-              <SelectTrigger className="w-[130px] h-8 text-xs border-gray-300 bg-transparent text-gray-700">
+              <SelectTrigger className="w-[140px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Due / Overdue" />
               </SelectTrigger>
               <SelectContent>
@@ -797,7 +797,7 @@ export default function DefectsLogWithTabs() {
             <Button 
               onClick={handleClearFilters}
               variant="outline" 
-              className="h-8 px-4 text-xs border-gray-300 bg-transparent text-gray-700 hover:bg-gray-100"
+              className="h-8 px-4 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
             >
               Clear
             </Button>

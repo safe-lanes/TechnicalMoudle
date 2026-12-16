@@ -346,14 +346,14 @@ export default function AccessControl() {
                 </h2>
                 <div className="flex items-center gap-4">
                   <div className="relative w-64">
-                    <Search className="h-4 w-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <Input
                       type="text"
                       value={menuSearch}
                       onChange={(e) => handleMenuSearchChange(e.target.value)}
                       placeholder="Search menu items..."
                       aria-label="Search menu items"
-                      className="h-8 pl-8 pr-8 text-sm"
+                      className="h-8 pl-9 pr-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                       data-testid="input-menu-search"
                     />
                     {menuSearch && (

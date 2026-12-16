@@ -228,11 +228,11 @@ export const VesselFleetGroupFilter = ({
             <PopoverTrigger asChild>
               <Button
                 variant="outline"
-                className="h-8 w-32 justify-between text-xs bg-transparent border-gray-300 text-gray-700 hover:bg-gray-100"
+                className="h-8 w-32 justify-between px-3 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-700"
                 data-testid="dropdown-vessel"
               >
                 <span className="truncate">{getVesselDisplayText()}</span>
-                <ChevronDown className="h-3 w-3 ml-2 shrink-0" />
+                <ChevronDown className="h-4 w-4 ml-1 shrink-0 opacity-50" />
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-56 p-0" align="start" data-testid="dropdown-vessel-content">
@@ -278,7 +278,7 @@ export const VesselFleetGroupFilter = ({
           <Button
             variant="outline"
             onClick={handleClear}
-            className="h-8 px-4 text-xs bg-transparent border-gray-300 text-gray-700 hover:bg-gray-100"
+            className="h-8 px-4 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
             data-testid="button-clear-filters"
           >
             Clear
@@ -316,11 +316,11 @@ export const VesselFleetGroupFilter = ({
             <PopoverTrigger asChild>
               <Button
                 variant="outline"
-                className="h-8 w-32 justify-between text-xs bg-transparent border-gray-300 text-gray-700 hover:bg-gray-100"
+                className="h-8 w-32 justify-between px-3 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-700"
                 data-testid="dropdown-fleet"
               >
                 <span className="truncate">{getFleetDisplayText()}</span>
-                <ChevronDown className="h-3 w-3 ml-2 shrink-0" />
+                <ChevronDown className="h-4 w-4 ml-1 shrink-0 opacity-50" />
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-56 p-0" align="start" data-testid="dropdown-fleet-content">
@@ -369,11 +369,11 @@ export const VesselFleetGroupFilter = ({
             <PopoverTrigger asChild>
               <Button
                 variant="outline"
-                className="h-8 w-32 justify-between text-xs bg-transparent border-gray-300 text-gray-700 hover:bg-gray-100"
+                className="h-8 w-32 justify-between px-3 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-700"
                 data-testid="dropdown-group"
               >
                 <span className="truncate">{getGroupDisplayText()}</span>
-                <ChevronDown className="h-3 w-3 ml-2 shrink-0" />
+                <ChevronDown className="h-4 w-4 ml-1 shrink-0 opacity-50" />
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-56 p-0" align="start" data-testid="dropdown-group-content">
@@ -416,7 +416,7 @@ export const VesselFleetGroupFilter = ({
         <Button
           variant="outline"
           onClick={handleClear}
-          className="h-8 px-4 text-xs bg-transparent border-gray-300 text-gray-700 hover:bg-gray-100"
+          className="h-8 px-4 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
           data-testid="button-clear-filters"
         >
           Clear

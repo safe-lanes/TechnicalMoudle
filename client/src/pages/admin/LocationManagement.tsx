@@ -175,7 +175,7 @@ export default function LocationManagement({ onBack }: { onBack?: () => void }) 
         </div>
         <div className="flex items-center gap-3">
           <Select value={selectedVesselId} onValueChange={setSelectedVesselId}>
-            <SelectTrigger className="w-[240px]" data-testid="select-location-vessel">
+            <SelectTrigger className="w-[240px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-location-vessel">
               <SelectValue placeholder="Select vessel..." />
             </SelectTrigger>
             <SelectContent>
@@ -220,7 +220,7 @@ export default function LocationManagement({ onBack }: { onBack?: () => void }) 
                   placeholder="Search locations..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9"
+                  className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                   data-testid="input-search-locations"
                 />
               </div>

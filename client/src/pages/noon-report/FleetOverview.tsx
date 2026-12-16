@@ -335,7 +335,7 @@ export default function FleetOverview() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search vessels…"
-            className="pl-9 h-9 text-sm"
+            className="pl-9 h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-vessel-search"
           />
         </div>

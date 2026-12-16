@@ -216,7 +216,7 @@ export default function RecurringDefects() {
       <div className="flex items-center gap-2">
         <Label htmlFor="window" className="text-sm whitespace-nowrap">Time Window</Label>
         <Select value={windowMonths} onValueChange={setWindowMonths}>
-          <SelectTrigger id="window" className="w-[120px]" data-testid="select-window">
+          <SelectTrigger id="window" className="w-[120px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-window">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -233,7 +233,7 @@ export default function RecurringDefects() {
       <div className="flex items-center gap-2">
         <Label htmlFor="occurrences" className="text-sm whitespace-nowrap">Min Occurrences</Label>
         <Select value={minOccurrences} onValueChange={setMinOccurrences}>
-          <SelectTrigger id="occurrences" className="w-[100px]" data-testid="select-occurrences">
+          <SelectTrigger id="occurrences" className="w-[100px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-occurrences">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -248,7 +248,7 @@ export default function RecurringDefects() {
       <div className="flex items-center gap-2">
         <Label htmlFor="department" className="text-sm whitespace-nowrap">Department</Label>
         <Select value={selectedDepartment} onValueChange={setSelectedDepartment}>
-          <SelectTrigger id="department" className="w-[140px]" data-testid="select-department">
+          <SelectTrigger id="department" className="w-[140px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-department">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -273,21 +273,22 @@ export default function RecurringDefects() {
       
       <div className="flex items-center gap-2">
         <div className="relative">
-          <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
             id="search"
             placeholder="Search equipment..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-8 w-[180px]"
+            className="pl-9 w-[180px] h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-search"
           />
         </div>
       </div>
       
       <Button
-        variant="ghost"
+        variant="outline"
         size="sm"
+        className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
         onClick={() => {
           setWindowMonths("12");
           setMinOccurrences("2");

@@ -134,7 +134,7 @@ export default function AuditTrail() {
           <div>
             <label className="text-xs font-medium text-gray-500 mb-1 block">Log type</label>
             <Select value={draft.logType} onValueChange={(v) => setDraft({ ...draft, logType: v })}>
-              <SelectTrigger className="h-9" data-testid="select-log-type"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-log-type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {LOG_TYPES.map((l) => <SelectItem key={l.value} value={l.value}>{l.label}</SelectItem>)}
               </SelectContent>
@@ -142,30 +142,30 @@ export default function AuditTrail() {
           </div>
           <div>
             <label className="text-xs font-medium text-gray-500 mb-1 block">From (UTC)</label>
-            <Input type="date" className="h-9" value={draft.startDate} onChange={(e) => setDraft({ ...draft, startDate: e.target.value })} data-testid="input-start-date" />
+            <Input type="date" className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm" value={draft.startDate} onChange={(e) => setDraft({ ...draft, startDate: e.target.value })} data-testid="input-start-date" />
           </div>
           <div>
             <label className="text-xs font-medium text-gray-500 mb-1 block">To (UTC)</label>
-            <Input type="date" className="h-9" value={draft.endDate} onChange={(e) => setDraft({ ...draft, endDate: e.target.value })} data-testid="input-end-date" />
+            <Input type="date" className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm" value={draft.endDate} onChange={(e) => setDraft({ ...draft, endDate: e.target.value })} data-testid="input-end-date" />
           </div>
           <div>
             <label className="text-xs font-medium text-gray-500 mb-1 block">Actor</label>
-            <Input placeholder="name / rank" className="h-9" value={draft.actor} onChange={(e) => setDraft({ ...draft, actor: e.target.value })} data-testid="input-actor" />
+            <Input placeholder="name / rank" className="h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm" value={draft.actor} onChange={(e) => setDraft({ ...draft, actor: e.target.value })} data-testid="input-actor" />
           </div>
           <div>
             <label className="text-xs font-medium text-gray-500 mb-1 block">Entity / equipment code</label>
-            <Input placeholder="WO no, component, role" className="h-9" value={draft.entityCode} onChange={(e) => setDraft({ ...draft, entityCode: e.target.value })} data-testid="input-entity-code" />
+            <Input placeholder="WO no, component, role" className="h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm" value={draft.entityCode} onChange={(e) => setDraft({ ...draft, entityCode: e.target.value })} data-testid="input-entity-code" />
           </div>
           <div>
             <label className="text-xs font-medium text-gray-500 mb-1 block">Action</label>
-            <Input placeholder="e.g. create, approve" className="h-9" value={draft.actionType} onChange={(e) => setDraft({ ...draft, actionType: e.target.value })} data-testid="input-action" />
+            <Input placeholder="e.g. create, approve" className="h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm" value={draft.actionType} onChange={(e) => setDraft({ ...draft, actionType: e.target.value })} data-testid="input-action" />
           </div>
         </div>
         <div className="flex items-center gap-2 mt-3">
-          <Button onClick={runSearch} className="h-9 bg-blue-600 hover:bg-blue-700" data-testid="btn-search">
+          <Button onClick={runSearch} className="h-8 bg-blue-600 hover:bg-blue-700" data-testid="btn-search">
             <Search className="h-4 w-4 mr-1.5" /> Search
           </Button>
-          <Button onClick={reset} variant="outline" className="h-9" data-testid="btn-reset">
+          <Button onClick={reset} variant="outline" className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900" data-testid="btn-reset">
             <RotateCcw className="h-4 w-4 mr-1.5" /> Reset
           </Button>
           <div className="flex-1" />

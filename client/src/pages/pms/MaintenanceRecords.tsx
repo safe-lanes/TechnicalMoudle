@@ -227,7 +227,7 @@ const MaintenanceRecords: React.FC = () => {
                 placeholder="Search by Execution ID, Performed By, Approved By..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-10 bg-white"
+                className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                 data-testid="input-search-executions"
               />
             </div>
@@ -235,8 +235,8 @@ const MaintenanceRecords: React.FC = () => {
             <div className="flex items-center gap-3 bg-gray-50 p-3 rounded-lg border border-gray-200">
               <span className="text-sm font-medium text-gray-700 whitespace-nowrap">Date Range:</span>
               <Select value={selectedDateFilter} onValueChange={setSelectedDateFilter}>
-                <SelectTrigger className="w-[180px] bg-white" data-testid="select-date-filter">
-                  <Calendar className="h-4 w-4 mr-2" />
+                <SelectTrigger className="w-[180px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-date-filter">
+                  <Calendar className="h-4 w-4 mr-2 text-gray-400" />
                   <SelectValue placeholder="Date Filter" />
                 </SelectTrigger>
                 <SelectContent>

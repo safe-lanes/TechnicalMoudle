@@ -471,7 +471,7 @@ export default function MasterListsManagement({ onBack }: { onBack?: () => void 
             setSelectedRowItem(null);
           }}
         >
-          <SelectTrigger className="w-[240px] bg-white border-gray-300" data-testid="I4.QL.2.10">
+          <SelectTrigger className="w-[240px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="I4.QL.2.10">
             <Marker id="I4.QL.2.10" />
             <SelectValue placeholder={typesForCurrentSection.length === 0 ? "No list types in this section" : "Select a list type"} />
           </SelectTrigger>

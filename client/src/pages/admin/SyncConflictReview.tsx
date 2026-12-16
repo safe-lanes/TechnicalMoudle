@@ -285,7 +285,7 @@ export default function SyncConflictReview() {
             setPage(0);
           }}
         >
-          <SelectTrigger className="w-[160px]">
+          <SelectTrigger className="w-[160px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
             <SelectValue placeholder="Status" />
           </SelectTrigger>
           <SelectContent>
@@ -301,7 +301,7 @@ export default function SyncConflictReview() {
             setPage(0);
           }}
         >
-          <SelectTrigger className="w-[200px]" disabled={!tablesQuery.isSuccess}>
+          <SelectTrigger className="w-[200px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" disabled={!tablesQuery.isSuccess}>
             <SelectValue placeholder="All modules" />
           </SelectTrigger>
           <SelectContent>

@@ -108,13 +108,13 @@ export function PeriodPicker({ value, onChange, className, dateDisplayFormat = "
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={`flex items-center gap-2 h-8 px-3 rounded-md border border-gray-300 bg-transparent text-xs cursor-pointer hover-elevate ${className || ""}`}
+          className={`flex items-center gap-2 h-8 px-3 rounded-md border border-gray-300 bg-white text-sm text-gray-700 shadow-sm hover:bg-gray-50 cursor-pointer ${className || ""}`}
           data-testid="button-period-picker"
         >
-          <span className={`flex-1 text-left truncate ${displayValue ? "text-foreground" : "text-muted-foreground"}`}>
+          <span className={`flex-1 text-left truncate ${displayValue ? "text-gray-700" : "text-gray-500"}`}>
             {displayValue || "Period"}
           </span>
-          <CalendarIcon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <CalendarIcon className="h-4 w-4 text-gray-400 shrink-0" />
         </button>
       </PopoverTrigger>
       <PopoverContent

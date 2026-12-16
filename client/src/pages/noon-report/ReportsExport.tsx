@@ -565,13 +565,13 @@ export default function ReportsExport() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search date, voyage, port…"
-            className="pl-9 h-9 text-sm"
+            className="pl-9 h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-search"
           />
         </div>
 
         <Select value={filterStatus} onValueChange={(v) => setFilterStatus(v as StatusFilter)}>
-          <SelectTrigger className="h-9 w-36 text-sm" data-testid="select-status-filter">
+          <SelectTrigger className="h-8 w-36 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-status-filter">
             <SelectValue placeholder="All statuses" />
           </SelectTrigger>
           <SelectContent>

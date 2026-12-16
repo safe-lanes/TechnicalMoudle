@@ -1938,7 +1938,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Vessel Code/Name..."
                     value={mappingSearchQuery}
                     onChange={(e) => setMappingSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-mapping-search"
                   />
                 </div>
@@ -2091,7 +2091,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Component Code/Name..."
                     value={detailSearchQuery}
                     onChange={(e) => setDetailSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-detail-search"
                   />
                 </div>
@@ -2224,7 +2224,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Vessel Code/Name..."
                     value={vesselMappingSearchQuery}
                     onChange={(e) => setVesselMappingSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-vessel-mapping-search"
                   />
                 </div>
@@ -2333,7 +2333,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder={selectedComponent?.fleetEquipmentCode ? `Search in ${selectedComponent.fleetEquipmentCode}...` : "Search Component Code/Name..."}
                     value={componentMappingSearchQuery}
                     onChange={(e) => setComponentMappingSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-component-mapping-search"
                   />
                 </div>
@@ -2442,7 +2442,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Job Title/Job No./Task Type"
                     value={jobSearchQuery}
                     onChange={(e) => setJobSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-job-search"
                   />
                 </div>
@@ -2652,7 +2652,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Vessel Code/Name..."
                     value={jobVesselSearchQuery}
                     onChange={(e) => setJobVesselSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-job-vessel-search"
                   />
                 </div>
@@ -3912,7 +3912,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Part Code/Part Name/Part Number"
                     value={spareSearchQuery}
                     onChange={(e) => setSpareSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-spare-search"
                   />
                 </div>
@@ -4115,7 +4115,7 @@ export default function FleetDataView({ onBack }: { onBack?: () => void }) {
                     placeholder="Search Vessel Code/Name..."
                     value={spareVesselSearchQuery}
                     onChange={(e) => setSpareVesselSearchQuery(e.target.value)}
-                    className="pl-10 bg-white border-gray-300"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-spare-vessel-search"
                   />
                 </div>

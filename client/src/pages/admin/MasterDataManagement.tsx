@@ -306,7 +306,7 @@ export default function MasterDataManagement({ onBack }: { onBack?: () => void }
                   placeholder="Search equipment codes..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-10 bg-white border-gray-300"
+                  className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                   data-testid="input-search-master-data"
                 />
               </div>

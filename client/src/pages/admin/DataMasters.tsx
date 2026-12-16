@@ -591,7 +591,7 @@ export default function DataMasters() {
             placeholder="Search in selected Data Master"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 bg-white"
+            className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-search-master"
           />
         </div>

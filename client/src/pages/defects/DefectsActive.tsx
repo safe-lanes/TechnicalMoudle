@@ -272,7 +272,7 @@ export default function DefectsActive() {
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-gray-400" />
               <Select value={filters.period} onValueChange={(value) => handleFilterChange('period', value)}>
-                <SelectTrigger className="w-24 h-8 text-xs">
+                <SelectTrigger className="w-28 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                   <SelectValue placeholder="Period" />
                 </SelectTrigger>
                 <SelectContent>
@@ -289,12 +289,12 @@ export default function DefectsActive() {
               placeholder="Search Defect"
               value={filters.search || ""}
               onChange={(e) => handleFilterChange('search', e.target.value)}
-              className="w-36 h-8 text-xs"
+              className="w-40 h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             />
 
             {/* Vessel */}
             <Select value={filters.vesselId} onValueChange={(value) => handleFilterChange('vesselId', value)}>
-              <SelectTrigger className="w-24 h-8 text-xs">
+              <SelectTrigger className="w-28 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Vessel" />
               </SelectTrigger>
               <SelectContent>
@@ -305,7 +305,7 @@ export default function DefectsActive() {
 
             {/* Fleet */}
             <Select value={filters.fleet} onValueChange={(value) => handleFilterChange('fleet', value)}>
-              <SelectTrigger className="w-20 h-8 text-xs">
+              <SelectTrigger className="w-24 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Fleet" />
               </SelectTrigger>
               <SelectContent>
@@ -316,7 +316,7 @@ export default function DefectsActive() {
 
             {/* Due/Overdue */}
             <Select value={filters.dueOverdue} onValueChange={(value) => handleFilterChange('dueOverdue', value)}>
-              <SelectTrigger className="w-28 h-8 text-xs">
+              <SelectTrigger className="w-32 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Due / Overdue" />
               </SelectTrigger>
               <SelectContent>
@@ -328,7 +328,7 @@ export default function DefectsActive() {
 
             {/* Type */}
             <Select value={filters.type} onValueChange={(value) => handleFilterChange('type', value)}>
-              <SelectTrigger className="w-20 h-8 text-xs">
+              <SelectTrigger className="w-24 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Type" />
               </SelectTrigger>
               <SelectContent>
@@ -351,13 +351,13 @@ export default function DefectsActive() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" className="h-8 text-xs px-3">
+            <Button variant="outline" size="sm" className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900 px-3">
               Apply
             </Button>
             <Button 
               variant="outline" 
               size="sm" 
-              className="h-8 text-xs px-3"
+              className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900 px-3"
               onClick={handleClearFilters}
             >
               Clear

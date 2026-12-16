@@ -1344,12 +1344,12 @@ export default function ShipsSurveysAdmin() {
                     placeholder="Search surveys..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-9"
+                    className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                     data-testid="input-search"
                   />
                 </div>
                 <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                  <SelectTrigger className="w-[180px]" data-testid="select-category">
+                  <SelectTrigger className="w-[180px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-category">
                     <SelectValue placeholder="Category" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1360,7 +1360,7 @@ export default function ShipsSurveysAdmin() {
                   </SelectContent>
                 </Select>
                 <Select value={selectedGroup} onValueChange={setSelectedGroup}>
-                  <SelectTrigger className="w-[180px]" data-testid="select-group">
+                  <SelectTrigger className="w-[180px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-group">
                     <SelectValue placeholder="Group" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1528,7 +1528,7 @@ export default function ShipsSurveysAdmin() {
                   placeholder="Search surveys..."
                   value={companySearchTerm}
                   onChange={(e) => setCompanySearchTerm(e.target.value)}
-                  className="pl-9"
+                  className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
                   data-testid="input-search-company"
                 />
               </div>

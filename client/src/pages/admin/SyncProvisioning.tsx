@@ -255,7 +255,7 @@ export default function SyncProvisioning() {
         <CardContent>
           <div className="flex items-center gap-4">
             <Select value={selectedVesselId} onValueChange={setSelectedVesselId}>
-              <SelectTrigger className="w-[320px]" data-testid="select-vessel">
+              <SelectTrigger className="w-[320px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-vessel">
                 <SelectValue placeholder="Select a vessel..." />
               </SelectTrigger>
               <SelectContent>

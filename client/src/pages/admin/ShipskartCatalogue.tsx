@@ -178,7 +178,7 @@ export default function ShipskartCatalogue() {
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-3">
           <Select value={vesselId} onValueChange={setVesselId}>
-            <SelectTrigger className="w-72" data-testid="select-catalogue-vessel">
+            <SelectTrigger className="w-72 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-catalogue-vessel">
               <SelectValue placeholder="Select a vessel…" />
             </SelectTrigger>
             <SelectContent>

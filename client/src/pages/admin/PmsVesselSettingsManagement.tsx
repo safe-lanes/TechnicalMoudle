@@ -422,7 +422,7 @@ export default function PmsVesselSettingsManagement({ onBack }: { onBack?: () =>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
             placeholder="Search by vessel name or ID..."
-            className="pl-10"
+            className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             value={vesselSearch}
             onChange={(e) => setVesselSearch(e.target.value)}
             data-testid="input-search-vessels"

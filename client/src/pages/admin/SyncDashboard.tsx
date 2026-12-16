@@ -476,7 +476,7 @@ export default function SyncDashboard() {
         </div>
         <div className="flex items-center gap-3">
           <Select value={selectedVesselId} onValueChange={setSelectedVesselId}>
-            <SelectTrigger className="w-[240px]" data-testid="select-vessel-sync">
+            <SelectTrigger className="w-[240px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-vessel-sync">
               <SelectValue placeholder="Select vessel..." />
             </SelectTrigger>
             <SelectContent>

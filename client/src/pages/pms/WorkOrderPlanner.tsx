@@ -768,7 +768,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         <div className="flex items-center gap-1.5">
           <span className="text-sm font-medium text-gray-600">Days:</span>
           <Select value={selectedDays} onValueChange={(v) => { setSelectedDays(v); if (v !== "custom") setCustomDays(""); }}>
-            <SelectTrigger className="w-28" data-testid="select-planner-days">
+            <SelectTrigger className="w-28 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-planner-days">
               <SelectValue placeholder="30 Days" />
             </SelectTrigger>
             <SelectContent>
@@ -786,7 +786,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
               placeholder="Days"
               value={customDays}
               onChange={(e) => setCustomDays(e.target.value)}
-              className="w-20"
+              className="w-20 h-8 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
               data-testid="input-planner-custom-days"
             />
           )}
@@ -795,7 +795,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         <div className="flex items-center gap-1.5">
           <span className="text-sm font-medium text-gray-600">Rank:</span>
           <Select value={selectedRank} onValueChange={setSelectedRank}>
-            <SelectTrigger className="w-40" data-testid="select-planner-rank">
+            <SelectTrigger className="w-40 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-planner-rank">
               <SelectValue placeholder="All Ranks" />
             </SelectTrigger>
             <SelectContent>
@@ -810,7 +810,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         <div className="flex items-center gap-1.5">
           <span className="text-sm font-medium text-gray-600">Planner State:</span>
           <Select value={plannerStateFilter} onValueChange={setPlannerStateFilter}>
-            <SelectTrigger className="w-36" data-testid="select-planner-state">
+            <SelectTrigger className="w-36 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-planner-state">
               <SelectValue placeholder="All" />
             </SelectTrigger>
             <SelectContent>
@@ -824,7 +824,7 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         <div className="flex items-center gap-1.5">
           <span className="text-sm font-medium text-gray-600">Batch:</span>
           <Select value={batchFilter} onValueChange={setBatchFilter}>
-            <SelectTrigger className="w-36" data-testid="select-planner-batch">
+            <SelectTrigger className="w-36 h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-planner-batch">
               <SelectValue placeholder="All" />
             </SelectTrigger>
             <SelectContent>
@@ -837,17 +837,17 @@ export default function WorkOrderPlanner({ onBack, vesselId, vesselName }: WorkO
         </div>
 
         <div className="relative flex-1 max-w-xs">
-          <Search className="absolute left-2.5 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
+          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
             placeholder="Search jobs..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-8"
+            className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-planner-search"
           />
         </div>
 
-        <Button variant="ghost" size="sm" onClick={clearFilters} data-testid="button-planner-clear">
+        <Button variant="outline" size="sm" className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900" onClick={clearFilters} data-testid="button-planner-clear">
           Clear
         </Button>
 

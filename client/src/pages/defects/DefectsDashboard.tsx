@@ -622,7 +622,7 @@ export default function DefectsDashboard() {
             <div className="flex items-center gap-2">
               <Ship className="h-4 w-4 text-[#8798ad]" />
               <Select value={selectedVessel} onValueChange={setSelectedVessel}>
-                <SelectTrigger className="w-[150px] h-8 text-xs text-[#8798ad]" data-testid="select-vessel">
+                <SelectTrigger className="w-[150px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-vessel">
                   <SelectValue placeholder="Vessel" />
                 </SelectTrigger>
                 <SelectContent>
@@ -641,10 +641,10 @@ export default function DefectsDashboard() {
               onChange={(val: PeriodValue | null) => setPeriodValue(val)}
             />
 
-            <Button 
+            <Button
               onClick={handleClearFilters}
-              variant="ghost" 
-              className="h-8 px-4 text-xs"
+              variant="outline"
+              className="h-8 px-4 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
               data-testid="button-clear-filters"
             >
               Clear

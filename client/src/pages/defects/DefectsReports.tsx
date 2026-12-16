@@ -183,7 +183,7 @@ export default function DefectsReports() {
         <div className="grid grid-cols-5 gap-3">
           <div>
             <Select value={filters.vesselId || ''} onValueChange={(value) => handleFilterChange('vesselId', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Vessel" />
               </SelectTrigger>
               <SelectContent>
@@ -199,7 +199,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.fleet} onValueChange={(value) => handleFilterChange('fleet', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Fleet" />
               </SelectTrigger>
               <SelectContent>
@@ -212,7 +212,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.period} onValueChange={(value) => handleFilterChange('period', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Period" />
               </SelectTrigger>
               <SelectContent>
@@ -227,7 +227,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.category} onValueChange={(value) => handleFilterChange('category', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Category" />
               </SelectTrigger>
               <SelectContent>
@@ -242,7 +242,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.type} onValueChange={(value) => handleFilterChange('type', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Type" />
               </SelectTrigger>
               <SelectContent>
@@ -256,7 +256,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.severity} onValueChange={(value) => handleFilterChange('severity', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Severity (VIQ)" />
               </SelectTrigger>
               <SelectContent>
@@ -270,7 +270,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.source} onValueChange={(value) => handleFilterChange('source', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Source" />
               </SelectTrigger>
               <SelectContent>
@@ -285,7 +285,7 @@ export default function DefectsReports() {
           
           <div>
             <Select value={filters.portAtSea} onValueChange={(value) => handleFilterChange('portAtSea', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Operating Condition" />
               </SelectTrigger>
               <SelectContent>
@@ -299,7 +299,7 @@ export default function DefectsReports() {
           
           <div>
             <Select value={filters.routineBreakdown} onValueChange={(value) => handleFilterChange('routineBreakdown', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Occurrence Type" />
               </SelectTrigger>
               <SelectContent>
@@ -312,7 +312,7 @@ export default function DefectsReports() {
 
           <div>
             <Select value={filters.reportedTo} onValueChange={(value) => handleFilterChange('reportedTo', value)}>
-              <SelectTrigger className="h-8 text-xs [&>span[data-placeholder]]:opacity-50">
+              <SelectTrigger className="h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50">
                 <SelectValue placeholder="Reported To" />
               </SelectTrigger>
               <SelectContent>

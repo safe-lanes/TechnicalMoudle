@@ -117,14 +117,14 @@ export default function FormLibraryManagement({ onBack }: { onBack: () => void }
     <section className="rounded-lg border bg-white shadow-sm">
       <div className="grid gap-3 border-b p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
         <div className="relative min-w-0 sm:col-span-2 lg:col-span-1">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search Form ID or Form Name" className="pl-9" aria-label="Search forms" data-testid="input-search-forms" />
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search Form ID or Form Name" className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm" aria-label="Search forms" data-testid="input-search-forms" />
         </div>
-        <select aria-label="Group filter" value={group} onChange={(e) => { setGroup(e.target.value); setPage(1); }} className="h-10 rounded-md border bg-background px-3 text-sm" data-testid="select-filter-group">
+        <select aria-label="Group filter" value={group} onChange={(e) => { setGroup(e.target.value); setPage(1); }} className="h-8 rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-filter-group">
           <option value="">All groups</option><option value="none">No group</option>
           {groups.map((g) => <option key={g.flguuid} value={g.flguuid}>{g.groupKey}. {g.groupName}</option>)}
         </select>
-        <select aria-label="Category filter" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }} className="h-10 rounded-md border bg-background px-3 text-sm" data-testid="select-filter-category">
+        <select aria-label="Category filter" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }} className="h-8 rounded-md border border-gray-300 bg-white px-3 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid="select-filter-category">
           <option value="">All categories</option>
           {FORM_LIBRARY_CATEGORIES.map((c) => <option key={c} value={c}>{FORM_LIBRARY_CATEGORY_LABELS[c]}</option>)}
         </select>

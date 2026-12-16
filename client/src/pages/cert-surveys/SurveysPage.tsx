@@ -723,7 +723,7 @@ export default function SurveysPage() {
             <Calendar className="h-4 w-4 text-gray-500" />
             <Select value={dueInFilter} onValueChange={(value: DueInFilter) => setDueInFilter(value)}>
               <SelectTrigger 
-                className="w-[160px] h-8 text-xs bg-white border-gray-300"
+                className="w-[160px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50"
                 data-testid="select-due-in-filter"
               >
                 <SelectValue placeholder="Due in..." />

@@ -270,7 +270,7 @@ export default function ApprovalWorkflow() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search in selected Module"
-            className="pl-9"
+            className="h-8 pl-9 bg-white border-gray-300 text-sm text-gray-700 placeholder:text-gray-500 shadow-sm"
             data-testid="input-approval-workflow-search"
           />
         </div>

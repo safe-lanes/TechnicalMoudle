@@ -306,7 +306,7 @@ export default function BulkDataImport() {
           <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-gray-600">Vessel:</span>
             <Select value={selectedVessel} onValueChange={(value) => setSelectedVessel(value)}>
-              <SelectTrigger className="w-[200px]" data-testid={currentMarkers.vesselDropdown}>
+              <SelectTrigger className="w-[200px] h-8 bg-white border-gray-300 text-sm text-gray-700 shadow-sm hover:bg-gray-50" data-testid={currentMarkers.vesselDropdown}>
                 <SelectValue placeholder={isLoadingVessels ? "Loading vessels..." : "Choose vessel..."} />
               </SelectTrigger>
               <SelectContent>
@@ -320,7 +320,7 @@ export default function BulkDataImport() {
           </div>
           <Button
             variant="outline"
-            className="text-gray-600"
+            className="h-8 bg-white border-gray-300 text-sm font-normal text-gray-700 shadow-sm hover:bg-gray-50 hover:text-gray-900"
             onClick={() => setSelectedVessel('')}
             data-testid="button-clear-filters-admin"
           >
