@@ -2474,8 +2474,8 @@ const Stores: React.FC = () => {
       {/* Header - Fixed */}
       <div className="flex-shrink-0 space-y-4 pb-4">
         {/* Header with module tabs */}
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-4 shrink-0">
+        <div className="flex items-center justify-between gap-3 flex-wrap lg:grid lg:grid-cols-[1fr_auto_1fr] lg:items-center">
+        <div className="flex items-center gap-4 shrink-0 min-w-0 lg:justify-self-start">
           <h1 className="text-2xl font-bold text-gray-800" data-testid={viewMode === "inventory" ? getMarkerId(activeTab, "33") : viewMode === "location" ? getMarkerId(activeTab, "loc.1") : getMarkerId(activeTab, "2.1")}>
             {viewMode === "inventory" && <Marker id={getMarkerId(activeTab, "33")} />}
             {viewMode === "location" && <Marker id={getMarkerId(activeTab, "loc.1")} />}
@@ -2493,7 +2493,7 @@ const Stores: React.FC = () => {
         </div>
         
         {/* Module Tabs with pill styling */}
-        <div className="bg-gray-100 rounded-md p-1 flex items-center gap-1">
+        <div className="bg-gray-100 rounded-md p-1 flex items-center gap-1 lg:justify-self-center">
           <button
             onClick={() => setActiveTab("stores")}
             className={`px-4 py-1.5 rounded-md text-sm font-medium transition-colors ${
@@ -2548,7 +2548,7 @@ const Stores: React.FC = () => {
           </button>
         </div>
         
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap lg:justify-self-end">
           {isDeleteSelectionMode ? (
             <>
               <span className="text-sm text-gray-600 mr-2" data-testid="text-selected-count">
