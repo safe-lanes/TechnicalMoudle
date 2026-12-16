@@ -125,6 +125,12 @@ const RunningHours = () => {
   });
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   
+  // Overview & History component list pagination state (matches Work Orders)
+  const [overviewPage, setOverviewPage] = useState(1);
+  const [overviewItemsPerPage, setOverviewItemsPerPage] = useState(10);
+  const [historyCompPage, setHistoryCompPage] = useState(1);
+  const [historyCompItemsPerPage, setHistoryCompItemsPerPage] = useState(10);
+
   // History view state
   const [activeTab, setActiveTab] = useState<"main" | "history">("main");
   const [historyPage, setHistoryPage] = useState(1);
@@ -280,10 +286,42 @@ const RunningHours = () => {
     (item.componentCode || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const overviewTotalItems = filteredRunningHoursData.length;
+  const overviewTotalPages = Math.ceil(overviewTotalItems / overviewItemsPerPage);
+  const safeOverviewPage = overviewTotalPages > 0 ? Math.min(overviewPage, overviewTotalPages) : 1;
+  const paginatedRunningHoursData = filteredRunningHoursData.slice(
+    (safeOverviewPage - 1) * overviewItemsPerPage,
+    safeOverviewPage * overviewItemsPerPage
+  );
+  const goToOverviewPage = (page: number) => {
+    const maxPage = Math.max(1, overviewTotalPages);
+    setOverviewPage(Math.min(Math.max(1, page), maxPage));
+  };
+
+  useEffect(() => {
+    setOverviewPage(1);
+  }, [searchTerm, periodFilter, vesselId]);
+
   const filteredHistoryComponents = runningHoursData.filter(item =>
     !historyComponentSearch || item.component.toLowerCase().includes(historyComponentSearch.toLowerCase()) ||
     (item.componentCode || '').toLowerCase().includes(historyComponentSearch.toLowerCase())
   );
+
+  const historyCompTotalItems = filteredHistoryComponents.length;
+  const historyCompTotalPages = Math.ceil(historyCompTotalItems / historyCompItemsPerPage);
+  const safeHistoryCompPage = historyCompTotalPages > 0 ? Math.min(historyCompPage, historyCompTotalPages) : 1;
+  const paginatedHistoryComponents = filteredHistoryComponents.slice(
+    (safeHistoryCompPage - 1) * historyCompItemsPerPage,
+    safeHistoryCompPage * historyCompItemsPerPage
+  );
+  const goToHistoryCompPage = (page: number) => {
+    const maxPage = Math.max(1, historyCompTotalPages);
+    setHistoryCompPage(Math.min(Math.max(1, page), maxPage));
+  };
+
+  useEffect(() => {
+    setHistoryCompPage(1);
+  }, [historyComponentSearch, vesselId]);
 
   // ============================================================
   // AG Grid Column Definitions for Running Hours tables
@@ -1710,7 +1748,7 @@ const RunningHours = () => {
           <div className="flex-1 min-h-0">
             <WOAgGridTable
               columnDefs={historyComponentColumnDefs}
-              rowData={filteredHistoryComponents}
+              rowData={paginatedHistoryComponents}
               onRowClicked={(e) => handleSelectHistoryComponent(e.data)}
               suppressRowClickSelection={false}
               noRowsMessage={
@@ -1723,10 +1761,90 @@ const RunningHours = () => {
               testId="rh-history-components-grid"
             />
           </div>
-          <div className="flex justify-start px-4 py-2 text-sm text-gray-400">
-            {historyComponentSearch
-              ? `Showing ${filteredHistoryComponents.length} of ${runningHoursData.length} components`
-              : `Showing ${runningHoursData.length} components`}
+          <div className="p-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between flex-shrink-0" data-testid="history-components-pagination-footer">
+            <div className="flex items-center gap-2 text-sm text-gray-600">
+              <span>Show</span>
+              <Select value={String(historyCompItemsPerPage)} onValueChange={(val) => { setHistoryCompItemsPerPage(Number(val)); setHistoryCompPage(1); }}>
+                <SelectTrigger className="w-20 h-8" data-testid="select-history-comp-items-per-page">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="5">5</SelectItem>
+                  <SelectItem value="10">10</SelectItem>
+                  <SelectItem value="20">20</SelectItem>
+                  <SelectItem value="50">50</SelectItem>
+                  <SelectItem value="100">100</SelectItem>
+                </SelectContent>
+              </Select>
+              <span>items per page</span>
+            </div>
+
+            <div className="flex items-center gap-2 text-sm text-gray-600" data-testid="history-components-pagination-info">
+              <span>
+                Showing {historyCompTotalItems === 0 ? 0 : (safeHistoryCompPage - 1) * historyCompItemsPerPage + 1} - {Math.min(safeHistoryCompPage * historyCompItemsPerPage, historyCompTotalItems)} of {historyCompTotalItems} components
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => goToHistoryCompPage(1)}
+                disabled={safeHistoryCompPage <= 1}
+                className="h-8 w-8 p-0"
+                data-testid="history-comp-button-first-page"
+              >
+                <ChevronsLeft className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => goToHistoryCompPage(safeHistoryCompPage - 1)}
+                disabled={safeHistoryCompPage <= 1}
+                className="h-8 w-8 p-0"
+                data-testid="history-comp-button-prev-page"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+
+              <div className="flex items-center gap-1 px-2">
+                <span className="text-sm text-gray-600">Page</span>
+                <Input
+                  type="number"
+                  min={1}
+                  max={historyCompTotalPages || 1}
+                  value={safeHistoryCompPage}
+                  onChange={(e) => {
+                    const value = parseInt(e.target.value);
+                    if (!isNaN(value)) goToHistoryCompPage(value);
+                  }}
+                  className="w-14 h-8 text-center"
+                  data-testid="history-comp-input-page-number"
+                />
+                <span className="text-sm text-gray-600">of {historyCompTotalPages || 1}</span>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => goToHistoryCompPage(safeHistoryCompPage + 1)}
+                disabled={safeHistoryCompPage >= historyCompTotalPages}
+                className="h-8 w-8 p-0"
+                data-testid="history-comp-button-next-page"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => goToHistoryCompPage(historyCompTotalPages)}
+                disabled={safeHistoryCompPage >= historyCompTotalPages}
+                className="h-8 w-8 p-0"
+                data-testid="history-comp-button-last-page"
+              >
+                <ChevronsRight className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -1751,57 +1869,64 @@ const RunningHours = () => {
             />
           </div>
 
-          {historyResult && historyResult.total > 0 && (
-            <div className="p-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between flex-shrink-0" data-testid="history-pagination-footer">
-              <div className="flex items-center gap-2 text-sm text-gray-600">
-                <span>Show</span>
-                <Select value={String(historyItemsPerPage)} onValueChange={(val) => { setHistoryItemsPerPage(Number(val)); setHistoryPage(1); }}>
-                  <SelectTrigger className="w-20 h-8" data-testid="select-history-items-per-page">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="10">10</SelectItem>
-                    <SelectItem value="25">25</SelectItem>
-                    <SelectItem value="50">50</SelectItem>
-                    <SelectItem value="100">100</SelectItem>
-                  </SelectContent>
-                </Select>
-                <span>items per page</span>
-              </div>
-              <div className="flex items-center gap-2 text-sm text-gray-600" data-testid="history-pagination-info">
-                <span>
-                  Showing {((historyResult.page - 1) * historyResult.pageSize) + 1} - {Math.min(historyResult.page * historyResult.pageSize, historyResult.total)} of {historyResult.total} records
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button variant="outline" size="sm" onClick={() => goToHistoryPage(1)} disabled={historyResult.page === 1} className="h-8 w-8 p-0" data-testid="history-pagination-first">
-                  <ChevronsLeft className="h-4 w-4" />
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => goToHistoryPage(historyResult.page - 1)} disabled={historyResult.page === 1} className="h-8 w-8 p-0" data-testid="history-pagination-prev">
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <div className="flex items-center gap-1 px-2">
-                  <span className="text-sm text-gray-600">Page</span>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={historyResult.totalPages || 1}
-                    value={historyPage}
-                    onChange={(e) => { const v = parseInt(e.target.value); if (!isNaN(v)) goToHistoryPage(v); }}
-                    className="w-14 h-8 text-center"
-                    data-testid="input-history-page-number"
-                  />
-                  <span className="text-sm text-gray-600">of {historyResult.totalPages || 1}</span>
+          {(() => {
+            const historyTotal = historyResult?.total ?? 0;
+            const historyCurrentPage = historyResult?.page ?? historyPage;
+            const historyPageSize = historyResult?.pageSize ?? historyItemsPerPage;
+            const historyTotalPages = historyResult?.totalPages ?? Math.ceil(historyTotal / historyPageSize);
+            return (
+              <div className="p-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between flex-shrink-0" data-testid="history-pagination-footer">
+                <div className="flex items-center gap-2 text-sm text-gray-600">
+                  <span>Show</span>
+                  <Select value={String(historyItemsPerPage)} onValueChange={(val) => { setHistoryItemsPerPage(Number(val)); setHistoryPage(1); }}>
+                    <SelectTrigger className="w-20 h-8" data-testid="select-history-items-per-page">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="5">5</SelectItem>
+                      <SelectItem value="10">10</SelectItem>
+                      <SelectItem value="20">20</SelectItem>
+                      <SelectItem value="50">50</SelectItem>
+                      <SelectItem value="100">100</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <span>items per page</span>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => goToHistoryPage(historyResult.page + 1)} disabled={historyResult.page >= historyResult.totalPages} className="h-8 w-8 p-0" data-testid="history-pagination-next">
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => goToHistoryPage(historyResult.totalPages)} disabled={historyResult.page >= historyResult.totalPages} className="h-8 w-8 p-0" data-testid="history-pagination-last">
-                  <ChevronsRight className="h-4 w-4" />
-                </Button>
+                <div className="flex items-center gap-2 text-sm text-gray-600" data-testid="history-pagination-info">
+                  <span>
+                    Showing {historyTotal === 0 ? 0 : ((historyCurrentPage - 1) * historyPageSize) + 1} - {Math.min(historyCurrentPage * historyPageSize, historyTotal)} of {historyTotal} records
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button variant="outline" size="sm" onClick={() => goToHistoryPage(1)} disabled={historyCurrentPage <= 1} className="h-8 w-8 p-0" data-testid="history-pagination-first">
+                    <ChevronsLeft className="h-4 w-4" />
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => goToHistoryPage(historyCurrentPage - 1)} disabled={historyCurrentPage <= 1} className="h-8 w-8 p-0" data-testid="history-pagination-prev">
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <div className="flex items-center gap-1 px-2">
+                    <span className="text-sm text-gray-600">Page</span>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={historyTotalPages || 1}
+                      value={historyPage}
+                      onChange={(e) => { const v = parseInt(e.target.value); if (!isNaN(v)) goToHistoryPage(v); }}
+                      className="w-14 h-8 text-center"
+                      data-testid="input-history-page-number"
+                    />
+                    <span className="text-sm text-gray-600">of {historyTotalPages || 1}</span>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => goToHistoryPage(historyCurrentPage + 1)} disabled={historyCurrentPage >= historyTotalPages} className="h-8 w-8 p-0" data-testid="history-pagination-next">
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => goToHistoryPage(historyTotalPages)} disabled={historyCurrentPage >= historyTotalPages} className="h-8 w-8 p-0" data-testid="history-pagination-last">
+                    <ChevronsRight className="h-4 w-4" />
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
       {/* Main Table - Scrollable */}
@@ -1821,7 +1946,7 @@ const RunningHours = () => {
       <div className="flex-1 min-h-0 bg-white rounded-lg border border-gray-200 overflow-hidden">
         <WOAgGridTable
           columnDefs={overviewColumnDefs}
-          rowData={filteredRunningHoursData}
+          rowData={paginatedRunningHoursData}
           noRowsMessage={
             isLoadingParents
               ? 'Loading running hours data...'
@@ -1833,12 +1958,92 @@ const RunningHours = () => {
         />
       </div>
 
-      {/* Component count footer */}
-      <div className="flex justify-start px-4 py-2 text-sm text-gray-400" data-testid="D21">
+      {/* Pagination Footer - matches Work Orders */}
+      <div className="p-4 bg-gray-50 border-t border-gray-200 flex items-center justify-between flex-shrink-0" data-testid="D21">
         <Marker id="D21" />
-        {searchTerm
-          ? `Showing ${filteredRunningHoursData.length} of ${runningHoursData.length} components`
-          : `Showing ${runningHoursData.length} components`}
+        <div className="flex items-center gap-2 text-sm text-gray-600">
+          <span>Show</span>
+          <Select value={String(overviewItemsPerPage)} onValueChange={(val) => { setOverviewItemsPerPage(Number(val)); setOverviewPage(1); }}>
+            <SelectTrigger className="w-20 h-8" data-testid="select-items-per-page">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="5">5</SelectItem>
+              <SelectItem value="10">10</SelectItem>
+              <SelectItem value="20">20</SelectItem>
+              <SelectItem value="50">50</SelectItem>
+              <SelectItem value="100">100</SelectItem>
+            </SelectContent>
+          </Select>
+          <span>items per page</span>
+        </div>
+
+        <div className="flex items-center gap-2 text-sm text-gray-600" data-testid="pagination-info">
+          <span>
+            Showing {overviewTotalItems === 0 ? 0 : (safeOverviewPage - 1) * overviewItemsPerPage + 1} - {Math.min(safeOverviewPage * overviewItemsPerPage, overviewTotalItems)} of {overviewTotalItems} components
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => goToOverviewPage(1)}
+            disabled={safeOverviewPage <= 1}
+            className="h-8 w-8 p-0"
+            data-testid="button-first-page"
+          >
+            <ChevronsLeft className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => goToOverviewPage(safeOverviewPage - 1)}
+            disabled={safeOverviewPage <= 1}
+            className="h-8 w-8 p-0"
+            data-testid="button-prev-page"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </Button>
+
+          <div className="flex items-center gap-1 px-2">
+            <span className="text-sm text-gray-600">Page</span>
+            <Input
+              type="number"
+              min={1}
+              max={overviewTotalPages || 1}
+              value={safeOverviewPage}
+              onChange={(e) => {
+                const value = parseInt(e.target.value);
+                if (!isNaN(value)) goToOverviewPage(value);
+              }}
+              className="w-14 h-8 text-center"
+              data-testid="input-page-number"
+            />
+            <span className="text-sm text-gray-600">of {overviewTotalPages || 1}</span>
+          </div>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => goToOverviewPage(safeOverviewPage + 1)}
+            disabled={safeOverviewPage >= overviewTotalPages}
+            className="h-8 w-8 p-0"
+            data-testid="button-next-page"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => goToOverviewPage(overviewTotalPages)}
+            disabled={safeOverviewPage >= overviewTotalPages}
+            className="h-8 w-8 p-0"
+            data-testid="button-last-page"
+          >
+            <ChevronsRight className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
       </>)}
       {/* Update Running Hours Dialog */}
