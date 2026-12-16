@@ -251,7 +251,7 @@ const ComponentDefectsSection: React.FC<ComponentDefectsSectionProps> = ({
   };
 
   const columnDefs = useMemo<ColDef[]>(() => {
-    return [
+    const cols: ColDef[] = [
       {
         headerName: "Defect No.",
         field: "id",
@@ -484,6 +484,7 @@ const ComponentDefectsSection: React.FC<ComponentDefectsSectionProps> = ({
         },
       },
     ];
+    return cols.map((col) => ({ ...col, filter: false }));
   }, [canEditDefects, vesselId, componentId, componentCode, setLocation]);
 
   if (error) {
