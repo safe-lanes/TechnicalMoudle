@@ -47,6 +47,13 @@ const SAMPLE_MENUS = [
   { id: 91, muid: 'm-deleted', name: 'pms-del', displayName: 'Deleted', route: '/pms/del', parentMenu: 'm-pms', sortOrder: 91, isActive: true, isDeleted: true },
 ];
 
+function expectNoMenuModuleIds(menus: Array<{ moduleId?: number; children: any[] }>) {
+  for (const menu of menus) {
+    expect(menu).not.toHaveProperty('moduleId');
+    expectNoMenuModuleIds(menu.children);
+  }
+}
+
 describe('resolveCallerRole', () => {
   it('prefers verified JWT role over forwarded x-user-role header', () => {
     const req = {
@@ -96,10 +103,12 @@ describe('buildTechnicalMenuAccessResponse', () => {
 
     expect(res.scope).toBe('technical');
     expect(Array.isArray(res.modules)).toBe(false);
+    expect(res.modules).not.toHaveProperty('id');
     expect(res.modules).toMatchObject({
       ...TECHNICAL_MODULE_META,
       hasAccess: true,
     });
+    expectNoMenuModuleIds(res.modules.menus);
 
     const topNames = res.modules.menus.map((m) => m.menuName);
     expect(topNames).toEqual(['pms', 'defects', 'cert-surveys', 'admin', 'purchasing', 'my-files']);
@@ -253,7 +262,18 @@ describe('GET /access-control/my-menus route integration', () => {
       const bodyHeader = await resHeader.json();
       expect(resHeader.status).toBe(200);
       expect(bodyHeader.scope).toBe('technical');
-      expect(bodyHeader.modules.id).toBe(6);
+      expect(bodyHeader.modules).not.toHaveProperty('id');
+      expectNoMenuModuleIds(bodyHeader.modules.menus);
+      expect(bodyHeader.modules).toMatchObject({
+        amuuid: TECHNICAL_MODULE_META.amuuid,
+        modulename: 'Technical',
+        shortname: 'Technical',
+        isActive: 1,
+        isMain: 0,
+        url: null,
+        iconName: 'modTechnical',
+        sortOrder: 6,
+      });
       expect(bodyHeader.modules.hasAccess).toBe(true);
       expect(bodyHeader.modules.menus.find((m: any) => m.menuName === 'pms').view).toBe(1);
       expect(bodyHeader.modules.menus.find((m: any) => m.menuName === 'defects').view).toBe(0);

@@ -23,7 +23,6 @@ export interface TechnicalMenuAccessItem {
   displayName: string;
   iconName: string | null;
   route: string | null;
-  moduleId: number;
   isMain: BinaryFlag;
   sortOrder: number | null;
   view: BinaryFlag;
@@ -34,7 +33,6 @@ export interface TechnicalMenuAccessItem {
 }
 
 export interface TechnicalModuleAccess {
-  id: number;
   amuuid: string;
   modulename: string;
   shortname: string;
@@ -53,7 +51,6 @@ export interface TechnicalMenuAccessResponse {
 }
 
 export const TECHNICAL_MODULE_META = {
-  id: 6,
   amuuid: 'cd534c61-34c6-11f1-8b1c-067c10f01bd7',
   modulename: 'Technical',
   shortname: 'Technical',
@@ -300,7 +297,6 @@ export function buildTechnicalMenuAccessResponse(params: {
       displayName: menu.displayName,
       iconName: MENU_ICON_MAP[menu.name] ?? null,
       route: menu.route ?? null,
-      moduleId: TECHNICAL_MODULE_META.id,
       isMain: menu.name === DEFAULT_MAIN_MENU_NAME ? 1 : 0,
       sortOrder: menu.sortOrder ?? null,
       view: effectiveView,
