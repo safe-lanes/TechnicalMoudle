@@ -64515,10 +64515,10 @@ function requireSailerpDomain(source) {
   return (req, res, next) => {
     const own = verifiedSailerpDomain(req);
     if (!own) return res.status(401).json({ error: "unauthorized", message: "Unauthorized" });
-    const raw3 = source === "query" ? req.query?.domain : req.body?.domain;
-    const asked = typeof raw3 === "string" ? raw3.trim() : "";
-    if (asked && asked.toLowerCase() !== own.toLowerCase()) {
-      return res.status(403).json({ error: "forbidden", message: "Access denied" });
+    if (source === "query") {
+      req.query.domain = own;
+    } else {
+      req.body = { ...req.body ?? {}, domain: own };
     }
     next();
   };
