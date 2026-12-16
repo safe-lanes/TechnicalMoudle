@@ -20,6 +20,11 @@ import ComponentRegisterFormCR from "@/components/ComponentRegisterFormCR";
 import AddEditComponentForm from "@/components/AddEditComponentForm";
 import ComponentRegisterAddEdit from "@/components/ComponentRegisterAddEdit";
 import WOAgGridTable from "@/components/WOAgGridTable";
+import ComponentDefectsSection, {
+  ComponentDefectsHeaderBadges,
+  COMPONENT_DETAIL_GRID_SETTINGS,
+  useComponentDefects,
+} from "./ComponentDefectsSection";
 import type { ColDef } from "ag-grid-community";
 import { ReviewChangesDrawer } from "@/components/ReviewChangesDrawer";
 import { ReplaceRotationalItemDialog } from "@/components/ReplaceRotationalItemDialog";
@@ -89,7 +94,7 @@ interface ComponentNode {
 
 const COMPONENT_VIEW_STATE_VERSION = 1;
 const COMPONENT_VIEW_STATE_KEY_PREFIX = "pms-components-view-state:";
-const DEFAULT_COMPONENT_SECTIONS = ["A", "B", "C", "D", "E", "F", "G", "H"];
+const DEFAULT_COMPONENT_SECTIONS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
 
 interface ComponentViewState {
   version: number;
@@ -1380,10 +1385,7 @@ const WorkOrdersSection: React.FC<{ componentCode: string; componentName: string
           columnDefs={jobColumnDefs}
           rowData={visibleJobs}
           loading={isLoading}
-          domLayout="autoHeight"
-          height="auto"
-          rowHeight={48}
-          headerHeight={44}
+          {...COMPONENT_DETAIL_GRID_SETTINGS}
           noRowsMessage="No jobs found for this component"
           testId="component-jobs-grid"
           getRowId={({ data }) => data.juuid || data.id}
@@ -2657,7 +2659,7 @@ const Components: React.FC = () => {
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [selectedComponent, setSelectedComponent] = useState<ComponentNode | null>(null);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I"]));
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(DEFAULT_COMPONENT_SECTIONS));
   const [isComponentFormOpen, setIsComponentFormOpen] = useState(false);
   const [editingComponentId, setEditingComponentId] = useState<string | null>(null);
   const [editingComponentCode, setEditingComponentCode] = useState<string | null>(null);
@@ -2688,10 +2690,18 @@ const Components: React.FC = () => {
   const { isSailAdmin, isClientAdmin, isVessel, isHeadOfDept, isExternal } = useUIRole();
   const { isOfficeUser } = useAuth();
   const { resolvedUserName } = useResolvedUserName();
-  const { canCreate: canCreatePerm, canEdit: canEditPerm, canDelete: canDeletePerm } = usePermissions();
+  const { canViewMenu, canCreate: canCreatePerm, canEdit: canEditPerm, canDelete: canDeletePerm } = usePermissions();
   const canCreateComponent = canCreatePerm("pms-components");
   const canEditComponent = canEditPerm("pms-components");
   const canDeleteComponent = canDeletePerm("pms-components");
+  const canViewDefects = canViewMenu("defects-active");
+
+  const selectedComponentDbId = selectedComponent?.actualId || selectedComponent?.id || null;
+  const {
+    data: componentDefects = [],
+    isLoading: isLoadingComponentDefects,
+    error: componentDefectsError,
+  } = useComponentDefects(vesselId, selectedComponentDbId, canViewDefects);
   
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [validationErrorDialogOpen, setValidationErrorDialogOpen] = useState(false);
@@ -3089,6 +3099,7 @@ const Components: React.FC = () => {
     try {
       hasExplicitTarget =
         !!sessionStorage.getItem("targetComponentCode") ||
+        !!params.get("componentId") ||
         (params.get("previewChanges") === "1" && !!params.get("targetId"));
     } catch {
       // Treat unavailable storage as having no target flag.
@@ -3142,7 +3153,7 @@ const Components: React.FC = () => {
     setDepartmentFilter(savedState.departmentFilter || "all");
     setExpandedNodes(new Set(validExpandedNodeIds));
     setExpandedSections(new Set(savedState.expandedSectionIds.filter(section =>
-      typeof section === "string" && /^[A-H]$/.test(section),
+      typeof section === "string" && /^[A-J]$/.test(section),
     )));
     setSelectedComponent(selectedNode);
 
@@ -3151,6 +3162,64 @@ const Components: React.FC = () => {
     }
     hydratedViewStateVesselRef.current = vesselId;
   }, [vesselId, isLoadingComponents, componentTreeData]);
+
+  // Restore vessel, component selection, and expanded section when returning from Defects
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const paramVesselId = params.get("vesselId");
+    const paramComponentId = params.get("componentId");
+    const paramSection = params.get("section");
+    if (!paramComponentId && !paramVesselId && !paramSection) return;
+
+    if (paramVesselId && paramVesselId !== vesselId) {
+      setVesselId(paramVesselId);
+      return;
+    }
+
+    if (isLoadingComponents || componentTreeData.length === 0) return;
+
+    if (paramComponentId) {
+      const findPathToComponent = (
+        nodes: ComponentNode[],
+        targetId: string,
+        ancestors: string[] = []
+      ): { node: ComponentNode; ancestors: string[] } | null => {
+        for (const node of nodes) {
+          if (node.actualId === targetId || node.id === targetId || node.code === targetId) {
+            return { node, ancestors };
+          }
+          if (node.children?.length) {
+            const found = findPathToComponent(node.children, targetId, [...ancestors, node.id]);
+            if (found) return found;
+          }
+        }
+        return null;
+      };
+
+      const match = findPathToComponent(componentTreeData, paramComponentId);
+      if (match) {
+        setSelectedComponent(match.node);
+        if (match.ancestors.length > 0) {
+          setExpandedNodes(prev => {
+            const next = new Set(prev);
+            match.ancestors.forEach(id => next.add(id));
+            return next;
+          });
+        }
+      }
+    }
+
+    if (paramSection && /^[A-J]$/.test(paramSection)) {
+      setExpandedSections(prev => {
+        const next = new Set(prev);
+        next.add(paramSection);
+        return next;
+      });
+    }
+
+    hydratedViewStateVesselRef.current = vesselId;
+    window.history.replaceState({}, "", window.location.pathname);
+  }, [vesselId, isLoadingComponents, componentTreeData, setVesselId]);
 
   // Rebind the selection to refreshed saved data (including approved Class Item changes).
   useEffect(() => {
@@ -3836,10 +3905,15 @@ const Components: React.FC = () => {
     { id: "D", title: "Jobs", marker: "B7.D" },
     { id: "E", title: "Maintenance History", marker: "B7.E" },
     { id: "F", title: "Spares", marker: "B7.F.1" },
-    { id: "G", title: "Drawings & Manuals", marker: "B7.G" },
-    { id: "H", title: "Classification & Regulatory Data", marker: "B7.H" },
-    { id: "I", title: "Requisitions", marker: "B7.I" }
-  ].filter(section => section.id !== "H" || isClassItem);
+    { id: "G", title: "Defects", marker: "B7.G.Defects" },
+    { id: "H", title: "Drawings & Manuals", marker: "B7.G" },
+    { id: "I", title: "Classification & Regulatory Data", marker: "B7.H" },
+    { id: "J", title: "Requisitions", marker: "B7.I" }
+  ].filter(section => {
+    if (section.id === "G" && !canViewDefects) return false;
+    if (section.id === "I" && !isClassItem) return false;
+    return true;
+  });
 
   // Build proposed changes from tracked modifications
   const buildProposedChanges = () => {
@@ -4326,6 +4400,12 @@ const Components: React.FC = () => {
                           <div className="flex items-center justify-between">
                             <CardTitle className="text-sm font-medium text-[#16569e] flex items-center gap-2">
                               <Marker id={section.marker} /> {section.id}. {section.title}
+                              {section.id === "G" && selectedComponentDbId && (
+                                <ComponentDefectsHeaderBadges
+                                  defects={componentDefects}
+                                  isLoading={isLoadingComponentDefects}
+                                />
+                              )}
                             </CardTitle>
                             <span data-testid="B7.3">
                               <Marker id="B7.3" />
@@ -4378,13 +4458,22 @@ const Components: React.FC = () => {
                           ) : section.id === "F" ? (
                             <SparesSection selectedComponent={selectedComponent} />
                           ) : section.id === "G" ? (
-                            <DrawingsAndManualsSection selectedComponent={selectedComponent} />
+                            <ComponentDefectsSection
+                              vesselId={vesselId}
+                              componentId={selectedComponentDbId || ""}
+                              componentCode={selectedComponent?.code || ""}
+                              defects={componentDefects}
+                              isLoading={isLoadingComponentDefects}
+                              error={componentDefectsError}
+                            />
                           ) : section.id === "H" ? (
+                            <DrawingsAndManualsSection selectedComponent={selectedComponent} />
+                          ) : section.id === "I" ? (
                             <ClassRegulatorySection
                               componentId={selectedComponent?.actualId || selectedComponent?.id}
                               classItem={isClassItem}
                             />
-                          ) : section.id === "I" ? (
+                          ) : section.id === "J" ? (
                             <RequisitionsSection selectedComponent={selectedComponent} />
                           ) : (
                             <p className="text-sm text-gray-500">

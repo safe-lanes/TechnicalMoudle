@@ -77,6 +77,7 @@ interface WOAgGridTableProps {
   onGridReady?: (event: GridReadyEvent) => void;
   pagination?: boolean;
   paginationPageSize?: number;
+  tooltipShowDelay?: number;
   serverQueryUrl?: string;
   onServerQueryChanged?: (model: { sort: any[]; filters: Record<string, any> }) => void;
 }
@@ -103,6 +104,7 @@ const WOAgGridTable: React.FC<WOAgGridTableProps> = ({
   onGridReady: onGridReadyProp,
   pagination = false,
   paginationPageSize,
+  tooltipShowDelay = 500,
   serverQueryUrl,
   onServerQueryChanged,
 }) => {
@@ -224,7 +226,7 @@ const WOAgGridTable: React.FC<WOAgGridTableProps> = ({
         rowHeight={rowHeight}
         headerHeight={headerHeight}
         enableBrowserTooltips={true}
-        tooltipShowDelay={500}
+        tooltipShowDelay={tooltipShowDelay}
         suppressMenuHide={false}
         suppressMovableColumns={false}
         suppressCellFocus={true}

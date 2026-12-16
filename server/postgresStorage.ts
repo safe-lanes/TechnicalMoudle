@@ -5645,6 +5645,7 @@ export class PostgresStorage {
   async getDefects(filters?: { 
     statusView?: 'active' | 'resolved';
     vesselId?: string;
+    componentId?: string;
     isCoC?: boolean;
     category?: string;
     priority?: string;
@@ -5657,6 +5658,10 @@ export class PostgresStorage {
     
     if (filters?.vesselId && filters.vesselId !== 'all') {
       conditions.push(eq(defects.vesselId, filters.vesselId));
+    }
+
+    if (filters?.componentId) {
+      conditions.push(eq(defects.componentId, filters.componentId));
     }
     
     if (filters?.statusView === 'active') {

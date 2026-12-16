@@ -487,7 +487,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) {
   --ag-header-background-color: #f8fafc;
   --ag-header-foreground-color: #16569e;
@@ -497,7 +498,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header {
   border-bottom: 1px solid #e5e7eb;
 }
@@ -506,7 +508,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell {
   color: #16569e;
   border-right: 1px solid #e5e7eb;
@@ -516,7 +519,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell:last-child {
   border-right: none;
 }
@@ -525,19 +529,22 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell-text,
 .wo-ag-grid.ag-theme-alpine:is(
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell .ag-header-icon,
 .wo-ag-grid.ag-theme-alpine:is(
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell .ag-icon {
   color: #16569e !important;
 }
@@ -546,7 +553,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell:hover {
   background-color: #f1f5f9;
 }
@@ -555,7 +563,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell-resize {
   width: 10px;
   opacity: 0.35;
@@ -566,7 +575,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell:hover .ag-header-cell-resize {
   opacity: 0.8;
 }
@@ -575,7 +585,8 @@
   [data-testid="component-running-hours-grid"],
   [data-testid="component-jobs-grid"],
   [data-testid="component-maintenance-history-grid"],
-  [data-testid="component-spares-grid"]
+  [data-testid="component-spares-grid"],
+  [data-testid="component-defects-grid"]
 ) .ag-header-cell-resize::after {
   background-color: #94a3b8;
 }

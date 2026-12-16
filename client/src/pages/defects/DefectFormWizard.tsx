@@ -11,7 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Upload, Plus, Edit, Trash2, Eye, X, Paperclip, Download } from "lucide-react";
+import { Upload, Plus, Edit, Trash2, Eye, X, Paperclip, Download, ArrowLeft } from "lucide-react";
 import { pdfReportGenerator, DefectReportPdfData, formatDate } from "@/lib/pdfReportGenerator";
 import { insertDefectSchema } from "@shared/schema";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -381,6 +381,7 @@ function ApprovalDecisionPanel({
         queryClient.invalidateQueries({ queryKey: defectApprovalChainQueryKey(defectId, action) }),
         queryClient.invalidateQueries({ queryKey: ["defects"] }),
         queryClient.invalidateQueries({ queryKey: ["/technical/api/defects"] }),
+        queryClient.invalidateQueries({ queryKey: ["component-defects"] }),
         queryClient.invalidateQueries({ queryKey: ["/technical/api/defects/", defectId, "approval-process"] }),
       ]);
       onDecided();
@@ -1118,6 +1119,7 @@ export default function DefectFormWizard({
           }
         queryClient.invalidateQueries({ queryKey: ['defects'] });
         queryClient.invalidateQueries({ queryKey: ['/technical/api/defects'] });
+        queryClient.invalidateQueries({ queryKey: ['component-defects'] });
         if (approvalDefectId !== null) {
           void queryClient.invalidateQueries({ queryKey: ['/technical/api/defects/', approvalDefectId, 'approval-process'] });
         }
@@ -1144,6 +1146,7 @@ export default function DefectFormWizard({
         }
         queryClient.invalidateQueries({ queryKey: ['defects'] });
         queryClient.invalidateQueries({ queryKey: ['/technical/api/defects'] });
+        queryClient.invalidateQueries({ queryKey: ['component-defects'] });
         if (showToast) {
           toast({ title: "Defect created successfully" });
         }
@@ -1152,7 +1155,7 @@ export default function DefectFormWizard({
       if (navigate && onCompleted) {
         onCompleted();
       } else if (navigate) {
-        setLocation("/defects/active");
+        setLocation(componentReturnUrl || "/defects/active");
       }
       return { kind: "saved-success", saved: true, success: true, approvalSubmission };
     } catch (error) {
@@ -1252,6 +1255,19 @@ export default function DefectFormWizard({
     setIsViewMode(!isViewMode);
   };
 
+  const returnSearchParams = new URLSearchParams(window.location.search);
+  const isFromComponent = returnSearchParams.get("from") === "component";
+  const returnVesselId = returnSearchParams.get("vesselId") || "";
+  const returnComponentId = returnSearchParams.get("componentId") || "";
+  const returnComponentCode = returnSearchParams.get("componentCode") || "";
+  const componentReturnUrl = isFromComponent
+    ? `/pms/components?${new URLSearchParams({
+        ...(returnVesselId ? { vesselId: returnVesselId } : {}),
+        ...(returnComponentId ? { componentId: returnComponentId } : {}),
+        section: "G",
+      }).toString()}`
+    : null;
+
   const handleClose = async () => {
     // Auto-save before closing only if form has been modified by the user
     if (form.formState.isDirty) {
@@ -1262,6 +1278,8 @@ export default function DefectFormWizard({
     
     if (onBack) {
       onBack();
+    } else if (componentReturnUrl) {
+      setLocation(componentReturnUrl);
     } else {
       setLocation("/defects/active");
     }
@@ -1471,7 +1489,24 @@ export default function DefectFormWizard({
     <div className="fixed inset-0 bg-gray-100 z-50 flex flex-col">
       {/* Header */}
       <header className="bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between shrink-0">
-        <h1 className="text-lg font-semibold text-gray-900">{getTitle()}</h1>
+        <div className="flex items-center gap-3">
+          {isFromComponent && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleClose}
+              className="text-gray-700 border-gray-300 h-9 gap-1.5"
+              data-testid="button-back-to-component"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              {returnComponentCode
+                ? `Back to Component ${returnComponentCode}`
+                : "Back to Component"}
+            </Button>
+          )}
+          <h1 className="text-lg font-semibold text-gray-900">{getTitle()}</h1>
+        </div>
         <div className="flex items-center gap-2">
           {currentDefect && (
             <Button
@@ -1499,7 +1534,7 @@ export default function DefectFormWizard({
             <Button
               onClick={async () => {
                 const data = form.getValues();
-                await saveDefect(data, true, false);
+                await saveDefect(data, true, !!componentReturnUrl);
               }}
               className="bg-blue-600 hover:bg-blue-700 text-white h-9 px-6 font-medium"
               data-testid="button-save"

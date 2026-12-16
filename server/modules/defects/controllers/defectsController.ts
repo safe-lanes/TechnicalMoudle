@@ -66,6 +66,7 @@ export async function getDefects(req: Request, res: Response) {
 
     const filters = {
       vesselId: req.query.vesselId as string,
+      componentId: req.query.componentId as string | undefined,
       status: req.query.status as string,
       statusView: req.query.statusScope as 'active' | 'resolved' | undefined ||
                  req.query.statusView as 'active' | 'resolved' | undefined, // Support both statusScope and statusView

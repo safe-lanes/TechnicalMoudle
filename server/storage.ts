@@ -727,6 +727,7 @@ export interface IStorage {
   // Defects methods
   getDefects(filters?: { 
     vesselId?: string; 
+    componentId?: string;
     status?: string; 
     statusView?: 'active' | 'resolved'; // Add support for active/resolved filtering
     category?: string; 
