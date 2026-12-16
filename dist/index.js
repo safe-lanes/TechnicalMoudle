@@ -64477,6 +64477,54 @@ import path22 from "path";
 // server/routes.ts
 init_storage();
 import { createServer } from "http";
+
+// server/config/masterDataAuth.ts
+import jwt from "jsonwebtoken";
+function masterDataHeaders(req) {
+  const headers2 = { accept: "*/*" };
+  const token = req ? bearer(req) : null;
+  if (token) {
+    headers2.Authorization = `Bearer ${token}`;
+  } else if (process.env.MASTER_DATA_SERVICE_KEY) {
+    headers2["x-service-key"] = process.env.MASTER_DATA_SERVICE_KEY;
+  }
+  return headers2;
+}
+function bearer(req) {
+  const raw3 = req.headers?.["authorization"];
+  const value = Array.isArray(raw3) ? raw3[0] : raw3;
+  if (typeof value !== "string") return null;
+  const m = value.match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : null;
+}
+function verifiedSailerpDomain(req) {
+  const fromTenant = req.tenantDomain;
+  if (typeof fromTenant === "string" && fromTenant.trim()) return fromTenant.trim();
+  const secret = process.env.JWT_SECRET;
+  const token = bearer(req);
+  if (!secret || !token) return null;
+  try {
+    const payload = jwt.verify(token, secret, { algorithms: ["HS256"] });
+    const domain = typeof payload === "object" && typeof payload.domain === "string" ? payload.domain.trim() : "";
+    return domain || null;
+  } catch {
+    return null;
+  }
+}
+function requireSailerpDomain(source) {
+  return (req, res, next) => {
+    const own = verifiedSailerpDomain(req);
+    if (!own) return res.status(401).json({ error: "unauthorized", message: "Unauthorized" });
+    const raw3 = source === "query" ? req.query?.domain : req.body?.domain;
+    const asked = typeof raw3 === "string" ? raw3.trim() : "";
+    if (asked && asked.toLowerCase() !== own.toLowerCase()) {
+      return res.status(403).json({ error: "forbidden", message: "Access denied" });
+    }
+    next();
+  };
+}
+
+// server/routes.ts
 import * as fs15 from "fs";
 import * as path19 from "path";
 
@@ -66011,11 +66059,11 @@ async function deleteEquipmentCategory3(req, res) {
 
 // server/modules/components/services/classRegulatoryAccess.ts
 init_errors();
-import jwt2 from "jsonwebtoken";
+import jwt3 from "jsonwebtoken";
 
 // server/middleware/tenantMiddleware.ts
 init_tenantConnectionManager();
-import jwt from "jsonwebtoken";
+import jwt2 from "jsonwebtoken";
 
 // server/middleware/exemptPaths.ts
 var EXEMPT_EXACT = [
@@ -66176,7 +66224,7 @@ function tenantMiddleware(req, res, next) {
     }
     let payload;
     try {
-      payload = jwt.verify(token, secret, { algorithms: ["HS256"] });
+      payload = jwt2.verify(token, secret, { algorithms: ["HS256"] });
     } catch (err2) {
       if (err2 && err2.name === "TokenExpiredError") {
         res.status(401).json({ error: "token_expired", message: "Authorization token has expired" });
@@ -66287,7 +66335,7 @@ var resolveIdentity = (allowDevelopment) => async (req, res, next) => {
         const match = typeof authorization === "string" && authorization.match(/^Bearer\s+(.+)$/i);
         if (!match) return res.status(401).json({ error: "Invalid session. Please sign in again.", code: "INVALID_SESSION" });
         try {
-          const payload = jwt2.verify(match[1], process.env.JWT_SECRET, { algorithms: ["HS256"] });
+          const payload = jwt3.verify(match[1], process.env.JWT_SECRET, { algorithms: ["HS256"] });
           if (typeof payload !== "object") throw new Error("Invalid token claims");
           req.verifiedUser = readVerifiedUser(payload);
           if (!req.verifiedUser.userId) return res.status(403).json({ error: "The verified session has no mapped user identity.", code: "IDENTITY_UNMAPPED" });
@@ -107342,7 +107390,7 @@ async function syncMasters(req, res) {
   const fetchExternal = async (endpoint, key) => {
     const url = buildExternalMasterDataUrl(endpoint, domain);
     console.log(`[fetchExternal] Fetching ${endpoint} from ${url}`);
-    const response = await fetch(url);
+    const response = await fetch(url, { headers: masterDataHeaders(req) });
     console.log(`[fetchExternal] ${endpoint} response status: ${response.status}, content-length: ${response.headers.get("content-length")}`);
     if (!response.ok) throw new Error(`Failed to fetch ${endpoint}: ${response.status}`);
     const text13 = await response.text();
@@ -107594,7 +107642,7 @@ async function syncMasters(req, res) {
     const masterBaseUrl = getExternalMasterDataBaseUrl().replace(/\/+$/, "");
     const approversUrl = `${masterBaseUrl}/mocapprovers?domain=${encodeURIComponent(domain)}`;
     console.log(`[fetchExternal] Fetching mocapprovers from crew master: ${approversUrl}`);
-    const approversResponse = await fetch(approversUrl, { method: "GET", headers: { accept: "*/*" } });
+    const approversResponse = await fetch(approversUrl, { method: "GET", headers: masterDataHeaders(req) });
     if (!approversResponse.ok) {
       throw new Error(`Failed to fetch mocapprovers: ${approversResponse.status}`);
     }
@@ -108063,7 +108111,7 @@ router20.post("/admin/job-due-scan", asyncHandler(jobDueScan));
 router20.post("/admin/purge-jobs", asyncHandler(purgeJobs));
 router20.post("/admin/migrate-inventory", asyncHandler(migrateInventory));
 router20.post("/admin/sync-work-order-status", asyncHandler(syncWorkOrderStatus));
-router20.post("/admin/sync-masters", requirePMSAdmin, asyncHandler(syncMasters));
+router20.post("/admin/sync-masters", requirePMSAdmin, requireSailerpDomain("body"), asyncHandler(syncMasters));
 router20.post("/admin/populate-postponement-history", asyncHandler(populatePostponementHistory));
 router20.get("/admin/rh-diagnostic", requirePMSAdmin, asyncHandler(rhDiagnostic));
 router20.post("/admin/repair-rh-tracking", requirePMSAdmin, asyncHandler(repairRhTracking));
@@ -112374,7 +112422,7 @@ var formsMasterListInput = z23.object({
 
 // server/modules/forms-master/services/formsMasterService.ts
 import { z as z24 } from "zod";
-import jwt3 from "jsonwebtoken";
+import jwt4 from "jsonwebtoken";
 init_tenantConnectionManager();
 init_auth();
 init_storage();
@@ -112663,7 +112711,7 @@ function verifiedCatalogueUser(req) {
     const token = req.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1];
     if (token && process.env.JWT_SECRET) {
       try {
-        const claims = jwt3.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
+        const claims = jwt4.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
         if (typeof claims !== "string") verified = readVerifiedUser(claims);
       } catch {
         return void 0;
@@ -113294,7 +113342,7 @@ async function registerRoutes(app2) {
       return res.status(500).json({ error: "Failed to fetch local approvers" });
     }
   });
-  app2.get("/technical/api/admin/approvers", async (req, res) => {
+  app2.get("/technical/api/admin/approvers", requireSailerpDomain("query"), async (req, res) => {
     const domain = req.query.domain;
     if (!domain || domain.trim().length === 0) {
       return res.status(400).json({ error: 'Missing required "domain" query parameter.' });
@@ -113303,7 +113351,7 @@ async function registerRoutes(app2) {
       const { getExternalMasterDataBaseUrl: getExternalMasterDataBaseUrl2 } = await Promise.resolve().then(() => (init_externalApi(), externalApi_exports));
       const baseUrl = getExternalMasterDataBaseUrl2();
       const url = `${baseUrl}/mocapprovers?domain=${encodeURIComponent(domain)}`;
-      const apiResponse = await fetch(url, { method: "GET", headers: { "accept": "*/*" } });
+      const apiResponse = await fetch(url, { method: "GET", headers: masterDataHeaders(req) });
       if (!apiResponse.ok) {
         return res.status(apiResponse.status).json({ error: `External API returned ${apiResponse.status}` });
       }
@@ -113331,7 +113379,7 @@ async function registerRoutes(app2) {
     "users",
     "mocapprovers"
   ];
-  app2.get("/technical/api/external/master-data/:endpoint", async (req, res) => {
+  app2.get("/technical/api/external/master-data/:endpoint", requireSailerpDomain("query"), async (req, res) => {
     const { endpoint } = req.params;
     if (!ALLOWED_EXTERNAL_ENDPOINTS.includes(endpoint.toLowerCase())) {
       return res.status(400).json({ error: `Unknown endpoint: ${endpoint}` });
@@ -113345,7 +113393,7 @@ async function registerRoutes(app2) {
       const url = buildExternalMasterDataUrl2(endpoint, domain);
       const apiResponse = await fetch(url, {
         method: "GET",
-        headers: { "accept": "*/*" }
+        headers: masterDataHeaders(req)
       });
       if (!apiResponse.ok) {
         return res.status(apiResponse.status).json({
@@ -113422,7 +113470,7 @@ async function registerRoutes(app2) {
         try {
           const apiResponse = await fetch(buildExternalMasterDataUrl2("vessels", domain), {
             method: "GET",
-            headers: { "accept": "*/*" }
+            headers: masterDataHeaders(req)
           });
           if (apiResponse.ok) {
             const apiData = await apiResponse.json();
