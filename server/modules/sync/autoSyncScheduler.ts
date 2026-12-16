@@ -54,26 +54,6 @@ function classifyError(error: any): syncRepo.ConnectivityLogEntry['outcome'] {
   return 'unknown_error';
 }
 
-// ── Vessel code helper (mirrors SyncEngine.getVesselCode) ──
-
-const vesselCodeCache = new Map<string, string | null>();
-
-async function getVesselCode(vesselId: string): Promise<string | null> {
-  if (vesselCodeCache.has(vesselId)) return vesselCodeCache.get(vesselId)!;
-  try {
-    const pool = await getPool();
-    const result = await pool.query(
-      `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
-      [vesselId]
-    );
-    const code = result.rows[0]?.vessel_code || null;
-    vesselCodeCache.set(vesselId, code);
-    return code;
-  } catch {
-    return null;
-  }
-}
-
 // ═══════════════════════════════════════════════════════════════
 // Scheduler class
 // ═══════════════════════════════════════════════════════════════
@@ -352,7 +332,6 @@ export class SyncAutoScheduler {
       // ── Catch-up cycles ──
       if (maxCatchUpCycles <= 0) return;
 
-      const vesselCode = await getVesselCode(vesselId);
       // Drain condition covers BOTH directions: ship's unsynced (push) + shore's pending for this
       // vessel (pull). Without the pull term, office→ship large changes lagged across ticks.
       //
@@ -361,8 +340,8 @@ export class SyncAutoScheduler {
       // cap while every gather returns nothing — 20 pointless VSAT round-trips per tick. The
       // total is still what we REPORT (see finalRemaining below and /sync/status); it is just not
       // what we act on.
-      let remaining = await syncRepo.getDueFieldLogCount(instanceId, vesselId, vesselCode)
-        + await syncRepo.getShorePullRemainingCount(vesselId, instanceId, vesselCode);
+      let remaining = await syncRepo.getDueFieldLogCount(instanceId, vesselId)
+        + await syncRepo.getShorePullRemainingCount(vesselId, instanceId);
 
       while (remaining > 0 && cycleNumber < maxCatchUpCycles) {
         cycleNumber++;
@@ -377,15 +356,15 @@ export class SyncAutoScheduler {
         }
 
         // Re-check remaining (push + pull) — DUE count, same reasoning as above.
-        remaining = await syncRepo.getDueFieldLogCount(instanceId, vesselId, vesselCode)
-          + await syncRepo.getShorePullRemainingCount(vesselId, instanceId, vesselCode);
+        remaining = await syncRepo.getDueFieldLogCount(instanceId, vesselId)
+          + await syncRepo.getShorePullRemainingCount(vesselId, instanceId);
       }
 
       if (cycleNumber > 0) {
         // Report the TRUE TOTAL, not the due count — this line is how support learns a vessel is
         // carrying undelivered records. "0 due" with rows still held would read as all-clear.
-        const finalRemaining = await syncRepo.getUnsyncedFieldLogCount(instanceId, vesselId, vesselCode)
-          + await syncRepo.getShorePullRemainingCount(vesselId, instanceId, vesselCode);
+        const finalRemaining = await syncRepo.getUnsyncedFieldLogCount(instanceId, vesselId)
+          + await syncRepo.getShorePullRemainingCount(vesselId, instanceId);
         const heldBack = finalRemaining - remaining;
         console.log(
           `[AutoSync] Catch-up complete — ran ${cycleNumber} extra cycle(s), ${finalRemaining} records still unsynced` +

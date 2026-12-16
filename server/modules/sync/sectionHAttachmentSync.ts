@@ -37,7 +37,7 @@ export async function applySectionHAttachmentRows(pool: Pool, rows: any[], colum
       if (expectedVessel && row.vessel_id !== expectedVessel) throw new Error("Section H attachment is outside this synchronization vessel scope.");
       const parent = await conn.query(`SELECT e.ccruuid FROM component_class_regulatory e
         JOIN components c ON c.cuuid=e.component_id JOIN vessels v ON v.vuuid=c.vessel_id
-        WHERE e.ccruuid=$1 AND c.cuuid=$2 AND v.vuuid=$3 AND (e.vessel_code=v.code OR e.vessel_code=v.id)`,
+        WHERE e.ccruuid=$1 AND c.cuuid=$2 AND v.vuuid=$3 AND (e.vessel_code=v.code OR e.vessel_code=v.id OR e.vessel_code=v.vuuid)`,
       [row.class_regulatory_uuid, row.component_id, row.vessel_id]);
       if (!parent.rows.length) throw new Error("Section H attachment parent/vessel dependency is missing or inconsistent.");
       const old = await conn.query(`SELECT * FROM ${TABLE} WHERE ccrauuid=$1 FOR UPDATE`, [row.ccrauuid]);

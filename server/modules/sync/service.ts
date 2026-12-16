@@ -26,6 +26,9 @@ import { getFieldDisplayName } from './conflictReviewRepository';
 import { safeParseDate } from '../running-hours/utils/rhValidation';
 import type { PoolClient } from 'pg';
 import { shouldRetryUnknownSyncColumn } from './unknownColumnRetryPolicy';
+import { CLASS_REGULATORY_CAPABILITY } from './classRegulatorySync';
+import { SECTION_H_ATTACHMENT_TABLE } from '@shared/sectionHAttachments';
+import { SECTION_H_TABLE, SENT_VESSEL_CODE_TABLES, vesselCodeScopeValues } from './vesselScope';
 import {
   COMPLETED_DATE_SYNC_ERROR,
   ensureDateBeforeSyncedCompletedStatus,
@@ -34,30 +37,6 @@ import {
   isImmutableWorkOrderSnapshotField,
   shouldApplySyncedWorkOrderSnapshot,
 } from '../work-orders/utils/workOrderPartADates';
-
-// ═══════════════════════════════════════════════════════════════
-// HELPER — Vessel UUID ↔ vessel_code lookup
-// Some tables use vessel_code instead of vessel_id for scoping.
-// Sync queries pass vessel UUID (vuuid), so we need the code for those tables.
-// ═══════════════════════════════════════════════════════════════
-
-let vesselCodeCache = new Map<string, string | null>();
-
-async function getVesselCodeForUuid(vesselId: string): Promise<string | null> {
-  if (vesselCodeCache.has(vesselId)) return vesselCodeCache.get(vesselId)!;
-  try {
-    const pool = await getPool();
-    const result = await pool.query(
-      `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
-      [vesselId]
-    );
-    const code = result.rows[0]?.vessel_code || null;
-    vesselCodeCache.set(vesselId, code);
-    return code;
-  } catch {
-    return null;
-  }
-}
 
 // ═══════════════════════════════════════════════════════════════
 // 1. INITIATE
@@ -1083,10 +1062,8 @@ export async function preparePullData(
     );
   }
 
-  // Pre-resolve vessel_code for tables that use vessel_code scope
-  const vesselCode = await getVesselCodeForUuid(vesselId);
   const shoreInstanceId = process.env.SYNC_INSTANCE_ID || 'UNKNOWN';
-  syncDiag(`PREPARE-PULL START: vessel=${vesselId}, vesselCode=${vesselCode}, checkpoint=${lastCheckpoint ? lastCheckpoint.toISOString() : 'NONE'}, shoreInstanceId=${shoreInstanceId}`);
+  syncDiag(`PREPARE-PULL START: vessel=${vesselId}, checkpoint=${lastCheckpoint ? lastCheckpoint.toISOString() : 'NONE'}, shoreInstanceId=${shoreInstanceId}`);
 
   // Safety check: if shore's SYNC_INSTANCE_ID matches the ship's, shore's own logs
   // will be excluded by the instance_id != filter, causing 0 results silently.
@@ -1105,18 +1082,27 @@ export async function preparePullData(
     delete oneWayGather.tableMax['component_class_regulatory_attachments'];
     syncDiag('Section H attachments held pending: vessel must support section_h_attachments_v1 and migration 190. Other entities continue.');
   }
-  if (!capabilities?.includes('component_class_regulatory_uuid_v1') &&
-      oneWayRows.some(batch => batch.tableName === 'component_class_regulatory' && batch.rows.length > 0)) {
-    throw Object.assign(new Error('Section H synchronization is pending: upgrade, migrate and reconcile this vessel before retrying. No regulatory changes have been acknowledged.'), { statusCode: 409 });
+  // #815: Section H waits on its own. A vessel on an older build, an entry without its UUID or a failed lookup holds
+  // back Section H and its files only: nothing of them is sent and their positions do not move, so they are offered
+  // again on the next sync. Everything else continues.
+  let sectionHHeld = oneWayGather.sectionHHeld;
+  if (!sectionHHeld && !capabilities?.includes(CLASS_REGULATORY_CAPABILITY) &&
+      oneWayRows.some(batch => batch.tableName === SECTION_H_TABLE && batch.rows.length > 0)) {
+    sectionHHeld = 'this vessel must be upgraded first';
+  }
+  if (sectionHHeld) {
+    oneWayRows = oneWayRows.filter(batch => batch.tableName !== SECTION_H_TABLE && batch.tableName !== SECTION_H_ATTACHMENT_TABLE);
+    delete oneWayGather.tableMax[SECTION_H_TABLE];
+    delete oneWayGather.tableMax[SECTION_H_ATTACHMENT_TABLE];
+    syncDiag(`PREPARE-PULL SECTION H HELD: vessel=${vesselId} — ${sectionHHeld}. Positions not moved; other tables continue.`);
+    console.error(`[Sync Pull] Section H not sent to vessel ${vesselId}: ${sectionHHeld}. Other data continues.`);
   }
 
   // 2. Gather shore's BOTH_EDITABLE field logs (excluding ship's own changes)
-  //    Pass vesselCode so logs stored with vessel_code (instead of UUID) are also found
   const shoreFieldLogsRaw = await repo.getFieldLogsSinceCheckpoint(
     vesselId,
     lastCheckpoint,
-    shipInstanceId,
-    vesselCode
+    shipInstanceId
   );
   const defectReady = authenticatedDefectPeer && (await (await import('./defectFileReadiness')).defectReadiness(vesselId)).ready;
   const { filterDefectLogs } = await import('./defectMetadataCompatibility');
@@ -1157,7 +1143,7 @@ export async function preparePullData(
 
   // 3. Detect conflicts — ship pushed its field logs in step 2 (PUSH),
   //    now compare: did ship AND shore both change the same field on the same row?
-  const shipFieldLogsRaw = await repo.getUnsyncedFieldLogs(shipInstanceId, vesselId, vesselCode);
+  const shipFieldLogsRaw = await repo.getUnsyncedFieldLogs(shipInstanceId, vesselId);
   const shipFieldLogs = shipFieldLogsRaw.map(normalizeFieldLog);
 
   // Build lookup: tableName:rowUuid:fieldName → ship's log entry
@@ -1240,6 +1226,8 @@ export async function preparePullData(
   await repo.updateBatch(batchUuid, {
     recordsSent: nonConflictingLogs.length + oneWayRows.reduce((sum, t) => sum + t.rows.length, 0),
     conflictsFound: conflicts.length,
+    // Shown on this batch in the office Sync Dashboard.
+    ...(sectionHHeld ? { errorMessage: `Section H not sent: ${sectionHHeld}` } : {}),
   });
 
   const totalOneWayRows = oneWayRows.reduce((sum, t) => sum + t.rows.length, 0);
@@ -1399,9 +1387,6 @@ export async function completeSyncSession(
   const startedAt = batch.startedAt instanceof Date ? batch.startedAt : new Date(batch.startedAt);
   const durationMs = now.getTime() - startedAt.getTime();
 
-  // Pre-resolve vessel_code for dual-scope field log queries
-  const vesselCode = await getVesselCodeForUuid(vesselId);
-
   // 1. Mark all field logs sent in this session as synced
   //    - Shore's logs that were sent to ship
   syncDiag(`COMPLETE-SESSION: marking shore logs synced for vessel=${vesselId} checkpointBefore=${batch.checkpointBefore?.toISOString?.() || batch.checkpointBefore || 'NONE'} excludeInstance=${instanceId}`);
@@ -1409,7 +1394,6 @@ export async function completeSyncSession(
     vesselId,
     batch.checkpointBefore,
     instanceId, // exclude ship's own
-    vesselCode
   );
   const shoreLogs = shoreLogsRaw.map(normalizeFieldLog);
 
@@ -1447,7 +1431,7 @@ export async function completeSyncSession(
   }
 
   //    - Ship's logs that were received by shore
-  const shipLogsRaw = await repo.getUnsyncedFieldLogs(instanceId, vesselId, vesselCode);
+  const shipLogsRaw = await repo.getUnsyncedFieldLogs(instanceId, vesselId);
   const shipLogs = shipLogsRaw.map(normalizeFieldLog);
   syncDiag(`COMPLETE-SESSION: found ${shipLogs.length} ship logs to mark synced`);
   if (shipLogs.length > 0) {
@@ -1516,7 +1500,7 @@ export async function completeSyncSession(
 
   // Remaining office→ship backlog for this vessel (is_synced=false, instance != ship) AFTER this
   // session's mark-synced — lets the ship's drain loop know whether the pull direction is drained.
-  const remainingPull = await repo.getShorePullRemainingCount(vesselId, instanceId, vesselCode);
+  const remainingPull = await repo.getShorePullRemainingCount(vesselId, instanceId);
 
   return {
     completed: true,
@@ -1610,14 +1594,15 @@ async function gatherOneWayShoreRows(
    *  never to wall-clock now — which is what closes the silent LIMIT 5000 truncation:
    *  rows 5001+ used to be dropped while the watermark jumped past them for good. */
   tableMax: Record<string, string>;
+  /** #815: why Section H could not be gathered (plain text), or null. Its position is then not in tableMax. */
+  sectionHHeld: string | null;
 }> {
   const oneWayTables = getTablesByCategory('ONE_WAY_SHORE_TO_SHIP');
   const results: Array<{ tableName: string; rows: any[] }> = [];
   const tableMax: Record<string, string> = {};
   const pool = await getPool();
 
-  // Pre-resolve vessel_code for tables scoped by vessel_code instead of vessel_id (UUID)
-  const vesselCode = await getVesselCodeForUuid(vesselId);
+  let sectionHHeld: string | null = null;
 
   for (const config of oneWayTables) {
     try {
@@ -1642,24 +1627,24 @@ async function gatherOneWayShoreRows(
         }
       } else if (vesselCol) {
         // Vessel-scoped tables — use vessel_code or vessel_id depending on column type
-        const scopeValue = vesselCol === 'vessel_code' ? vesselCode : vesselId;
-        if (!scopeValue) {
-          // Not scopeable to this vessel ⇒ it has NOTHING to deliver here, so stamp a
+        if (vesselCol === 'vessel_code' && !SENT_VESSEL_CODE_TABLES.has(config.tableName)) {
+          // Never sent by normal sync (see vesselScope.ts), so it has NOTHING to deliver here. Stamp a
           // watermark rather than leaving a hole. A hole would make getConservativeFloor
           // return null forever, and the ship would then full-snapshot all ~52 tables on
           // every sync against an old shore — the exact 60s-504 path 148 exists to remove.
           // Only a table that THROWS stays unstamped: that is a real unknown and the
           // conservative null is the right answer there.
-          console.warn(`[Sync Pull] Skipping ${config.tableName}: no ${vesselCol} value for vessel ${vesselId}`);
           tableMax[config.tableName] = new Date().toISOString();
           continue;
         }
+        // A failed lookup throws: the table is then not stamped, so nothing is skipped.
+        const scopeValues = vesselCol === 'vessel_code' ? await vesselCodeScopeValues(pool, vesselId) : [vesselId];
         if (sinceForTable) {
-          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = $1 AND updated_at > $2 ORDER BY updated_at ASC LIMIT 5000`;
-          params.push(scopeValue, sinceForTable);
+          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = ANY($1) AND updated_at > $2 ORDER BY updated_at ASC LIMIT 5000`;
+          params.push(scopeValues, sinceForTable);
         } else {
-          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = $1 ORDER BY updated_at ASC LIMIT 5000`;
-          params.push(scopeValue);
+          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = ANY($1) ORDER BY updated_at ASC LIMIT 5000`;
+          params.push(scopeValues);
         }
       } else {
         // No vessel column and not global ⇒ this table can never be gathered for ANY
@@ -1669,9 +1654,8 @@ async function gatherOneWayShoreRows(
       }
 
       const result = await pool.query(query, params);
-      if (config.tableName === 'component_class_regulatory' &&
-          result.rows.some(row => !row.ccruuid)) {
-        throw new Error('Section H requires historical UUID reconciliation; no checkpoint has advanced.');
+      if (config.tableName === SECTION_H_TABLE && result.rows.some(row => !row.ccruuid)) {
+        throw new Error('an entry has no UUID and must be reconciled in the office');
       }
       if (result.rows.length > 0) {
         // Rows are ORDER BY updated_at ASC, so the LAST row carries the max we are
@@ -1700,12 +1684,15 @@ async function gatherOneWayShoreRows(
       // Best-effort: skip tables that don't exist yet or have schema issues.
       // NOTE: a table that throws records NO tableMax, so its watermark is not advanced
       // — a schema error can never step the checkpoint over rows it failed to read.
-      if (config.tableName === 'component_class_regulatory') throw err;
+      if (config.tableName === SECTION_H_TABLE) {
+        sectionHHeld = err.message || 'the entries could not be read';
+        continue;
+      }
       console.warn(`[Sync Pull] Skipping one-way table ${config.tableName}: ${err.message}`);
     }
   }
 
-  return { batches: results, tableMax };
+  return { batches: results, tableMax, sectionHHeld };
 }
 
 /** Convert camelCase to snake_case */
