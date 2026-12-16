@@ -56,18 +56,21 @@ export function verifiedSailerpDomain(req: Request): string | null {
 }
 
 /**
- * Route guard for Technical routes that fetch master data with the service
- * key: 401 without a valid SAILERP login, 403 when the request names another
- * client than the user's own (in ?domain= or in the body's domain).
+ * Route guard for Technical routes that fetch SAILERP master data: 401 without
+ * a valid SAILERP login. The company always comes from that login; whatever
+ * `domain` the browser sent (?domain= or body) is replaced by it, never
+ * compared. SAILERP keeps `domain` ENCRYPTED in localStorage and the screens
+ * send it as stored, so a comparison refuses every real user. Replacing it
+ * also means nobody can ask for another company's data.
  */
 export function requireSailerpDomain(source: "query" | "body") {
   return (req: Request, res: Response, next: NextFunction) => {
     const own = verifiedSailerpDomain(req);
     if (!own) return res.status(401).json({ error: "unauthorized", message: "Unauthorized" });
-    const raw = source === "query" ? req.query?.domain : req.body?.domain;
-    const asked = typeof raw === "string" ? raw.trim() : "";
-    if (asked && asked.toLowerCase() !== own.toLowerCase()) {
-      return res.status(403).json({ error: "forbidden", message: "Access denied" });
+    if (source === "query") {
+      req.query.domain = own;
+    } else {
+      req.body = { ...(req.body ?? {}), domain: own };
     }
     next();
   };
