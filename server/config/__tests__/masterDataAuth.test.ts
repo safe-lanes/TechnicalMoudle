@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import CryptoJS from "crypto-js";
 import jwt from "jsonwebtoken";
 import { masterDataHeaders, requireSailerpDomain, verifiedSailerpDomain } from "../masterDataAuth";
 
@@ -7,13 +8,17 @@ const SIGNING = `t-${Math.random()}`;
 const KEY = `k-${Math.random()}`;
 const login = (domain = "rsms") => `Bearer ${jwt.sign({ id: 33, domain }, SIGNING, { expiresIn: 60 })}`;
 
-function run(source: "query" | "body", req: any) {
+// What the screens really send: SAILERP stores `domain` AES-encrypted (JSON string inside).
+const asStoredBySailerp = (domain: string) => CryptoJS.AES.encrypt(JSON.stringify(domain), "test-only").toString();
+
+function run(source: "query" | "body", input: any) {
+  const req: any = { headers: {}, query: {}, body: {}, ...input };
   const res: any = { statusCode: 200, body: undefined };
   res.status = (c: number) => ((res.statusCode = c), res);
   res.json = (b: unknown) => ((res.body = b), res);
   const next = vi.fn();
-  requireSailerpDomain(source)({ headers: {}, query: {}, body: {}, ...req } as any, res, next);
-  return { res, next };
+  requireSailerpDomain(source)(req, res, next);
+  return { req, res, next };
 }
 
 describe("masterDataAuth (AST-81738)", () => {
@@ -54,14 +59,22 @@ describe("masterDataAuth (AST-81738)", () => {
     expect(run("query", { headers: { authorization: forged } }).res.statusCode).toBe(401);
   });
 
-  it("own client passes", () => {
-    const { next } = run("query", { headers: { authorization: login() }, query: { domain: "rsms" } });
-    expect(next).toHaveBeenCalled();
+  it("the encrypted domain the real screens send passes; the login's company is used", () => {
+    const sent = asStoredBySailerp("rsms");
+    expect(sent.startsWith("U2FsdGVkX1")).toBe(true);
+    const q = run("query", { headers: { authorization: login() }, query: { domain: sent } });
+    expect(q.next).toHaveBeenCalled();
+    expect(q.req.query.domain).toBe("rsms");
+    const b = run("body", { headers: { authorization: login() }, body: { domain: sent, other: 1 } });
+    expect(b.next).toHaveBeenCalled();
+    expect(b.req.body).toEqual({ domain: "rsms", other: 1 });
   });
 
-  it("another client -> 403 (query and body)", () => {
-    expect(run("query", { headers: { authorization: login() }, query: { domain: "kotc" } }).res.statusCode).toBe(403);
-    expect(run("body", { headers: { authorization: login() }, body: { domain: "kotc" } }).res.statusCode).toBe(403);
+  it("naming another company, or none, still gives only the login's own company", () => {
+    for (const domain of ["kotc", asStoredBySailerp("kotc"), undefined]) {
+      expect(run("query", { headers: { authorization: login() }, query: { domain } }).req.query.domain).toBe("rsms");
+      expect(run("body", { headers: { authorization: login() }, body: { domain } }).req.body.domain).toBe("rsms");
+    }
   });
 
   it("uses the domain the tenant middleware already verified", () => {
