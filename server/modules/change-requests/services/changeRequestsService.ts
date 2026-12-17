@@ -1,6 +1,7 @@
 import * as crRepo from '../repositories/changeRequestsRepository';
 import { validateReviewerRule, validateReviewerSelection } from '../../jobs/services/officeReviewerValidation';
 import { officeReviewerRoleRuidsSchema } from '@shared/officeReviewer';
+import { parseJobDeactivationPermitRequired } from '@shared/deactivationPermit';
 import { insertChangeRequestSchema, insertChangeRequestCommentSchema, insertChangeRequestAttachmentSchema } from '@shared/schema';
 import { getFieldDefinitions, getEditableFields, type TargetType } from '@shared/changeRequestFields';
 import { ValidationError, NotFoundError, ConflictError, ForbiddenError } from '../../shared/errors';
@@ -169,6 +170,13 @@ export async function createChangeRequest(body: any) {
         change.newValue = await validateReviewerSelection(change.newValue, job?.officeReviewerRoleRuids);
       }
       if (change.field === 'officeReviewerRule') change.newValue = validateReviewerRule(change.newValue);
+      if (change.field === 'deactivationPermitRequired') {
+        try {
+          change.newValue = parseJobDeactivationPermitRequired(change.newValue);
+        } catch (e: any) {
+          throw new ValidationError(e.message || 'Deactivation permit required must be "yes", "no", or empty');
+        }
+      }
     }
   }
   const validatedData = insertChangeRequestSchema.parse(body);
@@ -457,6 +465,12 @@ export async function approveChangeRequest(id: number, body: {
         override.approverNewValue = await validateReviewerSelection(override.approverNewValue, job.officeReviewerRoleRuids);
       } else if (override.field === 'officeReviewerRule') {
         override.approverNewValue = validateReviewerRule(override.approverNewValue);
+      } else if (override.field === 'deactivationPermitRequired') {
+        try {
+          override.approverNewValue = parseJobDeactivationPermitRequired(override.approverNewValue) ?? '';
+        } catch (e: any) {
+          throw new ValidationError(e.message || 'Deactivation permit required must be "yes", "no", or empty');
+        }
       } else if (typeof override.approverNewValue !== 'string') {
         throw new ValidationError('Scalar field overrides must be strings');
       }

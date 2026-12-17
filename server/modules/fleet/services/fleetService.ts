@@ -74,7 +74,12 @@ export async function getFleetJob(id: string) {
 }
 
 export async function createFleetJob(body: any) {
-  const validatedData = insertFleetJobsSchema.parse(body);
+  const { parseJobDeactivationPermitRequired } = await import('@shared/deactivationPermit');
+  const createInput = { ...body };
+  if (Object.prototype.hasOwnProperty.call(createInput, 'deactivationPermitRequired')) {
+    createInput.deactivationPermitRequired = parseJobDeactivationPermitRequired(createInput.deactivationPermitRequired);
+  }
+  const validatedData = insertFleetJobsSchema.parse(createInput);
   return repo.createFleetJob(validatedData);
 }
 
@@ -130,6 +135,15 @@ export async function updateFleetJob(id: string, body: any) {
         continue;
       }
       sanitizedData[field] = val;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, 'deactivationPermitRequired')) {
+    const { parseJobDeactivationPermitRequired } = await import('@shared/deactivationPermit');
+    try {
+      sanitizedData.deactivationPermitRequired = parseJobDeactivationPermitRequired(body.deactivationPermitRequired);
+    } catch (e: any) {
+      errors.push(e.message || 'deactivationPermitRequired must be "yes", "no", or null');
     }
   }
 

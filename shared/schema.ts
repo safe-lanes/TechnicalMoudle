@@ -1,4 +1,5 @@
 import { officeReviewerRoleRuidsSchema, officeReviewerRuleSchema } from "./officeReviewer";
+import type { DeactivationPermitConfig } from "./deactivationPermit";
 
 import { pgTable, text, integer, boolean, timestamp, decimal, index, uniqueIndex, json, jsonb, numeric, primaryKey, unique, pgEnum, serial, check } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -1286,6 +1287,8 @@ export const jobs = pgTable("jobs", {
   officeReviewerRoleRuids: jsonb("office_reviewer_role_ruids").$type<string[]>().default([]),
   // Migration 196: 'any' = Any one (OR, default), 'all' = All (AND). See shared/officeReviewer.ts.
   officeReviewerRule: text("office_reviewer_rule").notNull().default("any"),
+  // Migration 204: 'yes' | 'no' | null (not answered). See shared/deactivationPermit.ts.
+  deactivationPermitRequired: text("deactivation_permit_required"),
   department: text("department"),
   
   // Template data (Part A)
@@ -1464,6 +1467,10 @@ export const workOrders = pgTable("work_orders", {
   // Migration 197: the WO's own copy of its Job's Office Reviewer roles + rule, taken when the WO
   // is generated. NULL = none (generated before this change, or the Job had no roles then).
   officeReviewConfig: jsonb("office_review_config").$type<{ roles: string[]; rule: "any" | "all" } | null>(),
+  // Migration 204: Critical Equipment Deactivation Permit snapshot & crew out-of-service answers.
+  deactivationPermitConfig: jsonb("deactivation_permit_config").$type<DeactivationPermitConfig | null>(),
+  takesOutOfService: text("takes_out_of_service"), // 'yes' | 'no' | 'already' | null
+  estimatedOutOfServiceHours: decimal("estimated_out_of_service_hours", { precision: 8, scale: 2 }),
   // RH accuracy (migration 139): date the Current Reading was taken (ISO string);
   // threads into the RH module's dateUpdated → last_updated/audit reflect the
   // actual reading date, not the WO completion date.
@@ -1559,6 +1566,8 @@ export const insertWorkOrderSchema = createInsertSchema(workOrders).omit({
   updatedAt: true,
   // Migration 186: set by the server from the Job when the WO is generated; never from a payload.
   officeReviewConfig: true,
+  // Migration 204: set by the server from Component + Job when the WO is generated; never from a payload.
+  deactivationPermitConfig: true,
 }).extend({
   // Make workOrderNo optional since backend auto-generates it for unplanned WOs
   workOrderNo: z.string().optional(),
@@ -2964,6 +2973,10 @@ export const companyApprovalSettings = pgTable("company_approval_settings", {
   // Approval EMAIL on/off (mig 172, 04-Sep-2026). In-app notifications unaffected; a
   // missing row reads as TRUE (ON) so no seed is needed. Default TRUE = unchanged behaviour.
   approvalEmailEnabled: boolean("approval_email_enabled").notNull().default(true),
+  // Migration 204: Critical Equipment Deactivation Permit settings (company-wide, synced shore → ship).
+  deactivationPermitEnabled: boolean("deactivation_permit_enabled").notNull().default(false),
+  deactivationThresholdEnabled: boolean("deactivation_threshold_enabled").notNull().default(false),
+  deactivationThresholdHours: decimal("deactivation_threshold_hours", { precision: 8, scale: 2 }),
   updatedBy: text("updated_by"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: updatedAtColumn(),
@@ -2972,6 +2985,24 @@ export const companyApprovalSettings = pgTable("company_approval_settings", {
 });
 
 export type CompanyApprovalSettings = typeof companyApprovalSettings.$inferSelect;
+
+// Migration 204: Global company checklist items for Critical Equipment Deactivation Permits (ONE_WAY shore → ship).
+export const deactivationPermitChecklistItems = pgTable("deactivation_permit_checklist_items", {
+  id: integer("id").primaryKey().generatedByDefaultAsIdentity(),
+  dpcuuid: text("dpcuuid").notNull().unique().default(sql`gen_random_uuid()::text`),
+  itemText: text("item_text").notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: updatedAtColumn(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+});
+
+export type DeactivationPermitChecklistItem = typeof deactivationPermitChecklistItems.$inferSelect;
+export type InsertDeactivationPermitChecklistItem = typeof deactivationPermitChecklistItems.$inferInsert;
 
 // Shore-side Defects approval-routing settings. This table is intentionally
 // instance-local (NO_SYNC handover tracked separately); the ship never classifies
@@ -3108,6 +3139,7 @@ export const fleetJobs = pgTable("fleet_jobs", {
   assignedTo: text("assigned_to").notNull(),
   approver: text("approver").notNull(),
   level2ReviewerRankId: text("level2_reviewer_rank_id"), // Optional second-stage reviewer rank (Level 2 Office Review)
+  deactivationPermitRequired: text("deactivation_permit_required"), // Migration 204: 'yes' | 'no' | null
   jobPriority: text("job_priority").notNull(),
   classRelated: text("class_related").notNull(),
   briefWorkDescription: text("brief_work_description").notNull(),

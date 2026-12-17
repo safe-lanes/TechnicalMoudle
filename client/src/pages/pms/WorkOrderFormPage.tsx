@@ -93,6 +93,7 @@ import { getLowerRunningHoursWarning, RunningHoursUpdateError } from "./runningH
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 import { AddJobDepartmentSelect } from "@/components/pms/AddJobDepartmentSelect";
 import { normalizeWorkOrderOfficeReviewConfig, officeReviewerRuleLabel } from "@shared/officeReviewer";
+import { WorkOrderOutOfServiceQuestion } from "@/components/WorkOrderOutOfServiceQuestion";
 
 export interface HistoryWorkOrderPayload {
   template: WorkOrder;
@@ -547,6 +548,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
   // 8-Dec-2026: while the before-work forms still lock the work, the save is refused by the server with the reason;
   // the "Overdue Completion" notice must not appear before that refusal (tester finding).
   const [woFormGate, setWoFormGate] = useState<{ workAllowed: boolean; workLockReason: string | null }>({ workAllowed: true, workLockReason: null });
+  const [unplannedOutOfService, setUnplannedOutOfService] = useState<{ takesOutOfService: string | null; estimatedOutOfServiceHours: string | null }>({ takesOutOfService: null, estimatedOutOfServiceHours: null });
   const [woDocuments, setWoDocuments] = useState<Array<{id: string, workOrderId: string, documentType: string, fileName: string, fileKey: string, fileType: string, fileSize: number, uploadedBy: string, uploadedAt: string}>>([]);
   const [previewDoc, setPreviewDoc] = useState<{id: string, fileName: string, fileType: string, fileSize?: number, fetchUrl?: string} | null>(null);
   // Pending attachments (Unplanned WO create): files queued BEFORE a WO id exists, then flushed at
@@ -3509,6 +3511,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       department: templateData.department || '',
       criticality: templateData.criticality || '',
       isActive: templateData.isActive === 'Yes',
+      ...(unplannedOutOfService.takesOutOfService ? {
+        takesOutOfService: unplannedOutOfService.takesOutOfService,
+        estimatedOutOfServiceHours:
+          unplannedOutOfService.takesOutOfService === 'yes' ? unplannedOutOfService.estimatedOutOfServiceHours : null,
+      } : {}),
       status: 'Draft',
       briefWorkDescription: templateData.briefWorkDescription || '',
       safetyRequirements: {
@@ -3820,6 +3827,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
       department: templateData.department || '',
       criticality: templateData.criticality || '',
       isActive: templateData.isActive === 'Yes',
+      ...(unplannedOutOfService.takesOutOfService ? {
+        takesOutOfService: unplannedOutOfService.takesOutOfService,
+        estimatedOutOfServiceHours:
+          unplannedOutOfService.takesOutOfService === 'yes' ? unplannedOutOfService.estimatedOutOfServiceHours : null,
+      } : {}),
       status: woStatus,
       briefWorkDescription: templateData.briefWorkDescription,
       safetyRequirements: {
@@ -5072,7 +5084,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                   <Select
                     value={templateData.criticality}
                     onValueChange={(value) => handleTemplateChange('criticality', value)}
-                    disabled={isPartAReadOnly}
+                    disabled={isPartAReadOnly || isUnplannedCreate || workOrderType === 'Unplanned'}
                   >
                     <SelectTrigger className="text-sm" data-testid="WOF.A1.31">
                       <SelectValue placeholder="Select criticality" />
@@ -5103,6 +5115,28 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                 </div>
                 )}
               </div>
+
+              {!isNewJobCreation && (
+                <WorkOrderOutOfServiceQuestion
+                  workOrderId={workOrderId}
+                  workOrderType={isUnplannedCreate ? 'Unplanned' : workOrderType}
+                  status={currentWorkOrderStatus}
+                  deactivationPermitConfig={(workOrderContext as any)?.workOrder?.deactivationPermitConfig ?? null}
+                  isUnplannedCreate={isUnplannedCreate}
+                  unplannedComponentCritical={templateData.criticality === 'Yes'}
+                  takesOutOfService={
+                    isUnplannedCreate
+                      ? unplannedOutOfService.takesOutOfService
+                      : ((workOrderContext as any)?.workOrder?.takesOutOfService ?? null)
+                  }
+                  estimatedOutOfServiceHours={
+                    isUnplannedCreate
+                      ? unplannedOutOfService.estimatedOutOfServiceHours
+                      : ((workOrderContext as any)?.workOrder?.estimatedOutOfServiceHours ?? null)
+                  }
+                  onLocalChange={isUnplannedCreate ? setUnplannedOutOfService : undefined}
+                />
+              )}
 
               <div className="space-y-2">
                 <Label className="text-sm text-[#8798ad]" data-testid="WOF.A1.34"><Marker id="WOF.A1.34" />Brief Work Description</Label>

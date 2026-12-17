@@ -43,6 +43,8 @@ import JobSafetyRequirementsEditor from "@/components/pms/JobSafetyRequirementsE
 import { buildJobSafetyUpdate, type JobSafetyDraft } from "@/lib/jobSafetyRequirements";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 import { officeReviewerRuleLabel, vesselRolesInSelection } from "@shared/officeReviewer";
+import { jobDeactivationPermitLabel } from "@shared/deactivationPermit";
+import { useDeactivationPermitSettings } from "@/hooks/useDeactivationPermitSettings";
 
 const ReadOnlyField: React.FC<{ label: string; value: string | undefined; labelMarker?: string; valueMarker?: string; type?: "text" | "select" | "textarea"; displayValue?: string }> = ({ label, value, labelMarker, valueMarker, type = "text", displayValue }) => (
   <div className="space-y-2">
@@ -240,6 +242,9 @@ const JobsFormPage: React.FC = () => {
 
   const [legacyOfficeReview, setLegacyOfficeReview] = useState(false);
 
+  const { data: deactivationPermitSettings } = useDeactivationPermitSettings();
+  const [hasCriticalComponent, setHasCriticalComponent] = useState(false);
+
   const [templateData, setTemplateData] = useState({
     woTitle: "",
     component: "",
@@ -255,6 +260,7 @@ const JobsFormPage: React.FC = () => {
     approver: "",
     officeReviewerRoleRuids: [] as string[],
     officeReviewerRule: "any",
+    deactivationPermitRequired: "",
     jobPriority: "Medium",
     classRelated: "No",
     department: "",
@@ -342,6 +348,7 @@ const JobsFormPage: React.FC = () => {
         );
         const legacyRank = (context.templateData as { level2ReviewerRankId?: unknown }).level2ReviewerRankId;
         setLegacyOfficeReview(typeof legacyRank === "string" && legacyRank.trim() !== "");
+        setHasCriticalComponent(Boolean((context.templateData as { hasCriticalComponent?: unknown }).hasCriticalComponent));
         const newTemplateData = {
           ...templateDataFromContext,
           woTitle: context.templateData.woTitle || context.templateData.jobTitle || '',
@@ -355,7 +362,8 @@ const JobsFormPage: React.FC = () => {
           nextDueReading: context.templateData.nextDueRH || '',
           briefWorkDescription: context.templateData.briefWorkDescription || context.templateData.jobDescription || '',
           officeReviewerRoleRuids: normalizeOfficeReviewerRoleRuids(context.templateData.officeReviewerRoleRuids),
-          officeReviewerRule: context.templateData.officeReviewerRule === 'all' ? 'all' : 'any'
+          officeReviewerRule: context.templateData.officeReviewerRule === 'all' ? 'all' : 'any',
+          deactivationPermitRequired: (context.templateData as { deactivationPermitRequired?: string | null }).deactivationPermitRequired ?? ''
         };
         
         setTemplateData(prev => ({
@@ -396,7 +404,7 @@ const JobsFormPage: React.FC = () => {
 
   const getChangedFields = (): string[] => {
     const changedFields: string[] = [];
-    const fieldsToCheck = ['woTitle', 'woTemplateCode', 'assignedTo', 'approver', 'officeReviewerRule', 'jobPriority', 'classRelated', 'briefWorkDescription', 'frequencyValue', 'frequencyUnit', 'intervalRunningHour', 'maintenanceBasis', 'taskType', 'isActive', 'department', 'criticality'];
+    const fieldsToCheck = ['woTitle', 'woTemplateCode', 'assignedTo', 'approver', 'officeReviewerRule', 'deactivationPermitRequired', 'jobPriority', 'classRelated', 'briefWorkDescription', 'frequencyValue', 'frequencyUnit', 'intervalRunningHour', 'maintenanceBasis', 'taskType', 'isActive', 'department', 'criticality'];
     
     for (const field of fieldsToCheck) {
       if (templateData[field as keyof typeof templateData] !== originalData[field]) {
@@ -560,6 +568,9 @@ const JobsFormPage: React.FC = () => {
       }
       if (templateData.officeReviewerRule !== originalData.officeReviewerRule) {
         updatePayload.officeReviewerRule = templateData.officeReviewerRule;
+      }
+      if (templateData.deactivationPermitRequired !== originalData.deactivationPermitRequired) {
+        updatePayload.deactivationPermitRequired = templateData.deactivationPermitRequired || null;
       }
       if (templateData.jobPriority !== originalData.jobPriority) {
         updatePayload.jobPriority = templateData.jobPriority;
@@ -1492,6 +1503,26 @@ const JobsFormPage: React.FC = () => {
                     <p className="col-span-full -mt-2 text-xs text-amber-700" data-testid="jobs-office-review-legacy-note">
                       Office review is ON for this Job (from the old "Reviewer Rank" setting). Selecting Office Reviewer roles replaces it.
                     </p>
+                  )}
+                  {deactivationPermitSettings?.enabled && hasCriticalComponent && (
+                    <EditableField
+                      label="Deactivation permit required for maintenance"
+                      field="deactivationPermitRequired"
+                      value={templateData.deactivationPermitRequired || '__blank__'}
+                      originalValue={originalData.deactivationPermitRequired || '__blank__'}
+                      onChange={(field, val) => handleFieldChange(field, val === '__blank__' ? '' : val)}
+                      isModifyMode={isModifyMode}
+                      isEditMode={isEditMode}
+                      type="select"
+                      options={[
+                        { value: '__blank__', label: 'Not set (ask crew)' },
+                        { value: 'yes', label: 'Yes' },
+                        { value: 'no', label: 'No' },
+                      ]}
+                      displayValue={jobDeactivationPermitLabel(templateData.deactivationPermitRequired)}
+                      labelMarker="JF.A1.DP.1"
+                      valueMarker="JF.A1.DP.2"
+                    />
                   )}
                   <EditableField 
                     label="Job Priority" 

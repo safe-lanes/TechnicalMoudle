@@ -453,9 +453,16 @@ const COLUMN_MAPPINGS: { [key: string]: { [variant: string]: string } } = {
     'office reviewer rule': 'Office Reviewer Rule',
     'officereviewerrule': 'Office Reviewer Rule',
     'office_reviewer_rule': 'Office Reviewer Rule',
-    'approval rule': 'Office Reviewer Rule'
+    'approval rule': 'Office Reviewer Rule',
+    // Deactivation Permit (mig 204)
+    'deactivation permit required': 'Deactivation Permit Required',
+    'deactivationpermitrequired': 'Deactivation Permit Required',
+    'deactivation_permit_required': 'Deactivation Permit Required'
   },
   'fleet-jobs': {
+    'deactivation permit required': 'Deactivation Permit Required',
+    'deactivationpermitrequired': 'Deactivation Permit Required',
+    'deactivation_permit_required': 'Deactivation Permit Required',
     'jobcode': 'Job Code',
     'job_code': 'Job Code',
     'job code': 'Job Code',

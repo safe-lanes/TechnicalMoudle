@@ -924,6 +924,7 @@ export async function copyVessel(body: any) {
           briefWorkDescription: job.briefWorkDescription,
           jobDescription: job.jobDescription,
           approver: job.approver,
+          deactivationPermitRequired: job.deactivationPermitRequired ?? null,
           department: job.department,
           requiredSpareParts: job.requiredSpareParts,
           requiredTools: job.requiredTools,

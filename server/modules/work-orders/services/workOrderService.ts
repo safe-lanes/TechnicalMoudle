@@ -16,6 +16,10 @@ import type { PostgresStorage } from '../../../postgresStorage';
 import { plannerDates, jobs } from '@shared/schema';
 import { eq } from 'drizzle-orm';
 import { logFieldChanges } from '../../sync';
+import {
+  isWorkOrderSubmittedForPermitQuestions,
+  takesOutOfServiceSchema,
+} from '@shared/deactivationPermit';
 import { extractJobNoFromWorkOrderNo } from '../../../utils/workOrderStatus';
 import { classifyApprovalTransition } from '../utils/approvalTransition';
 import { requiresWoCompletionRh } from '@shared/workOrders/woCompletionRhRequirement';
@@ -1014,6 +1018,44 @@ export async function createWorkOrder(body: any) {
     }
   }
 
+  // Migration 204: Unplanned Work Orders always derive Criticality from the component on that vessel;
+  // any value sent in the request is ignored.
+  if ((workOrderData.workOrderType ?? '').trim().toLowerCase() === 'unplanned' && workOrderData.vesselId && workOrderData.componentCode) {
+    try {
+      const vesselComps = await repo.findComponents(workOrderData.vesselId);
+      const matched = vesselComps.find((c: any) => c.componentCode === workOrderData.componentCode);
+      if (matched) {
+        workOrderData = { ...workOrderData, criticality: matched.critical ? 'Yes' : 'No' };
+      }
+    } catch {
+      // Non-fatal: do not block WO creation if lookup fails
+    }
+  }
+
+  // Migration 204: Validate & normalize out-of-service answers on creation
+  if (
+    Object.prototype.hasOwnProperty.call(workOrderData, 'takesOutOfService') ||
+    Object.prototype.hasOwnProperty.call(workOrderData, 'estimatedOutOfServiceHours')
+  ) {
+    const rawAns = workOrderData.takesOutOfService === '' ? null : (workOrderData.takesOutOfService ?? null);
+    const parsedAns = takesOutOfServiceSchema.safeParse(rawAns);
+    if (!parsedAns.success) {
+      throw new ValidationError('Takes equipment out of service must be "yes", "no", "already", or empty.');
+    }
+    workOrderData.takesOutOfService = parsedAns.data;
+    if (parsedAns.data !== 'yes') {
+      workOrderData.estimatedOutOfServiceHours = null;
+    } else if (workOrderData.estimatedOutOfServiceHours !== null && workOrderData.estimatedOutOfServiceHours !== undefined && workOrderData.estimatedOutOfServiceHours !== '') {
+      const hoursNum = Number(workOrderData.estimatedOutOfServiceHours);
+      if (!Number.isFinite(hoursNum) || hoursNum <= 0) {
+        throw new ValidationError('Estimated duration (hours) must be greater than 0.');
+      }
+      workOrderData.estimatedOutOfServiceHours = hoursNum.toFixed(2);
+    } else {
+      workOrderData.estimatedOutOfServiceHours = null;
+    }
+  }
+
   workOrderData = await applyAssignmentSync({ ...workOrderData });
 
   ensureCompletedWorkOrderDate(null, workOrderData);
@@ -1137,6 +1179,54 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
   if (existingWO.status === 'Pending Approval' && body.approvalAction === 'approved' && existingWO.wouuid) {
     const { assertVesselApproverMayApprove } = await import('../../form-library/services/workOrderFormApprovalService');
     await assertVesselApproverMayApprove(existingWO.wouuid);
+  }
+
+  // Migration 204: Out-of-service answers are editable until the Work Order is submitted;
+  // after submission they are read-only on the server.
+  if (
+    Object.prototype.hasOwnProperty.call(body, 'takesOutOfService') ||
+    Object.prototype.hasOwnProperty.call(body, 'estimatedOutOfServiceHours')
+  ) {
+    const nextRawAns = Object.prototype.hasOwnProperty.call(body, 'takesOutOfService')
+      ? (body.takesOutOfService === '' ? null : (body.takesOutOfService ?? null))
+      : ((existingWO as any).takesOutOfService ?? null);
+    const parsedAns = takesOutOfServiceSchema.safeParse(nextRawAns);
+    if (!parsedAns.success) {
+      throw new ValidationError('Takes equipment out of service must be "yes", "no", "already", or empty.');
+    }
+    const nextAns = parsedAns.data;
+    let nextHours: string | null;
+    if (nextAns !== 'yes') {
+      nextHours = null;
+    } else if (Object.prototype.hasOwnProperty.call(body, 'estimatedOutOfServiceHours')) {
+      const rawH = body.estimatedOutOfServiceHours;
+      if (rawH === null || rawH === undefined || rawH === '') {
+        nextHours = null;
+      } else {
+        const hoursNum = Number(rawH);
+        if (!Number.isFinite(hoursNum) || hoursNum <= 0) {
+          throw new ValidationError('Estimated duration (hours) must be greater than 0.');
+        }
+        nextHours = hoursNum.toFixed(2);
+      }
+    } else {
+      nextHours = (existingWO as any).estimatedOutOfServiceHours ?? null;
+    }
+
+    const prevAns = (existingWO as any).takesOutOfService ?? null;
+    const prevHoursNum = (existingWO as any).estimatedOutOfServiceHours != null ? Number((existingWO as any).estimatedOutOfServiceHours) : null;
+    const nextHoursNum = nextHours != null ? Number(nextHours) : null;
+    const changed = nextAns !== prevAns || prevHoursNum !== nextHoursNum;
+
+    if (changed && isWorkOrderSubmittedForPermitQuestions(existingWO.status)) {
+      throw new ValidationError(
+        'Out-of-service answers cannot be changed after the work order has been submitted.',
+        { code: 'WO_OUT_OF_SERVICE_LOCKED' },
+      );
+    }
+
+    body.takesOutOfService = nextAns;
+    body.estimatedOutOfServiceHours = nextHours;
   }
 
   const { findAttemptedWorkOrderSnapshotFields } = await import('../utils/workOrderPartADates');

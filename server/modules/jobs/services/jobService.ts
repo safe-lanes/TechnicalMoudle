@@ -1,5 +1,6 @@
 import { validateReviewerRule, validateReviewerSelection } from './officeReviewerValidation';
 import { officeReviewerRoleRuidsSchema } from '@shared/officeReviewer';
+import { parseJobDeactivationPermitRequired } from '@shared/deactivationPermit';
 import * as repo from '../repositories/jobRepository';
 import { isVisibleMaintenanceHistory } from '@shared/workOrders/maintenanceHistoryVisibility';
 import { NotFoundError, ValidationError, ForbiddenError } from '../../shared/errors';
@@ -108,6 +109,13 @@ export async function createJob(body: any) {
   // 19-Nov-2026: Approval rule of the Office Reviewer roles (Any one / All); absent = Any one.
   if (createInput.officeReviewerRule != null) createInput.officeReviewerRule = validateReviewerRule(createInput.officeReviewerRule);
   else delete createInput.officeReviewerRule;
+  if (Object.prototype.hasOwnProperty.call(createInput, 'deactivationPermitRequired')) {
+    try {
+      createInput.deactivationPermitRequired = parseJobDeactivationPermitRequired(createInput.deactivationPermitRequired);
+    } catch (e: any) {
+      throw new ValidationError(e.message || 'Deactivation permit required must be "yes", "no", or null');
+    }
+  }
   if (!Object.prototype.hasOwnProperty.call(createInput, 'lastDoneDate')) {
     if (Object.prototype.hasOwnProperty.call(createInput, 'lastCompletedDate')) {
       createInput.lastDoneDate = createInput.lastCompletedDate;
@@ -305,6 +313,13 @@ export async function updateJob(id: string, body: any) {
   }
   if (Object.prototype.hasOwnProperty.call(updateData, 'officeReviewerRule')) {
     updateData.officeReviewerRule = validateReviewerRule(updateData.officeReviewerRule);
+  }
+  if (Object.prototype.hasOwnProperty.call(updateData, 'deactivationPermitRequired')) {
+    try {
+      updateData.deactivationPermitRequired = parseJobDeactivationPermitRequired(updateData.deactivationPermitRequired);
+    } catch (e: any) {
+      throw new ValidationError(e.message || 'Deactivation permit required must be "yes", "no", or null');
+    }
   }
   if (!Object.prototype.hasOwnProperty.call(updateData, 'lastDoneDate')) {
     if (Object.prototype.hasOwnProperty.call(updateData, 'lastCompletedDate')) {

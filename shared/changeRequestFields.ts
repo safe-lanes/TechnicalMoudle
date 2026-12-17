@@ -44,6 +44,7 @@ export const COMPONENT_FIELDS: FieldDefinition[] = [
 export const JOB_FIELDS: FieldDefinition[] = [
   { columnName: 'officeReviewerRoleRuids', displayName: 'Office Reviewer', type: 'json', editable: true },
   { columnName: 'officeReviewerRule', displayName: 'Office Reviewer Approval Rule', type: 'select', editable: true, options: ['any', 'all'] },
+  { columnName: 'deactivationPermitRequired', displayName: 'Deactivation Permit Required', type: 'select', editable: true, options: ['yes', 'no', ''] },
   { columnName: 'jobTitle', displayName: 'Job Title', type: 'text', editable: true },
   { columnName: 'jobNo', displayName: 'Job Number', type: 'text', editable: false },
   { columnName: 'assignedTo', displayName: 'Assigned To', type: 'text', editable: true },

@@ -15,6 +15,7 @@ import {
 } from '../shared/officeReviewer';
 import { eq, and, desc, sql, inArray, or, ilike, asc, gte, lte, lt, gt, isNull, not, getTableColumns } from 'drizzle-orm';
 import { officeReviewConfigFromJob } from '@shared/officeReviewer';
+import { normalizeJobDeactivationPermitRequired, type DeactivationPermitConfig } from '@shared/deactivationPermit';
 import { planRoleMenuPermissionSave } from '@shared/accessControlPolicy';
 import { masterUsers } from '@shared/schema'; // 28-Oct-2026: Work Instructions "who" names (getMasterUserNamesByIds)
 import { levelsMatch } from '@shared/approvals/level';
@@ -3659,6 +3660,39 @@ export class PostgresStorage {
   }
 
   /**
+   * Migration 204: the WO's own copy of its component's Critical flag + Job's deactivation permit setting.
+   * Always worked out on the server; any value in the request is ignored. Switch off or fleet WO → null.
+   * Never blocks WO creation: a failed lookup is logged and returns null.
+   */
+  private async deactivationPermitConfigForNewWorkOrder(db: any, wo: InsertWorkOrder): Promise<DeactivationPermitConfig | null> {
+    if (wo.dataScope === 'fleet' || !wo.vesselId || !wo.componentCode) return null;
+    try {
+      const settings = (await db.select({ enabled: companyApprovalSettings.deactivationPermitEnabled })
+        .from(companyApprovalSettings).limit(1))[0];
+      if (!settings?.enabled) return null;
+
+      const comp = (await db.select({ critical: components.critical })
+        .from(components)
+        .where(and(eq(components.vesselId, wo.vesselId), eq(components.componentCode, wo.componentCode)))
+        .limit(1))[0];
+      if (!comp) return null;
+
+      const isUnplanned = (wo.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
+      let jobSetting: 'yes' | 'no' | 'blank' = 'blank';
+      if (!isUnplanned && wo.jobId) {
+        const job = (await db.select({ deactivationPermitRequired: jobs.deactivationPermitRequired })
+          .from(jobs).where(or(eq(jobs.juuid, wo.jobId), eq(jobs.id, wo.jobId))).limit(1))[0];
+        jobSetting = normalizeJobDeactivationPermitRequired(job?.deactivationPermitRequired) ?? 'blank';
+      }
+
+      return { critical: Boolean(comp.critical), jobSetting };
+    } catch (e) {
+      console.error(`[work-orders] could not copy deactivation permit config to new work order (vessel ${wo.vesselId}, component ${wo.componentCode}):`, e);
+      return null;
+    }
+  }
+
+  /**
    * Migration 200: a new work order takes its OWN list of forms from the Job's forms (job_form_requirements) at the
    * moment it is generated, whoever generates it (vessel daily scan, office Generate Now, manual, bulk). A later
    * change on the Job affects only work orders generated afterwards. Each form starts Blank (no file of its own:
@@ -3698,6 +3732,7 @@ export class PostgresStorage {
       wouuid: randomUUID(),
       dataScope: wo.dataScope || 'vessel',
       officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
+      deactivationPermitConfig: await this.deactivationPermitConfigForNewWorkOrder(db, wo),
     }).returning();
     await this.copyJobFormsToNewWorkOrder(db, result[0]);
     return result[0];
@@ -3724,6 +3759,8 @@ export class PostgresStorage {
     // Migration 197: the WO's copy of the Office Reviewer roles is set once, when the WO is
     // generated. It is never changed by an update (not from the form, not from a service).
     delete (sanitizedData as { officeReviewConfig?: unknown }).officeReviewConfig;
+    // Migration 204: the WO's deactivation permit config snapshot is set once on creation.
+    delete (sanitizedData as { deactivationPermitConfig?: unknown }).deactivationPermitConfig;
     for (const field of getWorkOrderNumericFields()) {
       if (field in sanitizedData && (sanitizedData as any)[field] === '') {
         (sanitizedData as any)[field] = null;
@@ -3759,6 +3796,7 @@ export class PostgresStorage {
         wouuid: randomUUID(),
         dataScope: wo.dataScope || 'vessel',
         officeReviewConfig: await this.officeReviewConfigForNewWorkOrder(db, wo),
+        deactivationPermitConfig: await this.deactivationPermitConfigForNewWorkOrder(db, wo),
       }).returning();
       await this.copyJobFormsToNewWorkOrder(db, result[0]);
       results.push(result[0]);

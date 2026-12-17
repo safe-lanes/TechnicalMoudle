@@ -1988,6 +1988,19 @@ export async function validateData(
         const reviewers = await resolveOfficeReviewerCells(row['Office Reviewer'], row['Office Reviewer Rule']);
         if (reviewers.error) errors.push(`Row ${rowNum}: ${reviewers.error}`);
       }
+
+      // Deactivation Permit Required (mig 204): Yes, No, or empty (optional; absent column allowed).
+      {
+        const rawDeact = row['Deactivation Permit Required'];
+        if (rawDeact !== undefined && rawDeact !== null && String(rawDeact).trim() !== '') {
+          const lower = String(rawDeact).trim().toLowerCase();
+          if (lower !== 'yes' && lower !== 'no') {
+            errors.push(`Row ${rowNum}: Deactivation Permit Required must be "Yes", "No", or empty (got "${String(rawDeact).trim()}")`);
+          } else {
+            normalized['Deactivation Permit Required'] = lower === 'yes' ? 'Yes' : 'No';
+          }
+        }
+      }
       
     } else if (type === 'makers') {
       // Validate makers - matches maker_list database schema (makerCode, makerName, address, isActive)

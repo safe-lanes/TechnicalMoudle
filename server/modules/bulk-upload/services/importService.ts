@@ -2271,6 +2271,26 @@ export async function performImport(
       if (officeReviewers.roles) jobData.officeReviewerRoleRuids = officeReviewers.roles;
       if (officeReviewers.rule) jobData.officeReviewerRule = officeReviewers.rule;
 
+      // Deactivation Permit Required (mig 204): Yes / No / empty.
+      // An older file without the column (or blank cell) does not touch jobData, preserving saved values.
+      {
+        const rawDeact = row['Deactivation Permit Required'];
+        if (rawDeact !== undefined && rawDeact !== null && String(rawDeact).trim() !== '') {
+          const lower = String(rawDeact).trim().toLowerCase();
+          if (lower !== 'yes' && lower !== 'no') {
+            result.skipped++;
+            result.rowResults.push({
+              rowNumber: _jobRowNum,
+              primaryIdentifier: jobData.jobNo,
+              action: 'failed',
+              error: `Deactivation Permit Required must be "Yes", "No", or empty (got "${String(rawDeact).trim()}")`,
+            });
+            continue;
+          }
+          jobData.deactivationPermitRequired = lower;
+        }
+      }
+
       // D3: Block Dual Frequency if component RH Counter Type is not MASTER/INHERITED
       // Normalize to uppercase — DB column is unconstrained text with inconsistent casing
       if (maintenanceBasis === 'Dual Frequency') {
@@ -2676,6 +2696,14 @@ export async function performImport(
 
       const reviewerRankRaw = row['Reviewer Rank'] || null;
       const level2ReviewerRankId = reviewerRankRaw ? String(reviewerRankRaw).trim() || null : null;
+      const rawFleetDeact = row['Deactivation Permit Required'];
+      let fleetDeactValue: 'yes' | 'no' | undefined;
+      if (rawFleetDeact !== undefined && rawFleetDeact !== null && String(rawFleetDeact).trim() !== '') {
+        const lower = String(rawFleetDeact).trim().toLowerCase();
+        if (lower === 'yes' || lower === 'no') {
+          fleetDeactValue = lower;
+        }
+      }
 
       const fleetJobData = {
         jobCode,
@@ -2690,6 +2718,7 @@ export async function performImport(
         assignedTo,
         approver,
         level2ReviewerRankId,
+        ...(fleetDeactValue !== undefined ? { deactivationPermitRequired: fleetDeactValue } : {}),
         jobPriority,
         classRelated,
         briefWorkDescription,

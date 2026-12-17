@@ -545,6 +545,18 @@ export const SYNC_CONFIG: Record<string, TableSyncConfig> = {
     businessRules: null,
     notes: 'IN ACTIVE USE (do not clean up): per-tenant approval-settings singleton — carries the approval-email admin toggle (approval_email_enabled, mig 172). Its ORIGINAL column (superintendent lock, mig 137) is retired: vessel-specific PMS settings supersede it for lock enforcement.',
   },
+  deactivation_permit_checklist_items: {
+    tableName: 'deactivation_permit_checklist_items',
+    category: 'ONE_WAY_SHORE_TO_SHIP',
+    direction: 'shore_to_ship',
+    identityColumn: 'dpcuuid',
+    vesselScopeColumn: null,
+    vesselScopeJoinPath: null,
+    isGlobal: true,
+    isConfigurable: false,
+    businessRules: null,
+    notes: 'Global company checklist lines for Critical Equipment Deactivation Permits (migration 204). Office-managed, synced one-way shore to ship.',
+  },
   pms_vessel_settings: {
     tableName: 'pms_vessel_settings',
     category: 'ONE_WAY_SHORE_TO_SHIP',

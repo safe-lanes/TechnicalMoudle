@@ -60,6 +60,7 @@ export const JOB_IMPORT_TEMPLATE_COLUMNS = [
   { header: 'Job attachments', key: 'jobAttachments', width: 30 },
   { header: 'Office Reviewer', key: 'officeReviewer', width: 35 },
   { header: 'Office Reviewer Rule', key: 'officeReviewerRule', width: 22 },
+  { header: 'Deactivation Permit Required', key: 'deactivationPermitRequired', width: 28 },
 ] as const;
 
 export const JOB_IMPORT_TEMPLATE_HEADERS = JOB_IMPORT_TEMPLATE_COLUMNS.map((c) => c.header);
@@ -131,6 +132,7 @@ interface ExportRowRecord {
   jobAttachments: string;
   officeReviewer: string;
   officeReviewerRule: string;
+  deactivationPermitRequired: string;
 }
 
 function isBlank(value: unknown): boolean {
@@ -581,6 +583,7 @@ export async function getComponentJobsReport(params: {
         jobAttachments: attachmentNames,
         officeReviewer: officeReviewerNames,
         officeReviewerRule: officeReviewerNames ? officeReviewerRuleLabel(job.officeReviewerRule) : '',
+        deactivationPermitRequired: job.deactivationPermitRequired === 'yes' ? 'Yes' : job.deactivationPermitRequired === 'no' ? 'No' : '',
       };
 
       combinedEntries.push({ preview, exportRow, basisKind });

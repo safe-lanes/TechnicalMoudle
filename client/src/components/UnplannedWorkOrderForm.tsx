@@ -23,6 +23,7 @@ import { SectionBlock } from '@/components/SectionBlock';
 import { PartHeader } from '@/components/PartHeader';
 import type { Component } from "@shared/schema";
 import { useRanks, ensureRankInOptions } from "@/hooks/useRanks";
+import { useDeactivationPermitSettings } from "@/hooks/useDeactivationPermitSettings";
 
 interface UnplannedWorkOrderFormProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
 }) => {
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { data: deactivationPermitSettings } = useDeactivationPermitSettings();
 
   // Fetch active components from API
   const { data: components = [], isLoading: componentsLoading } = useQuery<Component[]>({
@@ -92,6 +94,8 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
     criticality: "",
     isActive: "Yes",
     briefWorkDescription: "",
+    takesOutOfService: "",
+    estimatedOutOfServiceHours: "",
   });
 
   // Reset form when dialog opens
@@ -113,6 +117,8 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
         criticality: "",
         isActive: "Yes",
         briefWorkDescription: "",
+        takesOutOfService: "",
+        estimatedOutOfServiceHours: "",
       });
     }
   }, [isOpen]);
@@ -167,6 +173,18 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
       return;
     }
 
+    if (formData.takesOutOfService === 'yes' && formData.estimatedOutOfServiceHours.trim() !== '') {
+      const h = Number(formData.estimatedOutOfServiceHours);
+      if (!Number.isFinite(h) || h <= 0) {
+        toast({
+          title: 'Validation Error',
+          description: 'Estimated duration (hours) must be greater than 0',
+          variant: 'destructive'
+        });
+        return;
+      }
+    }
+
     if (onSubmit) {
       setIsSubmitting(true);
       try {
@@ -190,6 +208,13 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
           maintenanceBasis: 'Calendar',
           frequencyValue: '',
           frequencyUnit: '',
+          ...(formData.takesOutOfService ? {
+            takesOutOfService: formData.takesOutOfService,
+            estimatedOutOfServiceHours:
+              formData.takesOutOfService === 'yes' && formData.estimatedOutOfServiceHours.trim() !== ''
+                ? formData.estimatedOutOfServiceHours.trim()
+                : null,
+          } : {}),
         };
         
         await onSubmit(workOrderPayload);
@@ -415,18 +440,13 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
 
                     <div className="space-y-2">
                       <Label className="text-sm text-[#8798ad]">Criticality</Label>
-                      <Select
-                        value={formData.criticality}
-                        onValueChange={(value) => handleFormChange('criticality', value)}
-                      >
-                        <SelectTrigger className="text-sm" data-testid="select-criticality">
-                          <SelectValue placeholder="Select criticality" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Yes">Yes</SelectItem>
-                          <SelectItem value="No">No</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <Input
+                        value={formData.criticality || "—"}
+                        readOnly
+                        disabled
+                        className="text-sm bg-gray-50"
+                        data-testid="select-criticality"
+                      />
                     </div>
 
                     <div className="space-y-2">
@@ -445,6 +465,50 @@ const UnplannedWorkOrderForm: React.FC<UnplannedWorkOrderFormProps> = ({
                       </Select>
                     </div>
                   </div>
+
+                  {deactivationPermitSettings?.enabled && formData.criticality === 'Yes' && (
+                    <div className="grid grid-cols-2 gap-4 pt-2 border-t border-gray-100">
+                      <div className="space-y-2">
+                        <Label className="text-sm text-[#8798ad]">Takes equipment out of service?</Label>
+                        <Select
+                          value={formData.takesOutOfService || "__blank__"}
+                          onValueChange={(value) => {
+                            const next = value === "__blank__" ? "" : value;
+                            setFormData(prev => ({
+                              ...prev,
+                              takesOutOfService: next,
+                              estimatedOutOfServiceHours: next === 'yes' ? prev.estimatedOutOfServiceHours : '',
+                            }));
+                          }}
+                        >
+                          <SelectTrigger className="text-sm" data-testid="select-unplanned-takes-out-of-service">
+                            <SelectValue placeholder="Select..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__blank__">Not answered</SelectItem>
+                            <SelectItem value="yes">Yes</SelectItem>
+                            <SelectItem value="no">No</SelectItem>
+                            <SelectItem value="already">Already out of service</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {formData.takesOutOfService === 'yes' && (
+                        <div className="space-y-2">
+                          <Label className="text-sm text-[#8798ad]">Estimated duration (hours)</Label>
+                          <Input
+                            type="number"
+                            min="0.01"
+                            step="0.5"
+                            value={formData.estimatedOutOfServiceHours}
+                            onChange={(e) => handleFormChange('estimatedOutOfServiceHours', e.target.value)}
+                            placeholder="e.g. 4"
+                            className="text-sm"
+                            data-testid="input-unplanned-estimated-hours"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="space-y-2">
                     <Label className="text-sm text-[#8798ad]">Brief Work Description</Label>

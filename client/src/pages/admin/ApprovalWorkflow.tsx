@@ -32,6 +32,7 @@ import { Input } from "@/components/ui/input";
 import { useSyncInstanceInfo } from "@/hooks/useSyncInstanceInfo";
 import ApprovalEngineAdmin from "../../../../server/modules/approval-engine/client/ApprovalEngineAdmin";
 import { ApprovalDiagnosticsPanel, DefectApprovalDiagnosticsPanel, DefectApprovalSettingsPanel, EmailStatusBanner } from "./ApprovalAdminPanels";
+import { DeactivationPermitSettingsPanel } from "./DeactivationPermitSettingsPanel";
 
 interface ApprovalFunctionNode {
   id: string;
@@ -465,6 +466,9 @@ export default function ApprovalWorkflow() {
                 <div className="p-4" data-testid="container-approval-function-body">
                   {isShore && selectedDetails.module.id === "defects" && (
                     <DefectApprovalSettingsPanel readOnly={!canEditActiveModule} />
+                  )}
+                  {selectedDetails.module.id === "pms" && (
+                    <DeactivationPermitSettingsPanel readOnly={!isShore || !canEditActiveModule} />
                   )}
                   {isShore ? (
                     <ApprovalEngineAdmin

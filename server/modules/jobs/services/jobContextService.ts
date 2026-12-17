@@ -157,6 +157,29 @@ export async function getJobContext(jobId: string) {
     };
   });
 
+  // Determine whether at least one linked component (or primary component) has Critical = true
+  let hasCriticalComponent = Boolean(component?.critical);
+  if (!hasCriticalComponent && job.vesselId) {
+    try {
+      const [links, vesselComponents] = await Promise.all([
+        repo.findJobComponentLinks(job.vesselId as string),
+        repo.findComponents(job.vesselId as string),
+      ]);
+      const linkedCompIds = new Set(
+        links
+          .filter((l: any) => l.jobId === job.juuid || l.jobId === job.id)
+          .map((l: any) => l.componentId)
+      );
+      if (linkedCompIds.size > 0) {
+        hasCriticalComponent = vesselComponents.some(
+          (c: any) => (linkedCompIds.has(c.cuuid) || linkedCompIds.has(c.id)) && Boolean(c.critical)
+        );
+      }
+    } catch {
+      // Non-fatal: fall back to primary component critical flag
+    }
+  }
+
   // Build template data
   const templateData = {
     woTitle: job.jobTitle,
@@ -175,6 +198,8 @@ export async function getJobContext(jobId: string) {
     approver: job.approver,
     officeReviewerRoleRuids: job.officeReviewerRoleRuids ?? [],
     officeReviewerRule: job.officeReviewerRule === 'all' ? 'all' : 'any',
+    deactivationPermitRequired: job.deactivationPermitRequired === 'yes' || job.deactivationPermitRequired === 'no' ? job.deactivationPermitRequired : null,
+    hasCriticalComponent,
     department: job.department,
     jobPriority: job.jobPriority,
     classRelated: job.classRelated,

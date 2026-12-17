@@ -14,6 +14,7 @@ import { CheckCircle, X, RotateCcw, GitPullRequest, AlertTriangle, Info, Pencil 
 import type { ChangeRequest } from "@shared/schema";
 import { useResolvedUserName } from "@/hooks/useResolvedUserName";
 import { officeReviewerRuleLabel } from "@shared/officeReviewer";
+import { jobDeactivationPermitLabel } from "@shared/deactivationPermit";
 import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, officeReviewerRoleLabel, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 
 interface ApproveRejectModalProps {
@@ -355,6 +356,7 @@ export default function ApproveRejectModal({
                       const originalNewValue = String(change.newValue ?? '');
                       const isReviewerRoles = fieldKey === "officeReviewerRoleRuids";
                       const isReviewerRule = fieldKey === "officeReviewerRule";
+                      const isDeactivationPermit = fieldKey === "deactivationPermitRequired";
                       const currentValue = isReviewerRoles
                         ? normalizeOfficeReviewerRoleRuids(overrides[fieldKey] ?? reviewerPriorState.effectivePriorValue)
                         : String(overrides[fieldKey] ?? originalNewValue);
@@ -368,16 +370,16 @@ export default function ApproveRejectModal({
                         <tr key={idx} className={`border-b last:border-0 ${isModified ? 'bg-amber-50' : idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
                           {/* Field name */}
                           <td className="px-3 py-2 font-medium text-gray-700 text-xs uppercase tracking-wide">
-                            {isReviewerRoles ? "Office Reviewer" : isReviewerRule ? "Office Reviewer — Approval rule" : change.field}
+                            {isReviewerRoles ? "Office Reviewer" : isReviewerRule ? "Office Reviewer — Approval rule" : isDeactivationPermit ? "Deactivation Permit Required" : change.field}
                           </td>
 
                           {/* Previous (old) value — always read-only */}
                           <td className="px-3 py-2">
                             <span
                               className="inline-block bg-gray-100 text-gray-700 rounded px-2 py-0.5 text-xs max-w-full truncate"
-                              title={isReviewerRoles ? formatReviewerRoles(change.oldValue) : isReviewerRule ? officeReviewerRuleLabel(change.oldValue) : String(change.oldValue ?? '—')}
+                              title={isReviewerRoles ? formatReviewerRoles(change.oldValue) : isReviewerRule ? officeReviewerRuleLabel(change.oldValue) : isDeactivationPermit ? jobDeactivationPermitLabel(change.oldValue) : String(change.oldValue ?? '—')}
                             >
-                              {isReviewerRoles ? formatReviewerRoles(change.oldValue) : isReviewerRule ? officeReviewerRuleLabel(change.oldValue) : String(change.oldValue ?? '—')}
+                              {isReviewerRoles ? formatReviewerRoles(change.oldValue) : isReviewerRule ? officeReviewerRuleLabel(change.oldValue) : isDeactivationPermit ? jobDeactivationPermitLabel(change.oldValue) : String(change.oldValue ?? '—')}
                             </span>
                           </td>
 

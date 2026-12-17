@@ -188,7 +188,8 @@ export async function generateFleetMasterTemplate(): Promise<Buffer> {
     { header: 'IS Active', key: 'isActive', width: 12 },
     { header: 'Maker Code', key: 'makerCode', width: 15 },
     { header: 'Class Survey Code', key: 'classSurveyCode', width: 18 },
-    { header: 'Reviewer Rank', key: 'reviewerRank', width: 20 }
+    { header: 'Reviewer Rank', key: 'reviewerRank', width: 20 },
+    { header: 'Deactivation Permit Required', key: 'deactivationPermitRequired', width: 28 }
   ];
   
   // Headers only - no sample data
@@ -773,7 +774,9 @@ export async function generateJobsTemplate(vesselId: string): Promise<Buffer> {
     { header: 'Job attachments', key: 'jobAttachments', width: 30 },
     // Office Review (19-Nov-2026): shore role NAMES, ';' separated; rule = Any one / All (blank = Any one)
     { header: 'Office Reviewer', key: 'officeReviewer', width: 35 },
-    { header: 'Office Reviewer Rule', key: 'officeReviewerRule', width: 22 }
+    { header: 'Office Reviewer Rule', key: 'officeReviewerRule', width: 22 },
+    // Deactivation Permit (mig 204): Yes, No, or empty
+    { header: 'Deactivation Permit Required', key: 'deactivationPermitRequired', width: 28 }
   ];
   
   // Pre-populate ALL components (all levels) in the template - sorted by code for hierarchical display
@@ -936,8 +939,8 @@ export async function generateJobsTemplate(vesselId: string): Promise<Buffer> {
     }
   });
 
-  // Version info after the last column: 28 'Job attachments', 29 'Office Reviewer', 30 'Office Reviewer Rule'
-  addVersionInfoToSheet(jobsSheet, 31);
+  // Version info after the last column: 28 'Job attachments', 29 'Office Reviewer', 30 'Office Reviewer Rule', 31 'Deactivation Permit Required'
+  addVersionInfoToSheet(jobsSheet, 32);
   
   // Write to buffer and return
   const buffer = await workbook.xlsx.writeBuffer();

@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { X } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useDeactivationPermitSettings } from "@/hooks/useDeactivationPermitSettings";
 import { z } from "zod";
 
 const fleetJobFormSchema = z.object({
@@ -27,6 +28,7 @@ const fleetJobFormSchema = z.object({
   maintenanceIntervalValue: z.number().nullable().optional(),
   maintenanceIntervalUnit: z.string().optional(),
   briefWorkDescription: z.string().optional(),
+  deactivationPermitRequired: z.enum(["yes", "no"]).nullable().optional(),
 });
 
 type FleetJobFormData = z.infer<typeof fleetJobFormSchema>;
@@ -39,6 +41,7 @@ interface FleetJobFormProps {
 
 export default function FleetJobForm({ open, onOpenChange, job }: FleetJobFormProps) {
   const { toast } = useToast();
+  const { data: deactivationPermitSettings } = useDeactivationPermitSettings();
   const [equipSearchText, setEquipSearchText] = useState("");
   const [showEquipSuggestions, setShowEquipSuggestions] = useState(false);
 
@@ -334,6 +337,28 @@ export default function FleetJobForm({ open, onOpenChange, job }: FleetJobFormPr
               data-testid="input-job-instructions"
             />
           </div>
+
+          {deactivationPermitSettings?.enabled && (
+            <div className="space-y-1.5">
+              <Label htmlFor="deactivationPermitRequired">Deactivation permit required for maintenance</Label>
+              <Select
+                value={form.watch("deactivationPermitRequired") || "__blank__"}
+                onValueChange={(value) =>
+                  form.setValue("deactivationPermitRequired", value === "__blank__" ? null : (value as "yes" | "no"))
+                }
+              >
+                <SelectTrigger data-testid="select-fleet-deactivation-permit">
+                  <SelectValue placeholder="Not set" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__blank__">Not set</SelectItem>
+                  <SelectItem value="yes">Yes</SelectItem>
+                  <SelectItem value="no">No</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-gray-500">Used only where the vessel's component is critical</p>
+            </div>
+          )}
 
           <DialogFooter>
             <Button

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { officeReviewerRuleLabel } from "@shared/officeReviewer";
+import { jobDeactivationPermitLabel } from "@shared/deactivationPermit";
 import type { ChangeRequest } from "@shared/schema";
 import { normalizeOfficeReviewerRoleRuids, officeReviewerRoleLabel, sameOfficeReviewerRoles, useOfficeReviewerRoles } from "@/components/OfficeReviewerRoleSelect";
 
@@ -325,22 +326,26 @@ export default function ViewChangeRequestModal({ open, onClose, requestId }: Vie
                       {proposedChanges.map((change: any, index: number) => {
                         const isOfficeReviewerField = change.field === "officeReviewerRoleRuids";
                         const currentRawValue = getCurrentValue(change.field);
+                        const isReviewerRuleField = change.field === "officeReviewerRule";
+                        const isDeactivationPermitField = change.field === "deactivationPermitRequired";
                         const currentDbValue = isOfficeReviewerField
                           ? (currentRawValue === undefined ? "—" : formatReviewerRoles(currentRawValue))
-                          : change.field === "officeReviewerRule" ? (currentRawValue === undefined ? "—" : officeReviewerRuleLabel(currentRawValue))
+                          : isReviewerRuleField ? (currentRawValue === undefined ? "—" : officeReviewerRuleLabel(currentRawValue))
+                          : isDeactivationPermitField ? (currentRawValue === undefined ? "—" : jobDeactivationPermitLabel(currentRawValue))
                           : currentRawValue === null || currentRawValue === undefined
                             ? "-"
                             : typeof currentRawValue === "boolean"
                               ? (currentRawValue ? "Yes" : "No")
                               : String(currentRawValue);
-                        const isReviewerRuleField = change.field === "officeReviewerRule";
                         const originalValue = isOfficeReviewerField
                           ? formatReviewerRoles(change.oldValue)
                           : isReviewerRuleField ? officeReviewerRuleLabel(change.oldValue)
+                          : isDeactivationPermitField ? jobDeactivationPermitLabel(change.oldValue)
                           : String(change.oldValue ?? '-');
                         const proposedValue = isOfficeReviewerField
                           ? formatReviewerRoles(change.newValue)
                           : isReviewerRuleField ? officeReviewerRuleLabel(change.newValue)
+                          : isDeactivationPermitField ? jobDeactivationPermitLabel(change.newValue)
                           : String(change.newValue ?? '-');
                         
                         // Normalize for comparison (handle boolean variants and type differences)
