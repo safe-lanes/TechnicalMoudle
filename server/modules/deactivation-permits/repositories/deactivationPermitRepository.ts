@@ -1,17 +1,21 @@
-import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   components,
+  deactivationPermitOfficeActions,
   deactivationPermits,
   deactivationPermitSubmissions,
   deactivationPermitWaivers,
   deactivationPermitWorkOrders,
   vessels,
+  workOrderDocuments,
   workOrders,
   type DeactivationPermit,
+  type DeactivationPermitOfficeAction,
   type DeactivationPermitSubmission,
   type DeactivationPermitWaiver,
   type DeactivationPermitWorkOrder,
   type WorkOrder,
+  type WorkOrderDocument,
 } from '@shared/schema';
 import { getPostgresClient } from '../../../postgresClient';
 import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage';
@@ -22,12 +26,21 @@ import {
   permitSeriesPrefix,
   type PermitSide,
 } from '../../../utils/permitNumberSeries';
-import { ConflictError } from '../../shared/errors';
+import { ConflictError, NotFoundError, ValidationError } from '../../shared/errors';
+import {
+  isWorkOrderSubmittedForPermitQuestions,
+  type PermitContents,
+  type PermitDocumentRef,
+  type PermitSubmissionSnapshot,
+} from '@shared/deactivationPermit';
 
 const db = () => {
   const ctx = getCurrentTenantContext();
   return ctx ? ctx.db : getPostgresClient().db;
 };
+
+/** Single per-vessel advisory lock key shared across raise, waiver, link, submit, and extension. */
+export const vesselPermitLockKey = (vesselId: string) => `deactivation_permit_vessel:${vesselId}`;
 
 export async function findWorkOrder(workOrderId: string): Promise<WorkOrder | undefined> {
   const rows = await db()
@@ -72,6 +85,14 @@ export async function findPermitByUuid(dpuuid: string): Promise<DeactivationPerm
     .where(eq(deactivationPermits.dpuuid, dpuuid))
     .limit(1);
   return rows[0];
+}
+
+export async function findDocumentsByIds(ids: string[]): Promise<WorkOrderDocument[]> {
+  if (ids.length === 0) return [];
+  return db()
+    .select()
+    .from(workOrderDocuments)
+    .where(inArray(workOrderDocuments.id, ids));
 }
 
 export async function findActivePermitLinksForWorkOrder(workOrderId: string): Promise<DeactivationPermitWorkOrder[]> {
@@ -125,6 +146,45 @@ export async function findSubmissionsForPermit(permitUuid: string): Promise<Deac
     .orderBy(asc(deactivationPermitSubmissions.submissionNo), asc(deactivationPermitSubmissions.submittedAt));
 }
 
+export async function findOfficeActionsForPermit(permitUuid: string): Promise<DeactivationPermitOfficeAction[]> {
+  return db()
+    .select()
+    .from(deactivationPermitOfficeActions)
+    .where(
+      and(
+        eq(deactivationPermitOfficeActions.permitUuid, permitUuid),
+        eq(deactivationPermitOfficeActions.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(deactivationPermitOfficeActions.actedAt));
+}
+
+export async function findOfficeActionsForWaiver(waiverUuid: string): Promise<DeactivationPermitOfficeAction[]> {
+  return db()
+    .select()
+    .from(deactivationPermitOfficeActions)
+    .where(
+      and(
+        eq(deactivationPermitOfficeActions.waiverUuid, waiverUuid),
+        eq(deactivationPermitOfficeActions.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(deactivationPermitOfficeActions.actedAt));
+}
+
+export async function findAllWaiversForWorkOrder(workOrderId: string): Promise<DeactivationPermitWaiver[]> {
+  return db()
+    .select()
+    .from(deactivationPermitWaivers)
+    .where(
+      and(
+        eq(deactivationPermitWaivers.workOrderId, workOrderId),
+        eq(deactivationPermitWaivers.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(deactivationPermitWaivers.requestedAt));
+}
+
 export async function findOpenWaiverForWorkOrder(workOrderId: string): Promise<DeactivationPermitWaiver | null> {
   const rows = await db()
     .select()
@@ -176,7 +236,8 @@ export async function listOpenWorkOrdersForVessel(vesselId: string): Promise<Wor
 
 /**
  * Create a new Deactivation Permit + its origin Work Order link in one transaction,
- * guarded by a per-vessel PostgreSQL advisory lock so concurrent calls never collide.
+ * guarded by the per-vessel PostgreSQL advisory lock. Re-checks no open permit / no open waiver
+ * INSIDE the transaction after acquiring the lock so concurrent Raise calls never create duplicates.
  */
 export async function createPermitWithNumberInTx(params: {
   vesselId: string;
@@ -194,8 +255,45 @@ export async function createPermitWithNumberInTx(params: {
   const prefix = permitSeriesPrefix(params.vessel, yearShort, params.side);
 
   const { permit, originLink } = await db().transaction(async (tx) => {
-    // Transaction-scoped advisory lock per vessel so two callers never generate the same number
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`deactivation_permit_no:${params.vesselId}`}))`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${vesselPermitLockKey(params.vesselId)}))`);
+
+    // Re-check INSIDE the transaction after acquiring the lock: no open permit on this WO
+    const activeLinks = await tx
+      .select({ permitUuid: deactivationPermitWorkOrders.permitUuid })
+      .from(deactivationPermitWorkOrders)
+      .where(
+        and(
+          eq(deactivationPermitWorkOrders.workOrderId, params.originWorkOrderId),
+          eq(deactivationPermitWorkOrders.isDeleted, false),
+          isNull(deactivationPermitWorkOrders.unlinkedAt),
+        ),
+      );
+    for (const l of activeLinks) {
+      const [p] = await tx
+        .select()
+        .from(deactivationPermits)
+        .where(eq(deactivationPermits.dpuuid, l.permitUuid))
+        .limit(1);
+      if (p && !p.isDeleted && !p.reactivatedAt && !p.closedUnusedAt) {
+        throw new ConflictError('An open deactivation permit already exists for this work order.');
+      }
+    }
+
+    // Re-check INSIDE the transaction: no open waiver on this WO
+    const activeWaivers = await tx
+      .select({ dpwvuuid: deactivationPermitWaivers.dpwvuuid })
+      .from(deactivationPermitWaivers)
+      .where(
+        and(
+          eq(deactivationPermitWaivers.workOrderId, params.originWorkOrderId),
+          eq(deactivationPermitWaivers.isDeleted, false),
+          isNull(deactivationPermitWaivers.withdrawnAt),
+        ),
+      )
+      .limit(1);
+    if (activeWaivers.length > 0) {
+      throw new ConflictError('A deactivation permit waiver request already exists for this work order.');
+    }
 
     // Include deleted drafts so a deleted draft's number is never reused
     const existing = await tx
@@ -269,7 +367,7 @@ export async function updatePermitDraft(
       updatedByUuid: actorUuid,
       updatedAt: new Date(),
     })
-    .where(and(eq(deactivationPermits.dpuuid, before.dpuuid), eq(deactivationPermits.lastSubmissionNo, 0)))
+    .where(and(eq(deactivationPermits.dpuuid, before.dpuuid), eq(deactivationPermits.lastSubmissionNo, before.lastSubmissionNo)))
     .returning();
 
   if (!updated) {
@@ -286,20 +384,164 @@ export async function updatePermitDraft(
 }
 
 /**
- * Atomic single-submission transaction: increments last_submission_no ONLY if it still matches
- * expectedSubmissionNo, and writes the immutable submission snapshot in the same transaction.
+ * Atomic single-submission transaction guarded by the per-vessel advisory lock.
+ * Reads permit, active links (checking none of them is submitted/completed), and permit documentIds
+ * INSIDE the transaction, then increments last_submission_no and writes the immutable snapshot.
  */
 export async function submitPermitInTx(params: {
-  before: DeactivationPermit;
+  dpuuid: string;
+  vesselId: string;
   expectedSubmissionNo: number;
-  snapshot: Record<string, unknown>;
+  activeChecklistMap: Map<string, string>;
+  hashDocument: (docId: string) => Promise<PermitDocumentRef>;
   actorUuid: string | null;
   actorName: string | null;
   actorPosition: string | null;
-}): Promise<{ permit: DeactivationPermit; submission: DeactivationPermitSubmission }> {
-  const nextNo = params.expectedSubmissionNo + 1;
+}): Promise<{ permit: DeactivationPermit; submission: DeactivationPermitSubmission; warnings: string[] }> {
+  const { before, permit, submission, warnings } = await db().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${vesselPermitLockKey(params.vesselId)}))`);
 
-  const { permit, submission } = await db().transaction(async (tx) => {
+    const [freshPermit] = await tx
+      .select()
+      .from(deactivationPermits)
+      .where(and(eq(deactivationPermits.dpuuid, params.dpuuid), eq(deactivationPermits.isDeleted, false)))
+      .limit(1);
+    if (!freshPermit) throw new NotFoundError('Deactivation permit not found.');
+    if (freshPermit.lastSubmissionNo !== params.expectedSubmissionNo) {
+      throw new ConflictError('This permit was already submitted or changed in the meantime.');
+    }
+
+    const activeLinks = await tx
+      .select()
+      .from(deactivationPermitWorkOrders)
+      .where(
+        and(
+          eq(deactivationPermitWorkOrders.permitUuid, freshPermit.dpuuid),
+          eq(deactivationPermitWorkOrders.isDeleted, false),
+          isNull(deactivationPermitWorkOrders.unlinkedAt),
+        ),
+      )
+      .orderBy(asc(deactivationPermitWorkOrders.linkedAt));
+    if (activeLinks.length === 0) {
+      throw new ValidationError('No work order is linked to this permit.');
+    }
+
+    const linkedWorkOrders: PermitSubmissionSnapshot['linkedWorkOrders'] = [];
+    let originWo: WorkOrder | undefined;
+    for (const l of activeLinks) {
+      const [linkedWo] = await tx
+        .select()
+        .from(workOrders)
+        .where(eq(workOrders.wouuid, l.workOrderId))
+        .limit(1);
+      if (!linkedWo || linkedWo.isDeleted) {
+        throw new ValidationError('A linked work order no longer exists.');
+      }
+      // Step C #13: refuse if ANY linked Work Order is already submitted or completed
+      if (isWorkOrderSubmittedForPermitQuestions(linkedWo.status)) {
+        throw new ValidationError(
+          `Cannot submit permit: linked work order ${linkedWo.workOrderNo ?? linkedWo.wouuid} is already ${linkedWo.status}.`,
+        );
+      }
+      if (l.isOrigin) originWo = linkedWo;
+      linkedWorkOrders.push({
+        workOrderId: l.workOrderId,
+        workOrderNo: linkedWo.workOrderNo ?? l.workOrderId,
+        jobTitle: linkedWo.jobTitle ?? '',
+        isOrigin: Boolean(l.isOrigin),
+      });
+    }
+
+    const contents = (freshPermit.contents ?? {}) as PermitContents;
+    const errors: string[] = [];
+
+    if (contents.vesselLocation !== 'at_sea' && contents.vesselLocation !== 'in_port') {
+      errors.push('Select Vessel Location (At Sea or In Port / Anchorage).');
+    }
+
+    // Validate against authoritative active checklist items
+    const storedChecklist = Array.isArray(contents.checklist) ? contents.checklist : [];
+    const answerByUuid = new Map(storedChecklist.map((c) => [c.itemUuid, c.answer]));
+    const authoritativeChecklist = Array.from(params.activeChecklistMap.entries()).map(([itemUuid, itemText]) => ({
+      itemUuid,
+      itemText,
+      answer: answerByUuid.get(itemUuid) ?? null,
+    }));
+
+    if (authoritativeChecklist.length === 0) {
+      errors.push('Pre-commencement checklist is empty.');
+    } else {
+      const unanswered = authoritativeChecklist.filter((c) => c.answer !== 'yes' && c.answer !== 'no' && c.answer !== 'na');
+      if (unanswered.length > 0) {
+        errors.push(`Answer all pre-commencement checklist items (${unanswered.length} unanswered).`);
+      }
+    }
+
+    if (!contents.reasonForShutdown?.trim()) errors.push('Reason for shutdown is required.');
+    if (!contents.worstCaseScenario?.trim()) errors.push('Worst case scenario is required.');
+    if (!contents.alternativeBackupEquipment?.trim()) errors.push('Alternative backup equipment / systems is required.');
+    if (!contents.recoveryAndMitigatingActions?.trim()) errors.push('Recovery and mitigating actions is required.');
+    if (!contents.requiredSparesAndToolsOnBoard?.trim()) errors.push('Required spares and tools on board is required.');
+
+    if (!freshPermit.windowFrom || !freshPermit.windowTo) {
+      errors.push('Requested shutdown window From and To (UTC) are required.');
+    } else if (freshPermit.windowTo.getTime() <= freshPermit.windowFrom.getTime()) {
+      errors.push('Requested shutdown window To must be later than From.');
+    }
+
+    // Step C #3: check ONLY files in contents.documentIds (owned by this permit)
+    const ownedDocIds = Array.isArray(contents.documentIds) ? contents.documentIds : [];
+    const ownedDocs = ownedDocIds.length > 0
+      ? await tx.select().from(workOrderDocuments).where(inArray(workOrderDocuments.id, ownedDocIds))
+      : [];
+    const raDocs = ownedDocs.filter((d) => d.documentType === 'permitRiskAssessment');
+    if (raDocs.length === 0) {
+      errors.push('At least one Risk Assessment file is required.');
+    }
+
+    if (errors.length > 0) {
+      throw new ValidationError(errors.join(' '), { details: errors });
+    }
+
+    const noAnswerWarnings = authoritativeChecklist
+      .filter((c) => c.answer === 'no')
+      .map((c) => `Checklist item answered "No": ${c.itemText}`);
+
+    const documentRefs: PermitDocumentRef[] = [];
+    for (const doc of raDocs) {
+      documentRefs.push(await params.hashDocument(doc.id));
+    }
+
+    const [vessel] = await tx
+      .select()
+      .from(vessels)
+      .where(or(eq(vessels.vuuid, freshPermit.vesselId), eq(vessels.id, freshPermit.vesselId)))
+      .limit(1);
+    const [comp] = await tx
+      .select()
+      .from(components)
+      .where(eq(components.cuuid, freshPermit.componentId))
+      .limit(1);
+
+    const isUnplanned = (originWo?.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
+    const nextNo = params.expectedSubmissionNo + 1;
+    const snapshot: PermitSubmissionSnapshot = {
+      permitNo: freshPermit.permitNo,
+      vesselName: vessel?.name ?? freshPermit.vesselId,
+      equipmentName: comp?.name ?? originWo?.component ?? '',
+      equipmentCode: comp?.componentCode ?? originWo?.componentCode ?? '',
+      maintenanceCase: isUnplanned ? 'Unplanned Maintenance' : 'Planned Maintenance',
+      contents: {
+        ...contents,
+        checklist: authoritativeChecklist,
+      },
+      windowFrom: freshPermit.windowFrom ? freshPermit.windowFrom.toISOString() : null,
+      windowTo: freshPermit.windowTo ? freshPermit.windowTo.toISOString() : null,
+      linkedWorkOrders,
+      documents: documentRefs,
+      noAnswerWarnings,
+    };
+
     const [updatedPermit] = await tx
       .update(deactivationPermits)
       .set({
@@ -309,7 +551,7 @@ export async function submitPermitInTx(params: {
       })
       .where(
         and(
-          eq(deactivationPermits.dpuuid, params.before.dpuuid),
+          eq(deactivationPermits.dpuuid, freshPermit.dpuuid),
           eq(deactivationPermits.lastSubmissionNo, params.expectedSubmissionNo),
           eq(deactivationPermits.isDeleted, false),
         ),
@@ -327,7 +569,7 @@ export async function submitPermitInTx(params: {
         vesselId: updatedPermit.vesselId,
         kind: 'permit',
         submissionNo: nextNo,
-        snapshot: params.snapshot,
+        snapshot: snapshot as unknown as Record<string, unknown>,
         submittedByUuid: params.actorUuid,
         submittedByName: params.actorName,
         submittedByPosition: params.actorPosition,
@@ -338,17 +580,17 @@ export async function submitPermitInTx(params: {
       })
       .returning();
 
-    return { permit: updatedPermit, submission: createdSubmission };
+    return { before: freshPermit, permit: updatedPermit, submission: createdSubmission, warnings: noAnswerWarnings };
   });
 
   try {
-    await logFieldChanges('deactivation_permits', permit.dpuuid, permit.vesselId, params.before, permit, params.actorUuid || 'system');
+    await logFieldChanges('deactivation_permits', permit.dpuuid, permit.vesselId, before, permit, params.actorUuid || 'system');
     await logFieldChanges('deactivation_permit_submissions', submission.dpsuuid, submission.vesselId, null, submission, params.actorUuid || 'system');
   } catch (e) {
     console.error('[FieldLogger] deactivation_permit submit:', e);
   }
 
-  return { permit, submission };
+  return { permit, submission, warnings };
 }
 
 export async function softDeleteDraftPermit(
@@ -389,28 +631,80 @@ export async function softDeleteDraftPermit(
   }
 }
 
-export async function addPermitWorkOrderLink(params: {
+export async function addPermitWorkOrderLinkInTx(params: {
   permitUuid: string;
   workOrderId: string;
   vesselId: string;
   actorUuid: string | null;
   actorName: string | null;
 }): Promise<DeactivationPermitWorkOrder> {
-  const [created] = await db()
-    .insert(deactivationPermitWorkOrders)
-    .values({
-      permitUuid: params.permitUuid,
-      workOrderId: params.workOrderId,
-      vesselId: params.vesselId,
-      isOrigin: false,
-      linkedByUuid: params.actorUuid,
-      linkedByName: params.actorName,
-      createdByUuid: params.actorUuid,
-      updatedByUuid: params.actorUuid,
-      isDeleted: false,
-      isSync: false,
-    })
-    .returning();
+  const created = await db().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${vesselPermitLockKey(params.vesselId)}))`);
+
+    const [permit] = await tx
+      .select()
+      .from(deactivationPermits)
+      .where(and(eq(deactivationPermits.dpuuid, params.permitUuid), eq(deactivationPermits.isDeleted, false)))
+      .limit(1);
+    if (!permit) throw new NotFoundError('Deactivation permit not found.');
+    if (permit.lastSubmissionNo > 0) {
+      throw new ConflictError('Available after the next update');
+    }
+
+    const existingLinks = await tx
+      .select({ permitUuid: deactivationPermitWorkOrders.permitUuid })
+      .from(deactivationPermitWorkOrders)
+      .where(
+        and(
+          eq(deactivationPermitWorkOrders.workOrderId, params.workOrderId),
+          eq(deactivationPermitWorkOrders.isDeleted, false),
+          isNull(deactivationPermitWorkOrders.unlinkedAt),
+        ),
+      );
+    for (const l of existingLinks) {
+      const [p] = await tx.select().from(deactivationPermits).where(eq(deactivationPermits.dpuuid, l.permitUuid)).limit(1);
+      if (p && !p.isDeleted && !p.reactivatedAt && !p.closedUnusedAt) {
+        throw new ConflictError(
+          p.dpuuid === permit.dpuuid
+            ? 'This work order is already linked to this permit.'
+            : `This work order is already linked to permit ${p.permitNo}.`,
+        );
+      }
+    }
+
+    const activeWaivers = await tx
+      .select({ dpwvuuid: deactivationPermitWaivers.dpwvuuid })
+      .from(deactivationPermitWaivers)
+      .where(
+        and(
+          eq(deactivationPermitWaivers.workOrderId, params.workOrderId),
+          eq(deactivationPermitWaivers.isDeleted, false),
+          isNull(deactivationPermitWaivers.withdrawnAt),
+        ),
+      )
+      .limit(1);
+    if (activeWaivers.length > 0) {
+      throw new ConflictError('This work order already has an open waiver request.');
+    }
+
+    const [link] = await tx
+      .insert(deactivationPermitWorkOrders)
+      .values({
+        permitUuid: params.permitUuid,
+        workOrderId: params.workOrderId,
+        vesselId: params.vesselId,
+        isOrigin: false,
+        linkedByUuid: params.actorUuid,
+        linkedByName: params.actorName,
+        createdByUuid: params.actorUuid,
+        updatedByUuid: params.actorUuid,
+        isDeleted: false,
+        isSync: false,
+      })
+      .returning();
+
+    return link;
+  });
 
   try {
     await logFieldChanges('deactivation_permit_work_orders', created.dpwuuid, created.vesselId, null, created, params.actorUuid || 'system');
@@ -442,31 +736,96 @@ export async function unlinkPermitWorkOrderLink(
   return updated ?? before;
 }
 
-export async function createWaiver(params: {
+export async function createWaiverInTx(params: {
   workOrderId: string;
   vesselId: string;
   reason: string;
-  documents: unknown[];
+  documents: PermitDocumentRef[];
   actorUuid: string | null;
   actorName: string | null;
   actorPosition: string | null;
 }): Promise<DeactivationPermitWaiver> {
-  const [created] = await db()
-    .insert(deactivationPermitWaivers)
-    .values({
-      workOrderId: params.workOrderId,
-      vesselId: params.vesselId,
-      reason: params.reason,
-      documents: params.documents,
-      requestedByUuid: params.actorUuid,
-      requestedByName: params.actorName,
-      requestedByPosition: params.actorPosition,
-      createdByUuid: params.actorUuid,
-      updatedByUuid: params.actorUuid,
-      isDeleted: false,
-      isSync: false,
-    })
-    .returning();
+  const created = await db().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${vesselPermitLockKey(params.vesselId)}))`);
+
+    // Re-check inside lock: no open permit on this WO
+    const activeLinks = await tx
+      .select({ permitUuid: deactivationPermitWorkOrders.permitUuid })
+      .from(deactivationPermitWorkOrders)
+      .where(
+        and(
+          eq(deactivationPermitWorkOrders.workOrderId, params.workOrderId),
+          eq(deactivationPermitWorkOrders.isDeleted, false),
+          isNull(deactivationPermitWorkOrders.unlinkedAt),
+        ),
+      );
+    for (const l of activeLinks) {
+      const [p] = await tx.select().from(deactivationPermits).where(eq(deactivationPermits.dpuuid, l.permitUuid)).limit(1);
+      if (p && !p.isDeleted && !p.reactivatedAt && !p.closedUnusedAt) {
+        throw new ConflictError('Cannot request a waiver while an open deactivation permit exists on this work order.');
+      }
+    }
+
+    // Re-check inside lock: no open waiver on this WO
+    const openWaivers = await tx
+      .select({ dpwvuuid: deactivationPermitWaivers.dpwvuuid })
+      .from(deactivationPermitWaivers)
+      .where(
+        and(
+          eq(deactivationPermitWaivers.workOrderId, params.workOrderId),
+          eq(deactivationPermitWaivers.isDeleted, false),
+          isNull(deactivationPermitWaivers.withdrawnAt),
+        ),
+      )
+      .limit(1);
+    if (openWaivers.length > 0) {
+      throw new ConflictError('A waiver request already exists for this work order.');
+    }
+
+    // Step C #3: ensure none of the requested documentIds was used by an earlier waiver on this WO
+    if (params.documents.length > 0) {
+      const allWaivers = await tx
+        .select({ documents: deactivationPermitWaivers.documents })
+        .from(deactivationPermitWaivers)
+        .where(
+          and(
+            eq(deactivationPermitWaivers.workOrderId, params.workOrderId),
+            eq(deactivationPermitWaivers.isDeleted, false),
+          ),
+        );
+      const usedDocIds = new Set<string>();
+      for (const w of allWaivers) {
+        const docs = Array.isArray(w.documents) ? (w.documents as Array<{ id?: string }>) : [];
+        for (const d of docs) {
+          if (d?.id) usedDocIds.add(d.id);
+        }
+      }
+      for (const doc of params.documents) {
+        if (usedDocIds.has(doc.id)) {
+          throw new ValidationError(`File "${doc.fileName}" was already used by an earlier waiver request.`);
+        }
+      }
+    }
+
+    const [row] = await tx
+      .insert(deactivationPermitWaivers)
+      .values({
+        workOrderId: params.workOrderId,
+        vesselId: params.vesselId,
+        reason: params.reason,
+        documents: params.documents,
+        requestedByUuid: params.actorUuid,
+        requestedByName: params.actorName,
+        requestedByPosition: params.actorPosition,
+        createdByUuid: params.actorUuid,
+        updatedByUuid: params.actorUuid,
+        isDeleted: false,
+        isSync: false,
+      })
+      .returning();
+
+    return row;
+  });
 
   try {
     await logFieldChanges('deactivation_permit_waivers', created.dpwvuuid, created.vesselId, null, created, params.actorUuid || 'system');

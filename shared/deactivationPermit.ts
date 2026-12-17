@@ -165,6 +165,14 @@ export interface PermitContents {
   requiredSparesAndToolsOnBoard?: string;
   changeToOperatingProcedure?: string;
   additionalSafetyProcedures?: string;
+  /** File IDs owned by this permit (written only by the server at upload/removal). */
+  documentIds?: string[];
+  /** Unsent extension draft (Step E). */
+  extensionDraft?: {
+    newEndTime?: string | null;
+    reason?: string;
+    documentIds?: string[];
+  } | null;
 }
 
 export interface PermitSubmissionSnapshot {
@@ -197,15 +205,16 @@ export type CalculatedWaiverStatus =
 
 /**
  * Calculate permit status from facts (status is never stored in the database).
+ * On the vessel, stays "Sent, waiting to sync" until an office action `received` arrives (never reads is_sync).
  */
 export function calculatePermitStatus(
   permit: { lastSubmissionNo: number },
-  ctx: { isShip: boolean; latestSubmissionSynced?: boolean },
+  ctx: { isShip: boolean; hasReceivedAction?: boolean },
 ): CalculatedPermitStatus {
   if (!permit.lastSubmissionNo || permit.lastSubmissionNo <= 0) {
     return 'Draft';
   }
-  if (ctx.isShip && !ctx.latestSubmissionSynced) {
+  if (ctx.isShip && !ctx.hasReceivedAction) {
     return 'Sent, waiting to sync';
   }
   return 'Waiting for office approval';
@@ -213,11 +222,12 @@ export function calculatePermitStatus(
 
 /**
  * Calculate waiver status from facts (status is never stored in the database).
+ * On the vessel, stays "Sent, waiting to sync" until an office action `received` arrives (never reads is_sync).
  */
 export function calculateWaiverStatus(
-  ctx: { isShip: boolean; synced?: boolean },
+  ctx: { isShip: boolean; hasReceivedAction?: boolean },
 ): CalculatedWaiverStatus {
-  if (ctx.isShip && !ctx.synced) {
+  if (ctx.isShip && !ctx.hasReceivedAction) {
     return 'Sent, waiting to sync';
   }
   return 'Waiting for office approval';

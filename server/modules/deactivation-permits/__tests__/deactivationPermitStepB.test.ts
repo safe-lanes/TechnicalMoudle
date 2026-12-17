@@ -96,26 +96,27 @@ describe('Step B — Sections 8–14: End-to-end permit lifecycle, triggers, loc
     const sRes = await client.db.execute(sql`SELECT deactivation_permit_enabled FROM company_approval_settings LIMIT 1`);
     origEnabled = sRes.rows[0] ? Boolean((sRes.rows[0] as any).deactivation_permit_enabled) : false;
 
-    // Find a vessel with a critical component
-    const compRes = await client.db.execute(sql`
-      SELECT vessel_id, cuuid, component_code
-      FROM components
-      WHERE critical = true AND component_code IS NOT NULL AND vessel_id IS NOT NULL
-      LIMIT 1
+    // Self-contained test vessel + critical component (no ship sync_instances row, so formsAreEditableHere is always true)
+    const ts = Date.now();
+    vesselId = `test-dp-vessel-${ts}`;
+    critCompId = `test-dp-comp-${ts}`;
+    critCompCode = `999.001`;
+    await client.db.execute(sql`
+      INSERT INTO vessels (vuuid, id, name, code, v_code, is_deleted)
+      VALUES (${vesselId}, ${vesselId}, ${'Test DP Vessel'}, ${vesselId}, ${'TDP1'}, false)
+      ON CONFLICT (vuuid) DO NOTHING
     `);
-    expect(compRes.rows.length).toBeGreaterThan(0);
-    const row = compRes.rows[0] as { vessel_id: string; cuuid: string; component_code: string };
-    vesselId = row.vessel_id;
-    critCompId = row.cuuid;
-    critCompCode = row.component_code;
+    await client.db.execute(sql`
+      INSERT INTO components (cuuid, id, vessel_id, component_code, name, critical, is_deleted)
+      VALUES (${critCompId}, ${critCompId}, ${vesselId}, ${critCompCode}, ${'Critical Test Pump'}, true, false)
+      ON CONFLICT (cuuid) DO NOTHING
+    `);
 
-    // Ensure vessel is editable here (ship-mode or unconfigured sync mode lets shore edit)
     origSyncMode = process.env.SYNC_ROLE;
   }, 30_000);
 
   afterAll(async () => {
     const client = getPostgresClient();
-    // Clean up test rows cleanly (skip immutable tables with trigger disabled only for test cleanup? No — leave or clean non-immutable)
     for (const dId of createdDocIds) {
       await client.db.execute(sql`DELETE FROM work_order_documents WHERE id = ${dId}`).catch(() => {});
     }
@@ -128,6 +129,8 @@ describe('Step B — Sections 8–14: End-to-end permit lifecycle, triggers, loc
       await client.db.execute(sql`DELETE FROM deactivation_permit_work_orders WHERE permit_uuid = ${pId}`).catch(() => {});
       await client.db.execute(sql`DELETE FROM deactivation_permits WHERE dpuuid = ${pId}`).catch(() => {});
     }
+    await client.db.execute(sql`DELETE FROM components WHERE cuuid = ${critCompId}`).catch(() => {});
+    await client.db.execute(sql`DELETE FROM vessels WHERE vuuid = ${vesselId}`).catch(() => {});
     await client.db.execute(
       sql`UPDATE company_approval_settings SET deactivation_permit_enabled = ${origEnabled}`,
     );

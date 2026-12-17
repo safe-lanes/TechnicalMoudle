@@ -51,7 +51,7 @@ export async function unlinkWorkOrder(req: AuthenticatedRequest, res: Response) 
 }
 
 export async function listLinkableWorkOrders(req: AuthenticatedRequest, res: Response) {
-  res.json(await service.listLinkableWorkOrders(req.params.dpuuid));
+  res.json(await service.listLinkableWorkOrders(req.params.dpuuid, actorFromReq(req)));
 }
 
 export async function uploadPermitDocument(req: AuthenticatedRequest, res: Response) {
@@ -60,6 +60,10 @@ export async function uploadPermitDocument(req: AuthenticatedRequest, res: Respo
   const documentType = String(req.body?.documentType ?? 'permitRiskAssessment');
   const doc = await service.uploadPermitDocument(req.params.dpuuid, documentType, file, actorFromReq(req));
   res.status(201).json(doc);
+}
+
+export async function removePermitDocument(req: AuthenticatedRequest, res: Response) {
+  res.json(await service.removePermitDocument(req.params.dpuuid, req.params.documentId, actorFromReq(req)));
 }
 
 export async function uploadWaiverDocument(req: AuthenticatedRequest, res: Response) {

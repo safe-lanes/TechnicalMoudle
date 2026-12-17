@@ -28,6 +28,9 @@ export async function uploadDocument(req: Request, res: Response) {
   if (!documentType) {
     return res.status(400).json({ error: 'documentType is required' });
   }
+  if (woDocService.isPermitDocumentType(String(documentType))) {
+    return res.status(400).json({ error: 'Deactivation permit documents must be uploaded through the deactivation permit endpoints.' });
+  }
   if (!vesselId) {
     return res.status(400).json({ error: 'vesselId is required' });
   }

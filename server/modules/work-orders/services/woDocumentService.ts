@@ -29,8 +29,12 @@ const MAX_RAW_FILE_SIZE = 25 * 1024 * 1024;
 const TARGET_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_DOCS_PER_TYPE = 5;
 
-const PERMIT_DOC_TYPES = ['permitRiskAssessment', 'permitEmailEvidence', 'permitWaiverDocument'] as const;
+export const PERMIT_DOC_TYPES = ['permitRiskAssessment', 'permitEmailEvidence', 'permitWaiverDocument'] as const;
 const PERMIT_DOC_TYPE_SET = new Set<string>(PERMIT_DOC_TYPES);
+
+export function isPermitDocumentType(documentType: string): boolean {
+  return PERMIT_DOC_TYPE_SET.has(documentType);
+}
 
 const PERMIT_RA_ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.xls', '.xlsx'];
 const PERMIT_RA_ALLOWED_MIMES = [
@@ -174,11 +178,11 @@ export async function isDocumentReferencedBySubmittedPermitOrWaiver(documentId: 
   `);
   if (subCheck.rows.length > 0) return true;
 
+  // Keep files of ALL waivers, including withdrawn or refused waivers.
   const waiverCheck = await db.execute(sql`
     SELECT 1
     FROM deactivation_permit_waivers w
     WHERE w.is_deleted = false
-      AND w.withdrawn_at IS NULL
       AND EXISTS (
         SELECT 1
         FROM jsonb_array_elements(COALESCE(w.documents, '[]'::jsonb)) AS elem
@@ -334,13 +338,15 @@ export async function deleteDocument(documentId: string): Promise<void> {
   if (!doc) throw new NotFoundError('Document not found');
 
   if (PERMIT_DOC_TYPE_SET.has(doc.documentType)) {
+    let referenced = true;
     try {
-      if (await isDocumentReferencedBySubmittedPermitOrWaiver(documentId)) {
-        throw new ConflictError('This file is part of a submitted deactivation permit or waiver and cannot be deleted.');
-      }
+      referenced = await isDocumentReferencedBySubmittedPermitOrWaiver(documentId);
     } catch (err) {
-      if (err instanceof ConflictError) throw err;
-      console.error('[WODocService] Failed checking permit submission references:', err);
+      console.error('[WODocService] Failed checking permit submission references — refusing deletion:', err);
+      throw new ConflictError('Unable to verify whether this file is part of a submitted permit or waiver; deletion refused.');
+    }
+    if (referenced) {
+      throw new ConflictError('This file is part of a submitted deactivation permit or waiver and cannot be deleted.');
     }
   }
 

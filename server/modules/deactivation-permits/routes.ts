@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { asyncHandler } from '../shared/middleware';
 import { requirePermission } from '../../middleware/permissions';
+import { userUploadScan } from '../../services/uploadScanGate';
 import * as settingsCtrl from './controllers/deactivationPermitSettingsController';
 import * as permitCtrl from './controllers/deactivationPermitController';
 
@@ -26,7 +27,12 @@ router.put('/deactivation-permits/checklist-items/:dpcuuid', canEditSettings, as
 router.get('/deactivation-permits/work-order/:workOrderId', asyncHandler(permitCtrl.getWorkOrderPermitContext));
 router.post('/deactivation-permits/work-order/:workOrderId/raise', asyncHandler(permitCtrl.raisePermit));
 router.post('/deactivation-permits/work-order/:workOrderId/waiver', asyncHandler(permitCtrl.requestWaiver));
-router.post('/deactivation-permits/work-order/:workOrderId/waiver-documents', upload.single('file'), asyncHandler(permitCtrl.uploadWaiverDocument));
+router.post(
+  '/deactivation-permits/work-order/:workOrderId/waiver-documents',
+  upload.single('file'),
+  userUploadScan('work-order-documents'),
+  asyncHandler(permitCtrl.uploadWaiverDocument),
+);
 
 // Permit scoped routes
 router.put('/deactivation-permits/:dpuuid/draft', asyncHandler(permitCtrl.savePermitDraft));
@@ -35,6 +41,12 @@ router.delete('/deactivation-permits/:dpuuid', asyncHandler(permitCtrl.deletePer
 router.get('/deactivation-permits/:dpuuid/linkable-work-orders', asyncHandler(permitCtrl.listLinkableWorkOrders));
 router.post('/deactivation-permits/:dpuuid/work-orders', asyncHandler(permitCtrl.linkWorkOrder));
 router.delete('/deactivation-permits/:dpuuid/work-orders/:workOrderId', asyncHandler(permitCtrl.unlinkWorkOrder));
-router.post('/deactivation-permits/:dpuuid/documents', upload.single('file'), asyncHandler(permitCtrl.uploadPermitDocument));
+router.post(
+  '/deactivation-permits/:dpuuid/documents',
+  upload.single('file'),
+  userUploadScan('work-order-documents'),
+  asyncHandler(permitCtrl.uploadPermitDocument),
+);
+router.delete('/deactivation-permits/:dpuuid/documents/:documentId', asyncHandler(permitCtrl.removePermitDocument));
 
 export default router;

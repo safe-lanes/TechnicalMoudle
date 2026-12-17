@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { DocumentPreviewModal } from "@/components/DocumentPreviewModal";
 import { useDeactivationPermitSettings } from "@/hooks/useDeactivationPermitSettings";
 import {
   formatPermitUtcDate,
@@ -94,6 +95,7 @@ interface PermitContextResponse {
     id: string;
     documentType: string;
     fileName: string;
+    fileType?: string;
     fileSize: number;
   }>;
 }
@@ -139,6 +141,13 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [selectedLinkWoId, setSelectedLinkWoId] = useState("");
   const [viewingSubmission, setViewingSubmission] = useState<PermitContextResponse["submissions"][number] | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{
+    id: string;
+    fileName: string;
+    fileType: string;
+    fileSize?: number;
+  } | null>(null);
+  const [uploadedWaiverDocIds, setUploadedWaiverDocIds] = useState<string[]>([]);
   const raFileInputRef = useRef<HTMLInputElement>(null);
   const waiverFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -281,7 +290,10 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
 
   const deleteDocMutation = useMutation({
     mutationFn: async (docId: string) => {
-      const res = await fetch(`/technical/api/work-orders/documents/${encodeURIComponent(docId)}`, { method: "DELETE" });
+      const url = ctx?.permit
+        ? `/technical/api/deactivation-permits/${encodeURIComponent(ctx.permit.dpuuid)}/documents/${encodeURIComponent(docId)}`
+        : `/technical/api/work-order-documents/${encodeURIComponent(docId)}`;
+      const res = await fetch(url, { method: "DELETE" });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error || body?.message || `Delete failed (HTTP ${res.status})`);
       return body;
@@ -333,9 +345,12 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error || body?.message || `Upload failed (HTTP ${res.status})`);
-      return body;
+      return body as { id: string };
     },
-    onSuccess: () => invalidate(),
+    onSuccess: (doc) => {
+      if (doc?.id) setUploadedWaiverDocIds((prev) => Array.from(new Set([...prev, doc.id])));
+      invalidate();
+    },
     onError: (e: Error) => setBanner({ kind: "error", text: e.message }),
   });
 
@@ -344,7 +359,7 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
       const res = await fetch(`/technical/api/deactivation-permits/work-order/${encodeURIComponent(workOrderId!)}/waiver`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: waiverReason }),
+        body: JSON.stringify({ reason: waiverReason, documentIds: uploadedWaiverDocIds }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error || body?.message || `Waiver failed (HTTP ${res.status})`);
@@ -353,6 +368,7 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
     onSuccess: () => {
       setShowWaiverForm(false);
       setWaiverReason("");
+      setUploadedWaiverDocIds([]);
       setBanner({ kind: "info", text: "Permit waiver request sent to office." });
       invalidate();
     },
@@ -483,12 +499,20 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
                 {waiver.documents.map((doc) => (
                   <li key={doc.id} className="flex items-center gap-2">
                     <FileText className="h-3.5 w-3.5" />
-                    <a
-                      href={`/technical/api/work-orders/documents/${encodeURIComponent(doc.id)}/download`}
-                      className="underline"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewDoc({
+                          id: doc.id,
+                          fileName: doc.fileName,
+                          fileType: "application/pdf",
+                          fileSize: doc.fileSize,
+                        })
+                      }
+                      className="underline text-left hover:text-blue-900"
                     >
                       {doc.fileName}
-                    </a>
+                    </button>
                     <span className="text-gray-400">({Math.max(1, Math.round(doc.fileSize / 1024))} KB)</span>
                   </li>
                 ))}
@@ -761,12 +785,20 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
                   className="inline-flex items-center gap-1.5 text-xs bg-blue-50 text-blue-800 border border-blue-200 rounded px-2.5 py-1"
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  <a
-                    href={`/technical/api/work-orders/documents/${encodeURIComponent(doc.id)}/download`}
-                    className="underline"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewDoc({
+                        id: doc.id,
+                        fileName: doc.fileName,
+                        fileType: doc.fileType || "application/pdf",
+                        fileSize: doc.fileSize,
+                      })
+                    }
+                    className="underline hover:text-blue-950"
                   >
                     {doc.fileName}
-                  </a>
+                  </button>
                   {!formReadOnly && (
                     <button
                       type="button"
@@ -1117,6 +1149,18 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
           )}
         </DialogContent>
       </Dialog>
+      {/* Document Preview Modal (JSON dataUrl via /technical/api/work-order-documents/:id/download) */}
+      <DocumentPreviewModal
+        open={!!previewDoc}
+        onOpenChange={(open) => {
+          if (!open) setPreviewDoc(null);
+        }}
+        documentId={previewDoc?.id ?? null}
+        fileName={previewDoc?.fileName ?? ""}
+        fileType={previewDoc?.fileType ?? "application/pdf"}
+        fileSize={previewDoc?.fileSize}
+        fetchUrl={previewDoc ? `/technical/api/work-order-documents/${encodeURIComponent(previewDoc.id)}/download` : undefined}
+      />
     </div>
   );
 }

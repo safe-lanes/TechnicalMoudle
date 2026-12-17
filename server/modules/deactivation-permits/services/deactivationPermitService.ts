@@ -4,18 +4,19 @@ import {
   isWorkOrderSubmittedForPermitQuestions,
   normalizeDeactivationPermitConfig,
   permitRequirement,
+  type ChecklistAnswerValue,
   type PermitChecklistAnswer,
   type PermitContents,
   type PermitDocumentRef,
-  type PermitSubmissionSnapshot,
 } from '@shared/deactivationPermit';
-import type { WorkOrder } from '@shared/schema';
+import type { DeactivationPermitChecklistItem, WorkOrder } from '@shared/schema';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../shared/errors';
 import { isShipInstance } from '../../sync/syncRole';
 import { formsAreEditableHere } from '../../form-library/services/workOrderFormService';
 import { getBatch } from '../../work-orders/services/workOrderBatchService';
 import {
   computeDocumentSha256,
+  deleteDocument,
   listPermitDocuments,
   uploadDocument,
 } from '../../work-orders/services/woDocumentService';
@@ -33,6 +34,17 @@ export interface PermitActor {
 
 const isMaster = (actor: PermitActor): boolean =>
   /^master$/i.test(String(actor.position ?? '').trim());
+
+/** Same vessel-user check as workOrderFormService.ts `isShipUser` / `assertVesselAccess`. */
+function isShipUser(actor: PermitActor): boolean {
+  return actor.userType === 'Ship' || actor.role === 'Ship' || actor.role === 'Vessel';
+}
+
+export function assertVesselAccess(actor: PermitActor, vesselId: string): void {
+  if (isShipUser(actor) && actor.vesselId && actor.vesselId !== vesselId) {
+    throw new ForbiddenError('Cannot access deactivation permits of another vessel.');
+  }
+}
 
 const MAX_FILES_PER_PERMIT_OR_WAIVER = 5;
 
@@ -55,6 +67,87 @@ async function resolveOriginWorkOrderId(permitUuid: string): Promise<string> {
   const origin = links.find((l) => l.isOrigin) ?? links[0];
   if (!origin) throw new NotFoundError('No work order is linked to this permit.');
   return origin.workOrderId;
+}
+
+/**
+ * Build a server-authoritative checklist from active Admin checklist items,
+ * keeping valid answers from existing/client input, adding newly active lines as null,
+ * and dropping lines that were switched off.
+ */
+function buildAuthoritativeChecklist(
+  activeItems: DeactivationPermitChecklistItem[],
+  incoming?: Array<{ itemUuid?: unknown; answer?: unknown }>,
+  existing?: PermitChecklistAnswer[],
+): PermitChecklistAnswer[] {
+  const answerMap = new Map<string, ChecklistAnswerValue | null>();
+  if (Array.isArray(existing)) {
+    for (const c of existing) {
+      if (c && typeof c.itemUuid === 'string') {
+        answerMap.set(c.itemUuid, c.answer === 'yes' || c.answer === 'no' || c.answer === 'na' ? c.answer : null);
+      }
+    }
+  }
+  if (Array.isArray(incoming)) {
+    for (const c of incoming) {
+      if (!c || typeof c.itemUuid !== 'string') continue;
+      if (c.answer === 'yes' || c.answer === 'no' || c.answer === 'na') {
+        answerMap.set(c.itemUuid, c.answer);
+      } else if (c.answer === null || c.answer === undefined || c.answer === '') {
+        answerMap.set(c.itemUuid, null);
+      }
+    }
+  }
+  return activeItems.map((item) => ({
+    itemUuid: item.dpcuuid,
+    itemText: item.itemText,
+    answer: answerMap.get(item.dpcuuid) ?? null,
+  }));
+}
+
+/**
+ * Allowlist only known PermitContents keys from client input; never allow client to touch
+ * server-owned fields like documentIds or extensionDraft, and ignore unknown keys.
+ */
+function sanitizeDraftContents(
+  prev: PermitContents,
+  incoming: Record<string, unknown> | undefined,
+  activeItems: DeactivationPermitChecklistItem[],
+): PermitContents {
+  const src = incoming && typeof incoming === 'object' ? incoming : {};
+  const strOrPrev = (key: keyof PermitContents): string => {
+    if (Object.prototype.hasOwnProperty.call(src, key)) {
+      const v = src[key];
+      return typeof v === 'string' ? v : '';
+    }
+    const existing = prev[key];
+    return typeof existing === 'string' ? existing : '';
+  };
+
+  let vesselLocation = prev.vesselLocation ?? null;
+  if (Object.prototype.hasOwnProperty.call(src, 'vesselLocation')) {
+    const v = src.vesselLocation;
+    vesselLocation = v === 'at_sea' || v === 'in_port' ? v : null;
+  }
+
+  const incomingChecklist = Array.isArray(src.checklist)
+    ? (src.checklist as Array<{ itemUuid?: unknown; answer?: unknown }>)
+    : undefined;
+
+  return {
+    place: strOrPrev('place'),
+    vesselLocation,
+    checklist: buildAuthoritativeChecklist(activeItems, incomingChecklist, prev.checklist),
+    reasonForShutdown: strOrPrev('reasonForShutdown'),
+    worstCaseScenario: strOrPrev('worstCaseScenario'),
+    alternativeBackupEquipment: strOrPrev('alternativeBackupEquipment'),
+    recoveryAndMitigatingActions: strOrPrev('recoveryAndMitigatingActions'),
+    requiredSparesAndToolsOnBoard: strOrPrev('requiredSparesAndToolsOnBoard'),
+    changeToOperatingProcedure: strOrPrev('changeToOperatingProcedure'),
+    additionalSafetyProcedures: strOrPrev('additionalSafetyProcedures'),
+    // Server-owned fields preserved intact
+    documentIds: Array.isArray(prev.documentIds) ? prev.documentIds : [],
+    ...(prev.extensionDraft !== undefined ? { extensionDraft: prev.extensionDraft } : {}),
+  };
 }
 
 /**
@@ -93,6 +186,7 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
   const wo = await repo.findWorkOrder(workOrderId);
   if (!wo || wo.isDeleted) throw new NotFoundError('Work order not found.');
   if (!wo.vesselId) throw new ValidationError('Work order has no vessel.');
+  assertVesselAccess(actor, wo.vesselId);
 
   const [editableHere, onShip, vessel, comp, batch, openPermit, openWaiver, activeChecklist] = await Promise.all([
     formsAreEditableHere(wo.vesselId),
@@ -117,19 +211,34 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
 
   let linkedWorkOrders: Array<{ workOrderId: string; workOrderNo: string; jobTitle: string; isOrigin: boolean }> = [];
   let submissions: Awaited<ReturnType<typeof repo.findSubmissionsForPermit>> = [];
-  let documents: Awaited<ReturnType<typeof listPermitDocuments>> = [];
+  let documents: Awaited<ReturnType<typeof repo.findDocumentsByIds>> = [];
   let permitStatus: string | null = null;
+  let permitForScreen = openPermit;
 
   if (openPermit) {
-    const [links, subs] = await Promise.all([
+    const [links, subs, officeActions] = await Promise.all([
       repo.findActiveLinksForPermit(openPermit.dpuuid),
       repo.findSubmissionsForPermit(openPermit.dpuuid),
+      repo.findOfficeActionsForPermit(openPermit.dpuuid),
     ]);
     submissions = subs;
-    const originLink = links.find((l) => l.isOrigin) ?? links[0];
-    if (originLink) {
-      documents = await listPermitDocuments(originLink.workOrderId);
+
+    // Step C #3: show ONLY files owned by this permit (contents.documentIds)
+    const permitContents = (openPermit.contents ?? {}) as PermitContents;
+    const ownedIds = Array.isArray(permitContents.documentIds) ? permitContents.documentIds : [];
+    documents = await repo.findDocumentsByIds(ownedIds);
+
+    // Step C #4: for an unsent draft, sync displayed checklist with currently active Admin items
+    if (openPermit.lastSubmissionNo === 0) {
+      permitForScreen = {
+        ...openPermit,
+        contents: {
+          ...permitContents,
+          checklist: buildAuthoritativeChecklist(activeChecklist, undefined, permitContents.checklist),
+        },
+      };
     }
+
     for (const l of links) {
       const linkedWo = await repo.findWorkOrder(l.workOrderId);
       linkedWorkOrders.push({
@@ -139,18 +248,36 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
         isOrigin: Boolean(l.isOrigin),
       });
     }
-    const latestSub = subs[subs.length - 1];
+
+    // Step C #2: remove is_sync from status; use office action `received`
+    const latestPermitSub = [...subs].reverse().find((s) => s.kind === 'permit');
+    const hasReceivedAction = latestPermitSub
+      ? officeActions.some((a) => a.submissionUuid === latestPermitSub.dpsuuid && a.action === 'received')
+      : false;
     permitStatus = calculatePermitStatus(openPermit, {
       isShip: onShip,
-      latestSubmissionSynced: latestSub ? Boolean(latestSub.isSync) : false,
+      hasReceivedAction,
     });
   } else {
-    documents = await listPermitDocuments(wo.wouuid);
+    // Only show unused waiver docs (not used by any earlier waiver on this WO)
+    const [allPermitDocs, priorWaivers] = await Promise.all([
+      listPermitDocuments(wo.wouuid),
+      repo.findAllWaiversForWorkOrder(wo.wouuid),
+    ]);
+    const usedByWaivers = new Set<string>();
+    for (const w of priorWaivers) {
+      const wDocs = Array.isArray(w.documents) ? (w.documents as Array<{ id?: string }>) : [];
+      for (const d of wDocs) if (d?.id) usedByWaivers.add(d.id);
+    }
+    documents = allPermitDocs.filter((d) => d.documentType === 'permitWaiverDocument' && !usedByWaivers.has(d.id));
   }
 
-  const waiverStatus = openWaiver
-    ? calculateWaiverStatus({ isShip: onShip, synced: Boolean(openWaiver.isSync) })
-    : null;
+  let waiverStatus: string | null = null;
+  if (openWaiver) {
+    const waiverActions = await repo.findOfficeActionsForWaiver(openWaiver.dpwvuuid);
+    const hasReceivedAction = waiverActions.some((a) => a.action === 'received');
+    waiverStatus = calculateWaiverStatus({ isShip: onShip, hasReceivedAction });
+  }
 
   const isUnplanned = (wo.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
 
@@ -171,7 +298,7 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       critical: Boolean(comp?.critical),
     },
     maintenanceCase: isUnplanned ? 'Unplanned Maintenance' : 'Planned Maintenance',
-    permit: openPermit ? { ...openPermit, status: permitStatus } : null,
+    permit: permitForScreen ? { ...permitForScreen, status: permitStatus } : null,
     linkedWorkOrders,
     submissions,
     waiver: openWaiver ? { ...openWaiver, status: waiverStatus } : null,
@@ -185,6 +312,7 @@ export async function raisePermit(workOrderId: string, actor: PermitActor) {
   const wo = await repo.findWorkOrder(workOrderId);
   if (!wo || wo.isDeleted) throw new NotFoundError('Work order not found.');
   if (!wo.vesselId) throw new ValidationError('Work order has no vessel.');
+  assertVesselAccess(actor, wo.vesselId);
 
   await assertEditableHere(wo.vesselId);
 
@@ -206,12 +334,6 @@ export async function raisePermit(workOrderId: string, actor: PermitActor) {
   if (await getBatch(wo.wouuid)) {
     throw new ValidationError('Cannot raise a deactivation permit on a work order that is part of a batch.');
   }
-  if (await repo.findOpenPermitForWorkOrder(wo.wouuid)) {
-    throw new ConflictError('An open deactivation permit already exists for this work order.');
-  }
-  if (await repo.findOpenWaiverForWorkOrder(wo.wouuid)) {
-    throw new ConflictError('A deactivation permit waiver request already exists for this work order.');
-  }
 
   const req = permitRequirement(
     {
@@ -229,16 +351,10 @@ export async function raisePermit(workOrderId: string, actor: PermitActor) {
     settingsRepo.listChecklistItems(true),
   ]);
 
-  const initialChecklist: PermitChecklistAnswer[] = activeChecklist.map((item) => ({
-    itemUuid: item.dpcuuid,
-    itemText: item.itemText,
-    answer: null,
-  }));
-
   const initialContents: PermitContents = {
     place: '',
     vesselLocation: null,
-    checklist: initialChecklist,
+    checklist: buildAuthoritativeChecklist(activeChecklist),
     reasonForShutdown: '',
     worstCaseScenario: '',
     alternativeBackupEquipment: '',
@@ -246,8 +362,10 @@ export async function raisePermit(workOrderId: string, actor: PermitActor) {
     requiredSparesAndToolsOnBoard: '',
     changeToOperatingProcedure: '',
     additionalSafetyProcedures: '',
+    documentIds: [],
   };
 
+  // No-open-permit and no-open-waiver checks are enforced INSIDE the transaction after the advisory lock.
   const { permit } = await repo.createPermitWithNumberInTx({
     vesselId: wo.vesselId,
     vessel: { vCode: vessel?.vCode ?? null, id: vessel?.id ?? wo.vesselId, vuuid: vessel?.vuuid ?? wo.vesselId },
@@ -265,23 +383,22 @@ export async function raisePermit(workOrderId: string, actor: PermitActor) {
 
 export async function savePermitDraft(
   dpuuid: string,
-  body: { contents?: PermitContents; windowFrom?: string | null; windowTo?: string | null },
+  body: { contents?: Record<string, unknown>; windowFrom?: string | null; windowTo?: string | null },
   actor: PermitActor,
 ) {
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
   if (permit.lastSubmissionNo > 0) {
     throw new ConflictError('This permit has already been submitted and is locked.');
   }
 
+  const activeChecklist = await settingsRepo.listChecklistItems(true);
   const prevContents = (permit.contents ?? {}) as PermitContents;
-  const nextContents: PermitContents = {
-    ...prevContents,
-    ...(body.contents ?? {}),
-  };
+  const nextContents = sanitizeDraftContents(prevContents, body.contents, activeChecklist);
 
   const parseOptionalDate = (v: string | null | undefined, fallback: Date | null): Date | null => {
     if (v === undefined) return fallback;
@@ -313,131 +430,46 @@ export async function submitPermit(
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
   if (!isMaster(actor)) {
     throw new ForbiddenError('Only the Master can submit a deactivation permit to the office.');
   }
 
+  const activeChecklist = await settingsRepo.listChecklistItems(true);
+  const activeChecklistMap = new Map(activeChecklist.map((item) => [item.dpcuuid, item.itemText]));
+
   const expectedSubmissionNo = body.expectedSubmissionNo ?? 0;
-  if (permit.lastSubmissionNo !== expectedSubmissionNo) {
-    throw new ConflictError('This permit was already submitted or changed in the meantime.');
-  }
 
-  const contents = (permit.contents ?? {}) as PermitContents;
-  const errors: string[] = [];
-
-  if (contents.vesselLocation !== 'at_sea' && contents.vesselLocation !== 'in_port') {
-    errors.push('Select Vessel Location (At Sea or In Port / Anchorage).');
-  }
-
-  const checklist = Array.isArray(contents.checklist) ? contents.checklist : [];
-  if (checklist.length === 0) {
-    errors.push('Pre-commencement checklist is empty.');
-  } else {
-    const unanswered = checklist.filter((c) => c.answer !== 'yes' && c.answer !== 'no' && c.answer !== 'na');
-    if (unanswered.length > 0) {
-      errors.push(`Answer all pre-commencement checklist items (${unanswered.length} unanswered).`);
-    }
-  }
-
-  if (!contents.reasonForShutdown?.trim()) errors.push('Reason for shutdown is required.');
-  if (!contents.worstCaseScenario?.trim()) errors.push('Worst case scenario is required.');
-  if (!contents.alternativeBackupEquipment?.trim()) errors.push('Alternative backup equipment / systems is required.');
-  if (!contents.recoveryAndMitigatingActions?.trim()) errors.push('Recovery and mitigating actions is required.');
-  if (!contents.requiredSparesAndToolsOnBoard?.trim()) errors.push('Required spares and tools on board is required.');
-
-  if (!permit.windowFrom || !permit.windowTo) {
-    errors.push('Requested shutdown window From and To (UTC) are required.');
-  } else if (permit.windowTo.getTime() <= permit.windowFrom.getTime()) {
-    errors.push('Requested shutdown window To must be later than From.');
-  }
-
-  const originWoId = await resolveOriginWorkOrderId(permit.dpuuid);
-  const allPermitDocs = await listPermitDocuments(originWoId);
-  const raDocs = allPermitDocs.filter((d) => d.documentType === 'permitRiskAssessment');
-  if (raDocs.length === 0) {
-    errors.push('At least one Risk Assessment file is required.');
-  }
-
-  if (errors.length > 0) {
-    throw new ValidationError(errors.join(' '), { details: errors });
-  }
-
-  // Warnings for any "No" checklist answers — do NOT block submission, keep in snapshot
-  const noAnswerWarnings = checklist
-    .filter((c) => c.answer === 'no')
-    .map((c) => `Checklist item answered "No": ${c.itemText}`);
-
-  // Compute SHA-256 from stored bytes of every permit document attached to the origin WO
-  const permitDocsToHash = allPermitDocs.filter(
-    (d) => d.documentType === 'permitRiskAssessment' || d.documentType === 'permitEmailEvidence',
-  );
-  const documentRefs: PermitDocumentRef[] = [];
-  for (const doc of permitDocsToHash) {
-    const hashed = await computeDocumentSha256(doc.id);
-    documentRefs.push({
-      id: doc.id,
-      fileName: hashed.fileName,
-      fileSize: hashed.fileSize,
-      sha256: hashed.sha256,
-      documentType: hashed.documentType,
-    });
-  }
-
-  const [vessel, comp, links, originWo] = await Promise.all([
-    repo.findVessel(permit.vesselId),
-    repo.findComponentByUuid(permit.componentId),
-    repo.findActiveLinksForPermit(permit.dpuuid),
-    repo.findWorkOrder(originWoId),
-  ]);
-
-  const linkedWorkOrders = [];
-  for (const l of links) {
-    const linkedWo = await repo.findWorkOrder(l.workOrderId);
-    linkedWorkOrders.push({
-      workOrderId: l.workOrderId,
-      workOrderNo: linkedWo?.workOrderNo ?? l.workOrderId,
-      jobTitle: linkedWo?.jobTitle ?? '',
-      isOrigin: Boolean(l.isOrigin),
-    });
-  }
-
-  const isUnplanned = (originWo?.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
-  const snapshot: PermitSubmissionSnapshot = {
-    permitNo: permit.permitNo,
-    vesselName: vessel?.name ?? permit.vesselId,
-    equipmentName: comp?.name ?? originWo?.component ?? '',
-    equipmentCode: comp?.componentCode ?? originWo?.componentCode ?? '',
-    maintenanceCase: isUnplanned ? 'Unplanned Maintenance' : 'Planned Maintenance',
-    contents,
-    windowFrom: permit.windowFrom ? permit.windowFrom.toISOString() : null,
-    windowTo: permit.windowTo ? permit.windowTo.toISOString() : null,
-    linkedWorkOrders,
-    documents: documentRefs,
-    noAnswerWarnings,
-  };
-
-  const result = await repo.submitPermitInTx({
-    before: permit,
+  // Step C #5 & #13: All reads (permit, links, linked WO statuses, documents) and the submission write
+  // happen INSIDE one advisory-locked transaction.
+  return repo.submitPermitInTx({
+    dpuuid: permit.dpuuid,
+    vesselId: permit.vesselId,
     expectedSubmissionNo,
-    snapshot: snapshot as unknown as Record<string, unknown>,
+    activeChecklistMap,
+    hashDocument: async (docId: string): Promise<PermitDocumentRef> => {
+      const hashed = await computeDocumentSha256(docId);
+      return {
+        id: docId,
+        fileName: hashed.fileName,
+        fileSize: hashed.fileSize,
+        sha256: hashed.sha256,
+        documentType: hashed.documentType,
+      };
+    },
     actorUuid: actor.userUuid,
     actorName: actor.name,
     actorPosition: actor.position,
   });
-
-  return {
-    permit: result.permit,
-    submission: result.submission,
-    warnings: noAnswerWarnings,
-  };
 }
 
 export async function deletePermitDraft(dpuuid: string, actor: PermitActor) {
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
   if (permit.lastSubmissionNo > 0) {
@@ -453,6 +485,7 @@ export async function linkWorkOrderToPermit(dpuuid: string, workOrderId: string,
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
   if (permit.lastSubmissionNo > 0) {
@@ -470,19 +503,8 @@ export async function linkWorkOrderToPermit(dpuuid: string, workOrderId: string,
   if (await getBatch(wo.wouuid)) {
     throw new ValidationError('A work order that is part of a batch cannot be linked to a deactivation permit.');
   }
-  const existingPermit = await repo.findOpenPermitForWorkOrder(wo.wouuid);
-  if (existingPermit) {
-    throw new ConflictError(
-      existingPermit.dpuuid === permit.dpuuid
-        ? 'This work order is already linked to this permit.'
-        : `This work order is already linked to permit ${existingPermit.permitNo}.`,
-    );
-  }
-  if (await repo.findOpenWaiverForWorkOrder(wo.wouuid)) {
-    throw new ConflictError('This work order already has an open waiver request.');
-  }
 
-  return repo.addPermitWorkOrderLink({
+  return repo.addPermitWorkOrderLinkInTx({
     permitUuid: permit.dpuuid,
     workOrderId: wo.wouuid,
     vesselId: permit.vesselId,
@@ -495,6 +517,7 @@ export async function unlinkWorkOrderFromPermit(dpuuid: string, workOrderId: str
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
   if (permit.lastSubmissionNo > 0) {
@@ -511,10 +534,11 @@ export async function unlinkWorkOrderFromPermit(dpuuid: string, workOrderId: str
   return repo.unlinkPermitWorkOrderLink(target, actor.userUuid);
 }
 
-export async function listLinkableWorkOrders(dpuuid: string) {
+export async function listLinkableWorkOrders(dpuuid: string, actor: PermitActor) {
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
 
   const [allWos, activeLinks] = await Promise.all([
     repo.listOpenWorkOrdersForVessel(permit.vesselId),
@@ -545,6 +569,7 @@ export async function uploadPermitDocument(
   await requireFeatureEnabled();
   const permit = await repo.findPermitByUuid(dpuuid);
   if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
   if (permit.lastSubmissionNo > 0) {
@@ -555,14 +580,69 @@ export async function uploadPermitDocument(
   }
 
   const originWoId = await resolveOriginWorkOrderId(permit.dpuuid);
-  const existing = (await listPermitDocuments(originWoId)).filter((d) => d.documentType === documentType);
-  if (existing.length >= MAX_FILES_PER_PERMIT_OR_WAIVER) {
+  const prevContents = (permit.contents ?? {}) as PermitContents;
+  const ownedIds = Array.isArray(prevContents.documentIds) ? prevContents.documentIds : [];
+  const ownedDocs = await repo.findDocumentsByIds(ownedIds);
+  const sameTypeCount = ownedDocs.filter((d) => d.documentType === documentType).length;
+  if (sameTypeCount >= MAX_FILES_PER_PERMIT_OR_WAIVER) {
     throw new ValidationError(`Maximum of ${MAX_FILES_PER_PERMIT_OR_WAIVER} files per permit for this type reached.`);
   }
 
-  return uploadDocument(originWoId, permit.vesselId, documentType, file, actor.name || actor.userUuid || 'system', {
+  const doc = await uploadDocument(originWoId, permit.vesselId, documentType, file, actor.name || actor.userUuid || 'system', {
     skipPerWorkOrderLimit: true,
   });
+
+  // Record doc.id in permit's own contents.documentIds (server-only)
+  const nextContents: PermitContents = {
+    ...prevContents,
+    documentIds: [...ownedIds, doc.id],
+  };
+  await repo.updatePermitDraft(
+    permit,
+    {
+      contents: nextContents as unknown as Record<string, unknown>,
+      windowFrom: permit.windowFrom,
+      windowTo: permit.windowTo,
+    },
+    actor.userUuid,
+  );
+
+  return doc;
+}
+
+export async function removePermitDocument(dpuuid: string, documentId: string, actor: PermitActor) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  if (permit.lastSubmissionNo > 0) {
+    throw new ConflictError('Cannot remove files after the permit has been submitted.');
+  }
+
+  // Server delete check also verifies the doc is not referenced in any submission/waiver
+  await deleteDocument(documentId);
+
+  const prevContents = (permit.contents ?? {}) as PermitContents;
+  const ownedIds = Array.isArray(prevContents.documentIds) ? prevContents.documentIds : [];
+  if (ownedIds.includes(documentId)) {
+    const nextContents: PermitContents = {
+      ...prevContents,
+      documentIds: ownedIds.filter((id) => id !== documentId),
+    };
+    await repo.updatePermitDraft(
+      permit,
+      {
+        contents: nextContents as unknown as Record<string, unknown>,
+        windowFrom: permit.windowFrom,
+        windowTo: permit.windowTo,
+      },
+      actor.userUuid,
+    );
+  }
+
+  return { deleted: true };
 }
 
 export async function uploadWaiverDocument(
@@ -574,14 +654,26 @@ export async function uploadWaiverDocument(
   const wo = await repo.findWorkOrder(workOrderId);
   if (!wo || wo.isDeleted) throw new NotFoundError('Work order not found.');
   if (!wo.vesselId) throw new ValidationError('Work order has no vessel.');
+  assertVesselAccess(actor, wo.vesselId);
   await assertEditableHere(wo.vesselId);
 
   if (await repo.findOpenWaiverForWorkOrder(wo.wouuid)) {
     throw new ConflictError('A waiver request has already been sent for this work order.');
   }
 
-  const existing = (await listPermitDocuments(wo.wouuid)).filter((d) => d.documentType === 'permitWaiverDocument');
-  if (existing.length >= MAX_FILES_PER_PERMIT_OR_WAIVER) {
+  const [allPermitDocs, priorWaivers] = await Promise.all([
+    listPermitDocuments(wo.wouuid),
+    repo.findAllWaiversForWorkOrder(wo.wouuid),
+  ]);
+  const usedByWaivers = new Set<string>();
+  for (const w of priorWaivers) {
+    const wDocs = Array.isArray(w.documents) ? (w.documents as Array<{ id?: string }>) : [];
+    for (const d of wDocs) if (d?.id) usedByWaivers.add(d.id);
+  }
+  const unusedWaiverDocs = allPermitDocs.filter(
+    (d) => d.documentType === 'permitWaiverDocument' && !usedByWaivers.has(d.id),
+  );
+  if (unusedWaiverDocs.length >= MAX_FILES_PER_PERMIT_OR_WAIVER) {
     throw new ValidationError(`Maximum of ${MAX_FILES_PER_PERMIT_OR_WAIVER} waiver documents reached.`);
   }
 
@@ -599,6 +691,7 @@ export async function requestWaiver(
   const wo = await repo.findWorkOrder(workOrderId);
   if (!wo || wo.isDeleted) throw new NotFoundError('Work order not found.');
   if (!wo.vesselId) throw new ValidationError('Work order has no vessel.');
+  assertVesselAccess(actor, wo.vesselId);
   await assertEditableHere(wo.vesselId);
 
   if (!isMaster(actor)) {
@@ -618,36 +711,40 @@ export async function requestWaiver(
     throw new ValidationError('A waiver can only be requested when a deactivation permit is required.');
   }
 
-  if (await repo.findOpenPermitForWorkOrder(wo.wouuid)) {
-    throw new ConflictError('Cannot request a waiver while an open deactivation permit exists on this work order.');
-  }
-  if (await repo.findOpenWaiverForWorkOrder(wo.wouuid)) {
-    throw new ConflictError('A waiver request already exists for this work order.');
-  }
-
   const reason = String(body.reason ?? '').trim();
   if (!reason) {
     throw new ValidationError('Reason is required for a deactivation permit waiver request.');
   }
 
-  const waiverDocs = (await listPermitDocuments(wo.wouuid)).filter((d) => d.documentType === 'permitWaiverDocument');
-  const wantedIds = Array.isArray(body.documentIds) && body.documentIds.length > 0
-    ? new Set(body.documentIds)
-    : new Set(waiverDocs.map((d) => d.id));
-
-  const documentRefs: PermitDocumentRef[] = [];
-  for (const doc of waiverDocs.filter((d) => wantedIds.has(d.id))) {
-    const hashed = await computeDocumentSha256(doc.id);
-    documentRefs.push({
-      id: doc.id,
-      fileName: hashed.fileName,
-      fileSize: hashed.fileSize,
-      sha256: hashed.sha256,
-      documentType: hashed.documentType,
-    });
+  // Step C #3: take ONLY the documentIds explicitly sent with this waiver request
+  const requestedIds = Array.isArray(body.documentIds)
+    ? Array.from(new Set(body.documentIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '')))
+    : [];
+  if (requestedIds.length > MAX_FILES_PER_PERMIT_OR_WAIVER) {
+    throw new ValidationError(`Maximum of ${MAX_FILES_PER_PERMIT_OR_WAIVER} waiver documents allowed.`);
   }
 
-  return repo.createWaiver({
+  const documentRefs: PermitDocumentRef[] = [];
+  if (requestedIds.length > 0) {
+    const foundDocs = await repo.findDocumentsByIds(requestedIds);
+    const byId = new Map(foundDocs.map((d) => [d.id, d]));
+    for (const id of requestedIds) {
+      const doc = byId.get(id);
+      if (!doc || doc.workOrderId !== wo.wouuid || doc.documentType !== 'permitWaiverDocument') {
+        throw new ValidationError(`Document ${id} is not a valid waiver document for this work order.`);
+      }
+      const hashed = await computeDocumentSha256(doc.id);
+      documentRefs.push({
+        id: doc.id,
+        fileName: hashed.fileName,
+        fileSize: hashed.fileSize,
+        sha256: hashed.sha256,
+        documentType: hashed.documentType,
+      });
+    }
+  }
+
+  return repo.createWaiverInTx({
     workOrderId: wo.wouuid,
     vesselId: wo.vesselId,
     reason,

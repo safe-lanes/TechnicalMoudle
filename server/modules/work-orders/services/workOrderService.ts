@@ -1229,6 +1229,27 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
     body.estimatedOutOfServiceHours = nextHours;
   }
 
+  // Step C #11: Criticality of an Unplanned Work Order always comes from its component and cannot be overridden on direct update.
+  if (
+    (existingWO.workOrderType ?? '').trim().toLowerCase() === 'unplanned' &&
+    Object.prototype.hasOwnProperty.call(body, 'criticality')
+  ) {
+    if (existingWO.vesselId && existingWO.componentCode) {
+      try {
+        const matched = await repo.findComponentByCode(existingWO.componentCode, existingWO.vesselId);
+        if (matched) {
+          body.criticality = matched.critical ? 'Yes' : 'No';
+        } else {
+          delete body.criticality;
+        }
+      } catch {
+        delete body.criticality;
+      }
+    } else {
+      delete body.criticality;
+    }
+  }
+
   const { findAttemptedWorkOrderSnapshotFields } = await import('../utils/workOrderPartADates');
   const attemptedSnapshotFields = findAttemptedWorkOrderSnapshotFields(body);
   if (attemptedSnapshotFields.length > 0) {

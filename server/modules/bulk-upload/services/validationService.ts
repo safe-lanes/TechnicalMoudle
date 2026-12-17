@@ -2288,6 +2288,19 @@ export async function validateData(
           normalized['Class Related'] = ['yes', 'y'].includes(value) ? 'Yes' : 'No';
         }
       }
+
+      // Deactivation Permit Required (mig 204): Yes, No, or empty (optional; absent column allowed).
+      {
+        const rawDeact = row['Deactivation Permit Required'];
+        if (rawDeact !== undefined && rawDeact !== null && String(rawDeact).trim() !== '') {
+          const lower = String(rawDeact).trim().toLowerCase();
+          if (lower !== 'yes' && lower !== 'no') {
+            errors.push(`Row ${rowNum}: Deactivation Permit Required must be "Yes", "No", or empty (got "${String(rawDeact).trim()}")`);
+          } else {
+            normalized['Deactivation Permit Required'] = lower === 'yes' ? 'Yes' : 'No';
+          }
+        }
+      }
       
       // Brief Work Description - required
       const briefWorkDesc = row['Brief Work Description'];

@@ -74,6 +74,9 @@ export function WorkOrderOutOfServiceQuestion({
     onSuccess: () => {
       setSaveError(null);
       queryClient.invalidateQueries({ queryKey: ["/technical/api/work-orders"] });
+      if (workOrderId) {
+        queryClient.invalidateQueries({ queryKey: ["/technical/api/deactivation-permits/work-order", workOrderId] });
+      }
     },
     onError: (e: Error) => {
       setSaveError(e.message);
