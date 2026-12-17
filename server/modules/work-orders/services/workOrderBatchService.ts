@@ -215,10 +215,19 @@ export async function linkWorkOrders(
   const masterStatus = workBlockReason(master);
   if (masterStatus) throw code('BATCH_MASTER_NOT_OPEN', `The Master work order ${master.workOrderNo ?? ''} cannot take a batch: ${masterStatus}`);
 
+  // Migration 205: a Work Order that needs a deactivation permit, or has a permit or waiver, cannot be batched.
+  const { batchBlockReasonForDeactivationPermit } = await import('../../deactivation-permits/services/deactivationPermitService');
+  const masterPermitBlock = await batchBlockReasonForDeactivationPermit(master);
+  if (masterPermitBlock) throw code('BATCH_DEACTIVATION_PERMIT_BLOCKED', masterPermitBlock);
+
   const wanted: WorkOrder[] = [];
   for (const ref of inheritedRefs) {
     const wo = await mustFind(ref);
     if (!wanted.some((w) => w.wouuid === wo.wouuid)) wanted.push(wo);
+  }
+  for (const wo of wanted) {
+    const woPermitBlock = await batchBlockReasonForDeactivationPermit(wo);
+    if (woPermitBlock) throw code('BATCH_DEACTIVATION_PERMIT_BLOCKED', woPermitBlock);
   }
   const touching = await links.findActiveTouching([master.wouuid, ...wanted.map((w) => w.wouuid)]);
   if (touching.some((l) => l.inheritedWoId === master.wouuid)) {

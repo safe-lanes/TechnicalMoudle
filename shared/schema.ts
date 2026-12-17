@@ -3004,6 +3004,124 @@ export const deactivationPermitChecklistItems = pgTable("deactivation_permit_che
 export type DeactivationPermitChecklistItem = typeof deactivationPermitChecklistItems.$inferSelect;
 export type InsertDeactivationPermitChecklistItem = typeof deactivationPermitChecklistItems.$inferInsert;
 
+// Migration 205: Critical Equipment Deactivation Permits (Step B)
+export const deactivationPermits = pgTable("deactivation_permits", {
+  dpuuid: text("dpuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  vesselId: text("vessel_id").notNull(),
+  permitNo: text("permit_no").notNull(),
+  componentId: text("component_id").notNull(),
+  voluntary: boolean("voluntary").notNull().default(false),
+  contents: jsonb("contents").notNull().default({}),
+  windowFrom: timestamp("window_from", { withTimezone: true }),
+  windowTo: timestamp("window_to", { withTimezone: true }),
+  lastSubmissionNo: integer("last_submission_no").notNull().default(0),
+  shutdownAt: timestamp("shutdown_at", { withTimezone: true }),
+  shutdownByUuid: text("shutdown_by_uuid"),
+  shutdownByName: text("shutdown_by_name"),
+  reactivatedAt: timestamp("reactivated_at", { withTimezone: true }),
+  reactivatedMasterName: text("reactivated_master_name"),
+  reactivatedCeName: text("reactivated_ce_name"),
+  closedUnusedAt: timestamp("closed_unused_at", { withTimezone: true }),
+  closedUnusedByName: text("closed_unused_by_name"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAtColumnTz(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+});
+
+export type DeactivationPermit = typeof deactivationPermits.$inferSelect;
+export type InsertDeactivationPermit = typeof deactivationPermits.$inferInsert;
+
+export const deactivationPermitWorkOrders = pgTable("deactivation_permit_work_orders", {
+  dpwuuid: text("dpwuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  permitUuid: text("permit_uuid").notNull(),
+  workOrderId: text("work_order_id").notNull(),
+  vesselId: text("vessel_id").notNull(),
+  isOrigin: boolean("is_origin").notNull().default(false),
+  linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
+  linkedByUuid: text("linked_by_uuid"),
+  linkedByName: text("linked_by_name"),
+  unlinkedAt: timestamp("unlinked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAtColumnTz(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+});
+
+export type DeactivationPermitWorkOrder = typeof deactivationPermitWorkOrders.$inferSelect;
+export type InsertDeactivationPermitWorkOrder = typeof deactivationPermitWorkOrders.$inferInsert;
+
+export const deactivationPermitSubmissions = pgTable("deactivation_permit_submissions", {
+  dpsuuid: text("dpsuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  permitUuid: text("permit_uuid").notNull(),
+  vesselId: text("vessel_id").notNull(),
+  kind: text("kind").notNull().default("permit"),
+  submissionNo: integer("submission_no").notNull(),
+  snapshot: jsonb("snapshot").notNull(),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  submittedByUuid: text("submitted_by_uuid"),
+  submittedByName: text("submitted_by_name"),
+  submittedByPosition: text("submitted_by_position"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAtColumnTz(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+});
+
+export type DeactivationPermitSubmission = typeof deactivationPermitSubmissions.$inferSelect;
+export type InsertDeactivationPermitSubmission = typeof deactivationPermitSubmissions.$inferInsert;
+
+export const deactivationPermitOfficeActions = pgTable("deactivation_permit_office_actions", {
+  dpauuid: text("dpauuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  permitUuid: text("permit_uuid"),
+  submissionUuid: text("submission_uuid"),
+  waiverUuid: text("waiver_uuid"),
+  vesselId: text("vessel_id").notNull(),
+  action: text("action").notNull(),
+  remarks: text("remarks"),
+  actedAt: timestamp("acted_at", { withTimezone: true }).notNull().defaultNow(),
+  actorUuid: text("actor_uuid"),
+  actorName: text("actor_name"),
+  actorPosition: text("actor_position"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAtColumnTz(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+});
+
+export type DeactivationPermitOfficeAction = typeof deactivationPermitOfficeActions.$inferSelect;
+export type InsertDeactivationPermitOfficeAction = typeof deactivationPermitOfficeActions.$inferInsert;
+
+export const deactivationPermitWaivers = pgTable("deactivation_permit_waivers", {
+  dpwvuuid: text("dpwvuuid").primaryKey().default(sql`gen_random_uuid()::text`),
+  workOrderId: text("work_order_id").notNull(),
+  vesselId: text("vessel_id").notNull(),
+  reason: text("reason").notNull(),
+  documents: jsonb("documents").notNull().default([]),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+  requestedByUuid: text("requested_by_uuid"),
+  requestedByName: text("requested_by_name"),
+  requestedByPosition: text("requested_by_position"),
+  withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: updatedAtColumnTz(),
+  createdByUuid: text("created_by_uuid"),
+  updatedByUuid: text("updated_by_uuid"),
+  isDeleted: boolean("is_deleted").notNull().default(false),
+  isSync: boolean("is_sync").notNull().default(false),
+});
+
+export type DeactivationPermitWaiver = typeof deactivationPermitWaivers.$inferSelect;
+export type InsertDeactivationPermitWaiver = typeof deactivationPermitWaivers.$inferInsert;
+
 // Shore-side Defects approval-routing settings. This table is intentionally
 // instance-local (NO_SYNC handover tracked separately); the ship never classifies
 // approval requests because the approval engine is mounted only on shore.

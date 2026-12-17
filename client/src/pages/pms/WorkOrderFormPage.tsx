@@ -94,6 +94,7 @@ import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeR
 import { AddJobDepartmentSelect } from "@/components/pms/AddJobDepartmentSelect";
 import { normalizeWorkOrderOfficeReviewConfig, officeReviewerRuleLabel } from "@shared/officeReviewer";
 import { WorkOrderOutOfServiceQuestion } from "@/components/WorkOrderOutOfServiceQuestion";
+import { DeactivationPermitSection } from "@/components/DeactivationPermitSection";
 
 export interface HistoryWorkOrderPayload {
   template: WorkOrder;
@@ -5785,6 +5786,11 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
             </SectionBlock>
           )}
           </div>
+
+          {/* Part P - Critical Equipment Deactivation Permit (between Part A and Part B) */}
+          {resolvedMode !== 'template' && (context?.workOrder?.wouuid || workOrderId) && (
+            <DeactivationPermitSection workOrderId={context?.workOrder?.wouuid ?? workOrderId} />
+          )}
 
           {/* Part B - Work Completion Record (hidden for template mode) */}
           {resolvedMode !== 'template' && (

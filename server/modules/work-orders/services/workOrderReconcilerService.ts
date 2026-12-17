@@ -60,6 +60,9 @@ const REPOINT_TABLES: Array<{ table: string; fkColumn: string; idColumn: string;
   { table: 'work_order_postponements',      fkColumn: 'work_order_id', idColumn: 'id',       synced: true },
   { table: 'superintendent_notifications',  fkColumn: 'work_order_id', idColumn: 'snuuid',   synced: true },
   { table: 'wo_postponement_approvals',     fkColumn: 'work_order_id', idColumn: 'wpauuid',  synced: true },
+  // 205: Critical Equipment Deactivation Permit links & waivers
+  { table: 'deactivation_permit_work_orders', fkColumn: 'work_order_id', idColumn: 'dpwuuid', synced: true },
+  { table: 'deactivation_permit_waivers',     fkColumn: 'work_order_id', idColumn: 'dpwvuuid', synced: true },
   // NO_SYNC local bookkeeping — repointed so shore views stay correct; no field log.
   { table: 'work_order_anomalies',          fkColumn: 'work_order_id', idColumn: 'id',       synced: false },
 ];
@@ -104,7 +107,9 @@ async function isTouched(row: any): Promise<boolean> {
   const consumed = row.consumed_spare_parts;
   if (Array.isArray(consumed) ? consumed.length > 0 : isNonEmpty(consumed)) return true;
   if (WORKFLOW_STATUSES.has(String(row.status || '').toLowerCase().trim())) return true;
-  return await repo.hasDocuments(row.wouuid);
+  if (await repo.hasDocuments(row.wouuid)) return true;
+  const { hasAnyPermitOrWaiverForWorkOrder } = await import('../../deactivation-permits/repositories/deactivationPermitRepository');
+  return await hasAnyPermitOrWaiverForWorkOrder(row.wouuid);
 }
 
 /**

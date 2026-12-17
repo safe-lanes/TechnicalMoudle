@@ -467,9 +467,6 @@ export default function ApprovalWorkflow() {
                   {isShore && selectedDetails.module.id === "defects" && (
                     <DefectApprovalSettingsPanel readOnly={!canEditActiveModule} />
                   )}
-                  {selectedDetails.module.id === "pms" && (
-                    <DeactivationPermitSettingsPanel readOnly={!isShore || !canEditActiveModule} />
-                  )}
                   {isShore ? (
                     <ApprovalEngineAdmin
                       basePath="/technical/api/approval-engine"
@@ -498,12 +495,17 @@ export default function ApprovalWorkflow() {
               </div>
             )}
           </div>
-          {isShore && (
-            <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-700 p-4" data-testid="approval-diagnostics-section">
-              <ApprovalDiagnosticsPanel />
-              <DefectApprovalDiagnosticsPanel />
-            </div>
-          )}
+          <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-700 p-4 space-y-4" data-testid="approval-diagnostics-section">
+            <DeactivationPermitSettingsPanel
+              readOnly={!isShore || (isEnforced && !canEditMenu("approval-workflow-pms") && !canEditMenu("approval-workflow-defects"))}
+            />
+            {isShore && (
+              <>
+                <ApprovalDiagnosticsPanel />
+                <DefectApprovalDiagnosticsPanel />
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

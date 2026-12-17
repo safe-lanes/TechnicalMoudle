@@ -1,12 +1,15 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import sharp from 'sharp';
+import { sql } from 'drizzle-orm';
 import * as docRepo from '../repositories/documentRepository';
 import { ObjectStorageService, parseObjectPath } from '../../../objectStorage';
-import { ValidationError, NotFoundError } from '../../shared/errors';
+import { ValidationError, NotFoundError, ConflictError } from '../../shared/errors';
 import { FileSyncProcessor } from '../../sync/fileSyncProcessor';
 import { logFieldChanges } from '../../sync';
+import { getPostgresClient } from '../../../postgresClient';
+import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage';
 import type { WorkOrderDocument } from '@shared/schema';
 
 const ALLOWED_FILE_TYPES = [
@@ -26,7 +29,22 @@ const MAX_RAW_FILE_SIZE = 25 * 1024 * 1024;
 const TARGET_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_DOCS_PER_TYPE = 5;
 
-const VALID_DOC_TYPES = ['riskAssessment', 'safetyChecklist', 'operationalForm', 'other', 'postponement', 'postponementRiskAssessment'];
+const PERMIT_DOC_TYPES = ['permitRiskAssessment', 'permitEmailEvidence', 'permitWaiverDocument'] as const;
+const PERMIT_DOC_TYPE_SET = new Set<string>(PERMIT_DOC_TYPES);
+
+const PERMIT_RA_ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.xls', '.xlsx'];
+const PERMIT_RA_ALLOWED_MIMES = [
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+];
+
+const VALID_DOC_TYPES = [
+  'riskAssessment', 'safetyChecklist', 'operationalForm', 'other', 'postponement', 'postponementRiskAssessment',
+  ...PERMIT_DOC_TYPES,
+];
 
 const LOCAL_STORAGE_DIR = path.resolve(process.cwd(), '.private', 'wo-docs');
 
@@ -120,8 +138,55 @@ async function deleteFromObjectStorage(fileKey: string): Promise<void> {
   await objectFile.delete();
 }
 
-export async function listDocuments(workOrderId: string): Promise<WorkOrderDocument[]> {
-  return docRepo.findByWorkOrderId(workOrderId);
+export async function listDocuments(workOrderId: string, opts?: { includePermitTypes?: boolean }): Promise<WorkOrderDocument[]> {
+  const docs = await docRepo.findByWorkOrderId(workOrderId);
+  if (opts?.includePermitTypes) return docs;
+  return docs.filter((d) => !PERMIT_DOC_TYPE_SET.has(d.documentType));
+}
+
+export async function listPermitDocuments(workOrderId: string): Promise<WorkOrderDocument[]> {
+  const docs = await docRepo.findByWorkOrderId(workOrderId);
+  return docs.filter((d) => PERMIT_DOC_TYPE_SET.has(d.documentType));
+}
+
+export async function computeDocumentSha256(documentId: string): Promise<{ sha256: string; fileSize: number; fileName: string; documentType: string }> {
+  const doc = await docRepo.findById(documentId);
+  if (!doc) throw new NotFoundError('Document not found');
+  const buffer = doc.storageBackend === 'object'
+    ? await readFromObjectStorage(doc.fileKey)
+    : await readFromLocalFS(doc.fileKey);
+  const sha256 = createHash('sha256').update(buffer).digest('hex');
+  return { sha256, fileSize: buffer.length, fileName: doc.fileName, documentType: doc.documentType };
+}
+
+export async function isDocumentReferencedBySubmittedPermitOrWaiver(documentId: string): Promise<boolean> {
+  const db = getCurrentTenantContext()?.db ?? getPostgresClient().db;
+  const subCheck = await db.execute(sql`
+    SELECT 1
+    FROM deactivation_permit_submissions s
+    WHERE s.is_deleted = false
+      AND EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(s.snapshot->'documents', '[]'::jsonb)) AS elem
+        WHERE elem->>'id' = ${documentId}
+      )
+    LIMIT 1
+  `);
+  if (subCheck.rows.length > 0) return true;
+
+  const waiverCheck = await db.execute(sql`
+    SELECT 1
+    FROM deactivation_permit_waivers w
+    WHERE w.is_deleted = false
+      AND w.withdrawn_at IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(w.documents, '[]'::jsonb)) AS elem
+        WHERE elem->>'id' = ${documentId}
+      )
+    LIMIT 1
+  `);
+  return waiverCheck.rows.length > 0;
 }
 
 export async function uploadDocument(
@@ -129,28 +194,40 @@ export async function uploadDocument(
   vesselId: string,
   documentType: string,
   file: Express.Multer.File,
-  uploadedBy: string
+  uploadedBy: string,
+  opts?: { skipPerWorkOrderLimit?: boolean }
 ): Promise<WorkOrderDocument> {
   if (!VALID_DOC_TYPES.includes(documentType)) {
     throw new ValidationError(`Invalid document type. Must be one of: ${VALID_DOC_TYPES.join(', ')}`);
   }
 
   const ext = getFileExtension(file.originalname);
-  if (!ALLOWED_EXTENSIONS.includes(ext)) {
-    throw new ValidationError(`File type not allowed. Allowed types: ${ALLOWED_EXTENSIONS.join(', ')}`);
-  }
+  if (documentType === 'permitRiskAssessment') {
+    if (!PERMIT_RA_ALLOWED_EXTENSIONS.includes(ext)) {
+      throw new ValidationError('Risk assessment files must be Word, Excel, or PDF (.doc, .docx, .xls, .xlsx, .pdf).');
+    }
+    if (!PERMIT_RA_ALLOWED_MIMES.includes(file.mimetype)) {
+      throw new ValidationError(`Risk assessment MIME type not allowed: ${file.mimetype}. Only Word, Excel, and PDF are accepted.`);
+    }
+  } else {
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      throw new ValidationError(`File type not allowed. Allowed types: ${ALLOWED_EXTENSIONS.join(', ')}`);
+    }
 
-  if (!ALLOWED_FILE_TYPES.includes(file.mimetype)) {
-    throw new ValidationError(`MIME type not allowed: ${file.mimetype}`);
+    if (!ALLOWED_FILE_TYPES.includes(file.mimetype)) {
+      throw new ValidationError(`MIME type not allowed: ${file.mimetype}`);
+    }
   }
 
   if (file.size > MAX_RAW_FILE_SIZE) {
     throw new ValidationError(`File too large. Maximum upload size is ${MAX_RAW_FILE_SIZE / (1024 * 1024)} MB.`);
   }
 
-  const currentCount = await docRepo.countByWorkOrderAndType(workOrderId, documentType);
-  if (currentCount >= MAX_DOCS_PER_TYPE) {
-    throw new ValidationError(`Maximum of ${MAX_DOCS_PER_TYPE} documents per type reached.`);
+  if (!opts?.skipPerWorkOrderLimit && !PERMIT_DOC_TYPE_SET.has(documentType)) {
+    const currentCount = await docRepo.countByWorkOrderAndType(workOrderId, documentType);
+    if (currentCount >= MAX_DOCS_PER_TYPE) {
+      throw new ValidationError(`Maximum of ${MAX_DOCS_PER_TYPE} documents per type reached.`);
+    }
   }
 
   let fileBuffer = file.buffer;
@@ -255,6 +332,17 @@ export async function downloadDocument(documentId: string): Promise<{ buffer: Bu
 export async function deleteDocument(documentId: string): Promise<void> {
   const doc = await docRepo.findById(documentId);
   if (!doc) throw new NotFoundError('Document not found');
+
+  if (PERMIT_DOC_TYPE_SET.has(doc.documentType)) {
+    try {
+      if (await isDocumentReferencedBySubmittedPermitOrWaiver(documentId)) {
+        throw new ConflictError('This file is part of a submitted deactivation permit or waiver and cannot be deleted.');
+      }
+    } catch (err) {
+      if (err instanceof ConflictError) throw err;
+      console.error('[WODocService] Failed checking permit submission references:', err);
+    }
+  }
 
   try {
     if (doc.storageBackend === 'object') {

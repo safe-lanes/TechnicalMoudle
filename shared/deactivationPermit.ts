@@ -134,3 +134,109 @@ export const SUBMITTED_WO_STATUSES = new Set([
 export function isWorkOrderSubmittedForPermitQuestions(status: string | null | undefined): boolean {
   return SUBMITTED_WO_STATUSES.has(String(status ?? ''));
 }
+
+// ── Step B: Permit contents, snapshots, calculated statuses, UTC date formatting ──
+
+export type VesselLocationChoice = 'at_sea' | 'in_port';
+export type ChecklistAnswerValue = 'yes' | 'no' | 'na';
+
+export interface PermitChecklistAnswer {
+  itemUuid: string;
+  itemText: string;
+  answer: ChecklistAnswerValue | null;
+}
+
+export interface PermitDocumentRef {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  sha256: string;
+  documentType?: string;
+}
+
+export interface PermitContents {
+  place?: string;
+  vesselLocation?: VesselLocationChoice | null;
+  checklist?: PermitChecklistAnswer[];
+  reasonForShutdown?: string;
+  worstCaseScenario?: string;
+  alternativeBackupEquipment?: string;
+  recoveryAndMitigatingActions?: string;
+  requiredSparesAndToolsOnBoard?: string;
+  changeToOperatingProcedure?: string;
+  additionalSafetyProcedures?: string;
+}
+
+export interface PermitSubmissionSnapshot {
+  permitNo: string;
+  vesselName: string;
+  equipmentName: string;
+  equipmentCode: string;
+  maintenanceCase: string;
+  contents: PermitContents;
+  windowFrom: string | null;
+  windowTo: string | null;
+  linkedWorkOrders: Array<{
+    workOrderId: string;
+    workOrderNo: string;
+    jobTitle: string;
+    isOrigin: boolean;
+  }>;
+  documents: PermitDocumentRef[];
+  noAnswerWarnings: string[];
+}
+
+export type CalculatedPermitStatus =
+  | 'Draft'
+  | 'Sent, waiting to sync'
+  | 'Waiting for office approval';
+
+export type CalculatedWaiverStatus =
+  | 'Sent, waiting to sync'
+  | 'Waiting for office approval';
+
+/**
+ * Calculate permit status from facts (status is never stored in the database).
+ */
+export function calculatePermitStatus(
+  permit: { lastSubmissionNo: number },
+  ctx: { isShip: boolean; latestSubmissionSynced?: boolean },
+): CalculatedPermitStatus {
+  if (!permit.lastSubmissionNo || permit.lastSubmissionNo <= 0) {
+    return 'Draft';
+  }
+  if (ctx.isShip && !ctx.latestSubmissionSynced) {
+    return 'Sent, waiting to sync';
+  }
+  return 'Waiting for office approval';
+}
+
+/**
+ * Calculate waiver status from facts (status is never stored in the database).
+ */
+export function calculateWaiverStatus(
+  ctx: { isShip: boolean; synced?: boolean },
+): CalculatedWaiverStatus {
+  if (ctx.isShip && !ctx.synced) {
+    return 'Sent, waiting to sync';
+  }
+  return 'Waiting for office approval';
+}
+
+const UTC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/**
+ * Format a UTC timestamp as "16 Sep 2026, 1150 Z".
+ */
+export function formatPermitUtcDate(input: string | Date | null | undefined): string {
+  if (!input) return '—';
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '—';
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const mon = UTC_MONTHS[d.getUTCMonth()];
+  const year = d.getUTCFullYear();
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${day} ${mon} ${year}, ${hh}${mm} Z`;
+}
+
