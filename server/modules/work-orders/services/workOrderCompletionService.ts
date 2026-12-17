@@ -97,6 +97,8 @@ export async function completeWorkOrder(
       throw new ValidationError(`The work order cannot be completed yet. ${gate.submitBlockReasons.join('; ')}.`,
         { code: 'WO_FORMS_BEFORE_SUBMIT', forms: gate.submitBlockReasons });
     }
+    const { assertWorkOrderPermitGate } = await import('../../deactivation-permits/services/deactivationPermitService');
+    await assertWorkOrderPermitGate(workOrder.wouuid);
   }
   // Validate the final state before component lookup, RH processing, claims,
   // or audits. The date chosen here is reused in the eventual update, so a

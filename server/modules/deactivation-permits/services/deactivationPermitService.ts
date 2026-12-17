@@ -4,6 +4,7 @@ import {
   isWorkOrderSubmittedForPermitQuestions,
   normalizeDeactivationPermitConfig,
   permitCanEditContents,
+  permitGate,
   permitRequirement,
   permitStatus,
   permitStatusLabel,
@@ -13,6 +14,7 @@ import {
   type PermitChecklistAnswer,
   type PermitContents,
   type PermitDocumentRef,
+  type PermitGateResult,
   type PermitStatus,
 } from '@shared/deactivationPermit';
 import type { DeactivationPermit, DeactivationPermitChecklistItem, WorkOrder } from '@shared/schema';
@@ -46,6 +48,9 @@ export interface PermitActor {
 
 const isMaster = (actor: PermitActor): boolean =>
   /^master$/i.test(String(actor.position ?? '').trim());
+
+const isChiefEngineer = (actor: PermitActor): boolean =>
+  /^chief\s*engineer$/i.test(String(actor.position ?? '').trim()) || /^ce$/i.test(String(actor.position ?? '').trim());
 
 /** Same vessel-user check as workOrderFormService.ts `isShipUser` / `assertVesselAccess`. */
 function isShipUser(actor: PermitActor): boolean {
@@ -434,16 +439,94 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
   }
 
   const isUnplanned = (wo.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
+  const gate = await evaluateWorkOrderPermitGate(wo.wouuid);
+
+  // Build extensions list (oldest first) + check if all linked WOs are submitted (for "Closed" badge) + prior reactivated permits (for sent-back WO prompt)
+  const extensions: Array<{
+    dpsuuid: string;
+    extensionNo: number;
+    newEndTime: string | null;
+    reason: string;
+    documents: PermitDocumentRef[];
+    submittedAt: string;
+    submittedByName: string | null;
+    status: 'waiting' | 'approved' | 'refused' | 'withdrawn';
+    remarks: string | null;
+    decidedByName: string | null;
+    decidedAt: string | null;
+    canDecide: boolean;
+  }> = [];
+  let extensionDraftDocs: Awaited<ReturnType<typeof repo.findDocumentsByIds>> = [];
+  let isClosed = false;
+
+  if (openPermit) {
+    const extSubs = submissions.filter((s) => s.kind === 'extension').sort((a, b) => a.submissionNo - b.submissionNo);
+    for (const ext of extSubs) {
+      const extActions = officeActions.filter((a) => a.submissionUuid === ext.dpsuuid);
+      const final = extActions.find((a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn');
+      const snap = (ext.snapshot ?? {}) as { newEndTime?: string | null; reason?: string; documents?: PermitDocumentRef[] };
+      let canDecideExt = false;
+      if (!final && engineReady) {
+        const reqs = await approvalRequestsInScopes(allScopes, ext.dpsuuid);
+        const pending = reqs.find((r) => r.status === 'pending');
+        if (pending) canDecideExt = approvalActorCanDecide(pending, actor.userUuid, actor.role).canDecide;
+      }
+      extensions.push({
+        dpsuuid: ext.dpsuuid,
+        extensionNo: ext.submissionNo,
+        newEndTime: snap.newEndTime ?? null,
+        reason: snap.reason ?? '',
+        documents: Array.isArray(snap.documents) ? snap.documents : [],
+        submittedAt: ext.submittedAt.toISOString(),
+        submittedByName: ext.submittedByName ?? null,
+        status: final
+          ? final.action === 'approved'
+            ? 'approved'
+            : final.action === 'returned'
+              ? 'refused'
+              : 'withdrawn'
+          : 'waiting',
+        remarks: final?.remarks ?? null,
+        decidedByName: final?.actorName ?? null,
+        decidedAt: final?.actedAt ? final.actedAt.toISOString() : null,
+        canDecide: canDecideExt,
+      });
+    }
+    const extDraftIds = ((openPermit.contents ?? {}) as PermitContents).extensionDraft?.documentIds ?? [];
+    if (extDraftIds.length > 0) {
+      extensionDraftDocs = await repo.findDocumentsByIds(extDraftIds);
+    }
+    if (openPermit.reactivatedAt) {
+      const links = await repo.findActiveLinksForPermit(openPermit.dpuuid);
+      let allSubmitted = links.length > 0;
+      for (const l of links) {
+        const lwo = await repo.findWorkOrder(l.workOrderId);
+        if (!lwo || !isWorkOrderSubmittedForPermitQuestions(lwo.status)) {
+          allSubmitted = false;
+          break;
+        }
+      }
+      isClosed = allSubmitted;
+    }
+  }
+
+  const allLinkedPermits = await repo.findAllPermitsForWorkOrder(wo.wouuid);
+  const hasPriorReactivatedPermit = !openPermit && allLinkedPermits.some((p) => Boolean(p.permit.reactivatedAt));
+  const wasSentBack = Boolean(wo.wasRejected);
 
   return {
     enabled: settings.enabled,
     threshold: { enabled: settings.thresholdEnabled, hours: settings.thresholdHours },
     requirement: req,
+    permitGate: gate,
     editableHere,
     isMaster: isMaster(actor),
+    isChiefEngineer: isChiefEngineer(actor),
     isShip: onShip,
     isInBatch: batch !== null,
     workOrderSubmitted: isWorkOrderSubmittedForPermitQuestions(wo.status),
+    wasSentBack,
+    hasPriorReactivatedPermit,
     vesselName: vessel?.name ?? wo.vesselId,
     equipment: {
       componentId: comp?.cuuid ?? '',
@@ -456,7 +539,8 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       ? {
           ...permitForScreen,
           statusCode: permitStatusCode,
-          status: permitStatusLabel(permitStatusCode),
+          status: isClosed ? 'Closed' : permitStatusLabel(permitStatusCode),
+          isClosed,
           canEditContents: canEdit,
           hasLateCancellation: lateCancellation,
           approvedEndTime: approvedEndTimeIso,
@@ -465,6 +549,8 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
     linkedWorkOrders,
     submissions,
     officeActions,
+    extensions,
+    extensionDraftDocs,
     pendingApproval,
     approverPreview,
     waiver: openWaiver,
@@ -1038,4 +1124,389 @@ export async function decideDeactivationSubject(
   }
 
   return maybeEngineDecide(pending.scope.screenId, subjectRef, decision, actor.userUuid, remarks);
+}
+
+// ── Step E: P6 Shutdown, Close unused, P7 Extensions, P8 Reactivation, permitGate ──
+
+export async function recordShutdown(
+  dpuuid: string,
+  body: { shutdownAt?: string; confirmEarly?: boolean },
+  actor: PermitActor,
+) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  const { status, submissions, officeActions } = await computeCurrentPermitStatus(permit);
+  if (status !== 'approved') {
+    if (status === 'expired_unused') {
+      throw new ConflictError('The approved window has expired without shutdown. Change the window and submit the permit again.');
+    }
+    throw new ConflictError(`Equipment shutdown can only be recorded when the permit is approved (current status: ${permitStatusLabel(status)}).`);
+  }
+
+  const shutdownAt = body.shutdownAt ? new Date(body.shutdownAt) : null;
+  if (!shutdownAt || Number.isNaN(shutdownAt.getTime())) {
+    throw new ValidationError('Shutdown time (UTC) is required.');
+  }
+
+  const now = new Date();
+  if (shutdownAt.getTime() > now.getTime()) {
+    throw new ValidationError('Shutdown time cannot be in the future.');
+  }
+
+  const latestPermitSub = [...submissions]
+    .filter((s) => s.kind === 'permit')
+    .sort((a, b) => a.submissionNo - b.submissionNo)
+    .pop();
+  const approvedAction = latestPermitSub
+    ? officeActions.find((a) => a.submissionUuid === latestPermitSub.dpsuuid && a.action === 'approved')
+    : undefined;
+  if (approvedAction?.actedAt && shutdownAt.getTime() < new Date(approvedAction.actedAt).getTime()) {
+    throw new ValidationError('Shutdown time cannot be earlier than the office approval time.');
+  }
+
+  const approvedEnd = getApprovedEndTime(submissions, officeActions);
+  if (approvedEnd && shutdownAt.getTime() > approvedEnd.getTime()) {
+    throw new ValidationError('Shutdown time cannot be after the approved end time.');
+  }
+
+  const snap = (latestPermitSub?.snapshot ?? {}) as { windowFrom?: string | null };
+  const approvedFrom = snap.windowFrom ? new Date(snap.windowFrom) : null;
+  if (approvedFrom && !Number.isNaN(approvedFrom.getTime()) && shutdownAt.getTime() < approvedFrom.getTime() && !body.confirmEarly) {
+    return {
+      requiresEarlyConfirmation: true,
+      warning: 'Earlier than the approved start. Continue?',
+    };
+  }
+
+  const updated = await repo.recordShutdown(permit, {
+    shutdownAt,
+    actorUuid: actor.userUuid,
+    actorName: actor.name,
+    actorPosition: actor.position ?? actor.role,
+  });
+  return { requiresEarlyConfirmation: false, permit: updated };
+}
+
+export async function closePermitUnused(dpuuid: string, actor: PermitActor) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  if (!isMaster(actor)) {
+    throw new ForbiddenError('Only the Master can close a deactivation permit as not used.');
+  }
+  if (permit.lastSubmissionNo <= 0) {
+    throw new ConflictError('An unsent draft can be deleted instead of closed as not used.');
+  }
+  if (permit.shutdownAt) {
+    throw new ConflictError('Cannot close as not used: equipment shutdown has already been recorded.');
+  }
+
+  const { status } = await computeCurrentPermitStatus(permit);
+  if (status === 'awaiting_sync' || status === 'awaiting_office' || status === 'no_approver') {
+    throw new ConflictError('This permit is waiting for an office decision. Withdraw the request before closing it as not used.');
+  }
+
+  return repo.closePermitUnused(permit, actor.userUuid, actor.name);
+}
+
+export async function saveExtensionDraft(
+  dpuuid: string,
+  body: { newEndTime?: string | null; reason?: string },
+  actor: PermitActor,
+) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  const { status } = await computeCurrentPermitStatus(permit);
+  if (status !== 'deactivated' && status !== 'window_ended') {
+    throw new ConflictError('An extension draft can only be edited while the equipment is deactivated.');
+  }
+
+  const prevContents = (permit.contents ?? {}) as PermitContents;
+  const prevDraft = prevContents.extensionDraft ?? { newEndTime: null, reason: '', documentIds: [] };
+  const nextContents: PermitContents = {
+    ...prevContents,
+    extensionDraft: {
+      newEndTime: body.newEndTime !== undefined ? body.newEndTime : prevDraft.newEndTime,
+      reason: body.reason !== undefined ? String(body.reason) : prevDraft.reason,
+      documentIds: Array.isArray(prevDraft.documentIds) ? prevDraft.documentIds : [],
+    },
+  };
+  return repo.updatePermitContents(permit, nextContents as unknown as Record<string, unknown>, actor.userUuid);
+}
+
+export async function uploadExtensionDocument(
+  dpuuid: string,
+  file: Express.Multer.File,
+  actor: PermitActor,
+) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  const { status } = await computeCurrentPermitStatus(permit);
+  if (status !== 'deactivated' && status !== 'window_ended') {
+    throw new ConflictError('Extension files can only be uploaded while the equipment is deactivated.');
+  }
+
+  const originWoId = await resolveOriginWorkOrderId(permit.dpuuid);
+  const prevContents = (permit.contents ?? {}) as PermitContents;
+  const prevDraft = prevContents.extensionDraft ?? { newEndTime: null, reason: '', documentIds: [] };
+  const extDocIds = Array.isArray(prevDraft.documentIds) ? prevDraft.documentIds : [];
+  if (extDocIds.length >= MAX_FILES_PER_PERMIT_OR_WAIVER) {
+    throw new ValidationError(`Maximum of ${MAX_FILES_PER_PERMIT_OR_WAIVER} files per extension reached.`);
+  }
+
+  const doc = await uploadDocument(
+    originWoId,
+    permit.vesselId,
+    'permitRiskAssessment',
+    file,
+    actor.name || actor.userUuid || 'system',
+    { skipPerWorkOrderLimit: true },
+  );
+
+  const nextContents: PermitContents = {
+    ...prevContents,
+    extensionDraft: {
+      ...prevDraft,
+      documentIds: [...extDocIds, doc.id],
+    },
+  };
+  await repo.updatePermitContents(permit, nextContents as unknown as Record<string, unknown>, actor.userUuid);
+  return doc;
+}
+
+export async function submitExtension(
+  dpuuid: string,
+  body: { newEndTime?: string; reason?: string },
+  actor: PermitActor,
+) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  if (!isMaster(actor)) {
+    throw new ForbiddenError('Only the Master can request a deactivation permit extension.');
+  }
+
+  const { status, submissions, officeActions, onShip } = await computeCurrentPermitStatus(permit);
+  if (status !== 'deactivated' && status !== 'window_ended') {
+    throw new ConflictError('An extension can only be requested while the equipment is deactivated.');
+  }
+
+  const contents = (permit.contents ?? {}) as PermitContents;
+  const draft = contents.extensionDraft ?? { newEndTime: null, reason: '', documentIds: [] };
+  const newEndTimeStr = body.newEndTime ?? draft.newEndTime;
+  const reason = String(body.reason ?? draft.reason ?? '').trim();
+
+  if (!newEndTimeStr) throw new ValidationError('New end time (UTC) is required.');
+  const newEndDate = new Date(newEndTimeStr);
+  if (Number.isNaN(newEndDate.getTime())) throw new ValidationError('Invalid new end time.');
+  if (newEndDate.getTime() <= Date.now()) {
+    throw new ValidationError('New end time must be in the future.');
+  }
+  const currentApprovedEnd = getApprovedEndTime(submissions, officeActions);
+  if (currentApprovedEnd && newEndDate.getTime() <= currentApprovedEnd.getTime()) {
+    throw new ValidationError('New end time must be later than the current approved end time.');
+  }
+  if (!reason) throw new ValidationError('Reason for extension is required.');
+
+  // Must have at least one NEW permitRiskAssessment file uploaded for this extension
+  const permitOwnedIds = new Set(Array.isArray(contents.documentIds) ? contents.documentIds : []);
+  const extDocIds = (Array.isArray(draft.documentIds) ? draft.documentIds : []).filter((id) => !permitOwnedIds.has(id));
+  if (extDocIds.length === 0) {
+    throw new ValidationError('At least one new Risk Assessment file must be uploaded for this extension.');
+  }
+
+  const documentRefs: PermitDocumentRef[] = [];
+  for (const docId of extDocIds) {
+    const hashed = await computeDocumentSha256(docId);
+    documentRefs.push({
+      id: docId,
+      fileName: hashed.fileName,
+      fileSize: hashed.fileSize,
+      sha256: hashed.sha256,
+      documentType: hashed.documentType,
+    });
+  }
+
+  const res = await repo.submitExtensionInTx({
+    dpuuid: permit.dpuuid,
+    vesselId: permit.vesselId,
+    newEndTime: newEndDate.toISOString(),
+    reason,
+    documents: documentRefs,
+    actorUuid: actor.userUuid,
+    actorName: actor.name,
+    actorPosition: actor.position,
+  });
+
+  if (!onShip) {
+    await approvalService.sweepDeactivationPermits(permit.vesselId).catch(() => {});
+  }
+  return res;
+}
+
+export async function recordReactivation(
+  dpuuid: string,
+  body: { reactivatedAt?: string; otherOfficerName?: string },
+  actor: PermitActor,
+) {
+  await requireFeatureEnabled();
+  const permit = await repo.findPermitByUuid(dpuuid);
+  if (!permit || permit.isDeleted) throw new NotFoundError('Deactivation permit not found.');
+  assertVesselAccess(actor, permit.vesselId);
+  await assertEditableHere(permit.vesselId);
+
+  const callerIsMaster = isMaster(actor);
+  const callerIsCE = isChiefEngineer(actor);
+  if (!callerIsMaster && !callerIsCE) {
+    throw new ForbiddenError('Only the Master or Chief Engineer can report job completion and reactivation.');
+  }
+
+  if (!permit.shutdownAt) {
+    throw new ConflictError('Cannot report reactivation before equipment shutdown is recorded.');
+  }
+  if (permit.reactivatedAt) {
+    throw new ConflictError('Reactivation has already been recorded and cannot be changed.');
+  }
+
+  const reactivatedAt = body.reactivatedAt ? new Date(body.reactivatedAt) : null;
+  if (!reactivatedAt || Number.isNaN(reactivatedAt.getTime())) {
+    throw new ValidationError('Reactivated at (UTC) is required.');
+  }
+  if (reactivatedAt.getTime() < new Date(permit.shutdownAt).getTime()) {
+    throw new ValidationError('Reactivation time cannot be earlier than the shutdown time.');
+  }
+  if (reactivatedAt.getTime() > Date.now()) {
+    throw new ValidationError('Reactivation time cannot be in the future.');
+  }
+
+  const otherName = String(body.otherOfficerName ?? '').trim();
+  if (!otherName) {
+    throw new ValidationError(
+      callerIsMaster ? 'Chief Engineer name is required.' : 'Master name is required.',
+    );
+  }
+
+  const callerName = (actor.name ?? '').trim() || (callerIsMaster ? 'Master' : 'Chief Engineer');
+  const updated = await repo.recordReactivation(permit, {
+    reactivatedAt,
+    reactivatedMasterName: callerIsMaster ? callerName : otherName,
+    reactivatedChiefEngName: callerIsCE ? callerName : otherName,
+    actorUuid: actor.userUuid,
+    actorPosition: callerIsMaster ? 'Master' : 'Chief Engineer',
+  });
+
+  // On shore: sweep immediately to close any waiting extension
+  if (!(await isShipInstance())) {
+    await approvalService.sweepDeactivationPermits(permit.vesselId).catch(() => {});
+  }
+
+  return updated;
+}
+
+/**
+ * Evaluate the pure permitGate for a Work Order (Section 9).
+ */
+export async function evaluateWorkOrderPermitGate(workOrderId: string): Promise<PermitGateResult> {
+  const settings = await settingsRepo.getDeactivationPermitSettings();
+  if (!settings.enabled) return { allowed: true, reason: null, code: 'OK' };
+
+  const wo = await repo.findWorkOrder(workOrderId);
+  if (!wo || wo.isDeleted) return { allowed: true, reason: null, code: 'OK' };
+
+  const req = permitRequirement(
+    {
+      deactivationPermitConfig: wo.deactivationPermitConfig,
+      workOrderType: wo.workOrderType ?? null,
+      takesOutOfService: wo.takesOutOfService ?? null,
+      estimatedOutOfServiceHours: wo.estimatedOutOfServiceHours ?? null,
+    },
+    { enabled: settings.thresholdEnabled, hours: settings.thresholdHours },
+  );
+
+  const [onShip, allWaivers, allLinkedPermits] = await Promise.all([
+    isShipInstance(),
+    repo.findAllWaiversForWorkOrder(wo.wouuid),
+    repo.findAllPermitsForWorkOrder(wo.wouuid),
+  ]);
+
+  let waiverApproved = false;
+  for (const w of allWaivers) {
+    const wActions = await repo.findOfficeActionsForWaiver(w.dpwvuuid);
+    if (waiverStatus(w, wActions, onShip ? 'ship' : 'shore') === 'waived') {
+      waiverApproved = true;
+      break;
+    }
+  }
+
+  const linkedPermits = [];
+  for (const { link, permit } of allLinkedPermits) {
+    const [subs, actions] = await Promise.all([
+      repo.findSubmissionsForPermit(permit.dpuuid),
+      repo.findOfficeActionsForPermit(permit.dpuuid),
+    ]);
+    const st = permitStatus({
+      permit,
+      submissions: subs,
+      officeActions: actions,
+      side: onShip ? 'ship' : 'shore',
+    });
+
+    // Link is accepted if it was part of an approved permit version OR its link request submission was approved
+    const linkSub = subs.find((s) => s.kind === 'link' && (s.snapshot as { linkUuid?: string })?.linkUuid === link.dpwuuid);
+    let linkAccepted = false;
+    if (linkSub) {
+      linkAccepted = actions.some((a) => a.submissionUuid === linkSub.dpsuuid && a.action === 'approved');
+    } else {
+      // Part of a permit submission snapshot that was approved
+      linkAccepted = subs.some((s) => {
+        if (s.kind !== 'permit') return false;
+        const approved = actions.some((a) => a.submissionUuid === s.dpsuuid && a.action === 'approved');
+        if (!approved) return false;
+        const snap = (s.snapshot ?? {}) as { linkedWorkOrders?: Array<{ workOrderId?: string }> };
+        return Array.isArray(snap.linkedWorkOrders) && snap.linkedWorkOrders.some((lw) => lw.workOrderId === wo.wouuid);
+      });
+    }
+
+    linkedPermits.push({
+      permitNo: permit.permitNo,
+      status: st,
+      lastSubmissionNo: permit.lastSubmissionNo,
+      linkAccepted,
+    });
+  }
+
+  return permitGate({
+    enabled: settings.enabled,
+    requirement: req,
+    waiverApproved,
+    linkedPermits,
+  });
+}
+
+export async function assertWorkOrderPermitGate(workOrderId: string): Promise<void> {
+  const gate = await evaluateWorkOrderPermitGate(workOrderId);
+  if (!gate.allowed) {
+    throw new ValidationError(
+      gate.reason || 'Submission locked: report job completion and reactivation in Part P first. You can still save a draft.',
+      { code: `DEACTIVATION_PERMIT_${gate.code}` },
+    );
+  }
 }

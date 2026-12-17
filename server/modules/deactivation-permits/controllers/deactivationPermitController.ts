@@ -120,3 +120,29 @@ export async function withdrawRequest(req: AuthenticatedRequest, res: Response) 
     ),
   );
 }
+
+export async function recordShutdown(req: AuthenticatedRequest, res: Response) {
+  res.json(await service.recordShutdown(req.params.dpuuid, req.body ?? {}, actorFromReq(req)));
+}
+
+export async function closePermitUnused(req: AuthenticatedRequest, res: Response) {
+  res.json(await service.closePermitUnused(req.params.dpuuid, actorFromReq(req)));
+}
+
+export async function saveExtensionDraft(req: AuthenticatedRequest, res: Response) {
+  res.json(await service.saveExtensionDraft(req.params.dpuuid, req.body ?? {}, actorFromReq(req)));
+}
+
+export async function uploadExtensionDocument(req: AuthenticatedRequest, res: Response) {
+  const file = req.file;
+  if (!file) throw new ValidationError('File is required.');
+  res.status(201).json(await service.uploadExtensionDocument(req.params.dpuuid, file, actorFromReq(req)));
+}
+
+export async function submitExtension(req: AuthenticatedRequest, res: Response) {
+  res.status(201).json(await service.submitExtension(req.params.dpuuid, req.body ?? {}, actorFromReq(req)));
+}
+
+export async function recordReactivation(req: AuthenticatedRequest, res: Response) {
+  res.json(await service.recordReactivation(req.params.dpuuid, req.body ?? {}, actorFromReq(req)));
+}

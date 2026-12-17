@@ -434,6 +434,71 @@ export function waiverStatusLabel(status: WaiverStatus): string {
   }
 }
 
+// ── Step E: Pure Work Order submission/completion gate (Section 9) ───────────
+
+export interface PermitGateInput {
+  enabled: boolean;
+  requirement: PermitRequirement;
+  waiverApproved: boolean;
+  linkedPermits: ReadonlyArray<{
+    permitNo: string;
+    status: PermitStatus;
+    lastSubmissionNo: number;
+    /** True when the Work Order link was part of an approved permit version OR its link request was approved. */
+    linkAccepted: boolean;
+  }>;
+}
+
+export interface PermitGateResult {
+  allowed: boolean;
+  reason: string | null;
+  code: 'OK' | 'ASK_CREW' | 'OPEN_PERMIT' | 'PERMIT_REQUIRED';
+}
+
+export function permitGate(input: PermitGateInput): PermitGateResult {
+  if (!input.enabled) {
+    return { allowed: true, reason: null, code: 'OK' };
+  }
+
+  if (input.requirement === 'ask_crew') {
+    return {
+      allowed: false,
+      reason: "Answer 'Takes equipment out of service?' in Part A first.",
+      code: 'ASK_CREW',
+    };
+  }
+
+  // Condition 2: no linked permit is open (sent at least once, not reactivated and not closed as not used).
+  // A voluntary permit counts from the moment it is sent. An unsent draft (lastSubmissionNo === 0) does not count.
+  const openPermit = input.linkedPermits.find(
+    (p) => p.lastSubmissionNo > 0 && p.status !== 'reactivated' && p.status !== 'closed_unused',
+  );
+  if (openPermit) {
+    return {
+      allowed: false,
+      reason: 'Submission locked: report job completion and reactivation in Part P first. You can still save a draft.',
+      code: 'OPEN_PERMIT',
+    };
+  }
+
+  // Condition 1: not_required/never OR waiverApproved OR at least one reactivated permit with an accepted link.
+  const requirementSatisfied =
+    input.requirement === 'not_required' ||
+    input.requirement === 'never' ||
+    input.waiverApproved ||
+    input.linkedPermits.some((p) => p.status === 'reactivated' && p.linkAccepted);
+
+  if (!requirementSatisfied) {
+    return {
+      allowed: false,
+      reason: 'Submission locked: report job completion and reactivation in Part P first. You can still save a draft.',
+      code: 'PERMIT_REQUIRED',
+    };
+  }
+
+  return { allowed: true, reason: null, code: 'OK' };
+}
+
 // Backwards-compatible aliases for Step C tests
 export function calculatePermitStatus(
   permit: { lastSubmissionNo: number },

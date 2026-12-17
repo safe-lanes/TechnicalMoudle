@@ -38,16 +38,23 @@ import {
   type PermitRequirement,
   type PermitSubmissionSnapshot,
 } from "@shared/deactivationPermit";
+import { DeactivationPermitLifecyclePanels, type ExtensionItem } from "./DeactivationPermitLifecyclePanels";
 
 interface PermitContextResponse {
   enabled: boolean;
   threshold: { enabled: boolean; hours: number | null };
   requirement: PermitRequirement;
+  permitGate?: { allowed: boolean; reason: string | null; code: string };
   editableHere: boolean;
   isMaster: boolean;
+  isChiefEngineer?: boolean;
   isShip: boolean;
   isInBatch: boolean;
   workOrderSubmitted: boolean;
+  wasSentBack?: boolean;
+  hasPriorReactivatedPermit?: boolean;
+  extensions?: ExtensionItem[];
+  extensionDraftDocs?: Array<{ id: string; fileName: string; fileSize: number }>;
   vesselName: string;
   equipment: {
     componentId: string;
@@ -67,9 +74,17 @@ interface PermitContextResponse {
     createdAt: string;
     statusCode?: string;
     status: string;
+    isClosed?: boolean;
     canEditContents?: boolean;
     hasLateCancellation?: boolean;
     approvedEndTime?: string | null;
+    shutdownAt?: string | null;
+    shutdownByName?: string | null;
+    shutdownByPosition?: string | null;
+    reactivatedAt?: string | null;
+    reactivatedMasterName?: string | null;
+    reactivatedCeName?: string | null;
+    closedUnusedAt?: string | null;
   } | null;
   linkedWorkOrders: Array<{
     dpwuuid?: string;
@@ -740,7 +755,34 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
       {/* Case 2: No permit and no waiver yet */}
       {!permit && !waiver && (
         <div className="space-y-4">
-          {ctx.requirement === "required" ? (
+          {ctx.wasSentBack && ctx.hasPriorReactivatedPermit && ctx.editableHere && !ctx.workOrderSubmitted && !ctx.isInBatch ? (
+            <div className="rounded-md border border-blue-200 bg-blue-50/50 p-4 space-y-3" data-testid="sent-back-permit-prompt">
+              <p className="text-sm font-medium text-[#1e3a5f]">
+                A previous deactivation permit for this Work Order was already reactivated. Will the equipment be taken out of service again?
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setBanner({ kind: "info", text: "Previous reactivated permit counts — no new permit needed." })}
+                  data-testid="button-sent-back-no"
+                >
+                  No
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-[#1e3a5f] hover:bg-[#162d4a] text-white"
+                  onClick={() => raiseMutation.mutate()}
+                  disabled={raiseMutation.isPending}
+                  data-testid="button-sent-back-yes-raise"
+                >
+                  Yes, raise a new permit
+                </Button>
+              </div>
+            </div>
+          ) : ctx.requirement === "required" ? (
             <div className="rounded-md border border-amber-200 bg-amber-50/50 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-sm text-amber-900">
@@ -1503,6 +1545,25 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
             )}
           </div>
 
+          {/* P6 Shutdown, P7 Extensions, P8 Reactivation, and Emailed Approval Evidence */}
+          <DeactivationPermitLifecyclePanels
+            permit={permit}
+            editableHere={ctx.editableHere}
+            isMaster={ctx.isMaster}
+            isChiefEngineer={Boolean(ctx.isChiefEngineer)}
+            extensions={ctx.extensions ?? []}
+            extensionDraftDocs={ctx.extensionDraftDocs ?? []}
+            emailEvidenceDocs={ctx.documents.filter((d) => d.documentType === "permitEmailEvidence")}
+            onInvalidate={invalidate}
+            onBanner={setBanner}
+            onDecideExtension={(dpsuuid, decision, remarks) =>
+              decideMutation.mutate({ kind: "submission", id: dpsuuid, decision, remarks })
+            }
+            onWithdrawExtension={(dpsuuid) =>
+              withdrawMutation.mutate({ subjectType: "deactivation-extension", subjectRef: dpsuuid })
+            }
+          />
+
           {/* Action Buttons */}
           {!formReadOnly && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-4">
@@ -1654,6 +1715,34 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
         fileSize={previewDoc?.fileSize}
         fetchUrl={previewDoc ? `/technical/api/work-order-documents/${encodeURIComponent(previewDoc.id)}/download` : undefined}
       />
+    </div>
+  );
+}
+
+export function DeactivationPermitPartBLockBanner({ workOrderId }: { workOrderId?: string | null }) {
+  const { data: settings } = useDeactivationPermitSettings();
+  const { data: ctx } = useQuery<PermitContextResponse>({
+    queryKey: ["/technical/api/work-orders", workOrderId, "deactivation-permit"],
+    enabled: Boolean(settings?.enabled && workOrderId),
+    retry: false,
+    queryFn: async () => {
+      const res = await fetch(`/technical/api/work-orders/${encodeURIComponent(workOrderId!)}/deactivation-permit`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+  });
+
+  if (!settings?.enabled || !ctx || ctx.workOrderSubmitted || !ctx.permitGate || ctx.permitGate.allowed) {
+    return null;
+  }
+
+  return (
+    <div
+      className="mt-3 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+      data-testid="part-b-permit-lock-banner"
+    >
+      <Lock className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+      <span>{ctx.permitGate.reason}</span>
     </div>
   );
 }

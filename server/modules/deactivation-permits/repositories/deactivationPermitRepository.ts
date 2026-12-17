@@ -122,6 +122,235 @@ export async function findActiveLinksForPermit(permitUuid: string): Promise<Deac
     .orderBy(asc(deactivationPermitWorkOrders.linkedAt));
 }
 
+export async function findAllPermitsForWorkOrder(workOrderId: string): Promise<Array<{ link: DeactivationPermitWorkOrder; permit: DeactivationPermit }>> {
+  const links = await findActivePermitLinksForWorkOrder(workOrderId);
+  const out: Array<{ link: DeactivationPermitWorkOrder; permit: DeactivationPermit }> = [];
+  for (const link of links) {
+    const permit = await findPermitByUuid(link.permitUuid);
+    if (permit && !permit.isDeleted) {
+      out.push({ link, permit });
+    }
+  }
+  return out;
+}
+
+export async function recordShutdown(
+  before: DeactivationPermit,
+  params: { shutdownAt: Date; actorUuid: string | null; actorName: string | null; actorPosition: string | null },
+): Promise<DeactivationPermit> {
+  const [updated] = await db()
+    .update(deactivationPermits)
+    .set({
+      shutdownAt: params.shutdownAt,
+      shutdownByUuid: params.actorUuid,
+      shutdownByName: params.actorName,
+      shutdownByPosition: params.actorPosition,
+      updatedByUuid: params.actorUuid,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(deactivationPermits.dpuuid, before.dpuuid), isNull(deactivationPermits.shutdownAt)))
+    .returning();
+
+  if (!updated) {
+    throw new ConflictError('Equipment shutdown has already been recorded and cannot be changed.');
+  }
+
+  try {
+    await logFieldChanges('deactivation_permits', updated.dpuuid, updated.vesselId, before, updated, params.actorUuid || 'system');
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit shutdown:', e);
+  }
+  return updated;
+}
+
+export async function closePermitUnused(
+  before: DeactivationPermit,
+  actorUuid: string | null,
+  actorName: string | null = null,
+): Promise<DeactivationPermit> {
+  const [updated] = await db()
+    .update(deactivationPermits)
+    .set({
+      closedUnusedAt: new Date(),
+      closedUnusedByName: actorName,
+      updatedByUuid: actorUuid,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(deactivationPermits.dpuuid, before.dpuuid), isNull(deactivationPermits.shutdownAt), isNull(deactivationPermits.closedUnusedAt)))
+    .returning();
+
+  if (!updated) {
+    throw new ConflictError('This permit cannot be closed as not used.');
+  }
+
+  try {
+    await logFieldChanges('deactivation_permits', updated.dpuuid, updated.vesselId, before, updated, actorUuid || 'system');
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit close unused:', e);
+  }
+  return updated;
+}
+
+export async function updatePermitContents(
+  before: DeactivationPermit,
+  contents: Record<string, unknown>,
+  actorUuid: string | null,
+): Promise<DeactivationPermit> {
+  const [updated] = await db()
+    .update(deactivationPermits)
+    .set({
+      contents,
+      updatedByUuid: actorUuid,
+      updatedAt: new Date(),
+    })
+    .where(eq(deactivationPermits.dpuuid, before.dpuuid))
+    .returning();
+
+  if (!updated) throw new NotFoundError('Deactivation permit not found.');
+  try {
+    await logFieldChanges('deactivation_permits', updated.dpuuid, updated.vesselId, before, updated, actorUuid || 'system');
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit contents update:', e);
+  }
+  return updated;
+}
+
+export async function submitExtensionInTx(params: {
+  dpuuid: string;
+  vesselId: string;
+  newEndTime: string;
+  reason: string;
+  documents: PermitDocumentRef[];
+  actorUuid: string | null;
+  actorName: string | null;
+  actorPosition: string | null;
+}): Promise<{ permit: DeactivationPermit; submission: DeactivationPermitSubmission }> {
+  const { before, permit, submission } = await db().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${vesselPermitLockKey(params.vesselId)}))`);
+
+    const [freshPermit] = await tx
+      .select()
+      .from(deactivationPermits)
+      .where(and(eq(deactivationPermits.dpuuid, params.dpuuid), eq(deactivationPermits.isDeleted, false)))
+      .limit(1);
+    if (!freshPermit) throw new NotFoundError('Deactivation permit not found.');
+    if (!freshPermit.shutdownAt || freshPermit.reactivatedAt) {
+      throw new ConflictError('An extension can only be requested while the equipment is deactivated.');
+    }
+
+    const existingExts = await tx
+      .select({ submissionNo: deactivationPermitSubmissions.submissionNo, dpsuuid: deactivationPermitSubmissions.dpsuuid })
+      .from(deactivationPermitSubmissions)
+      .where(
+        and(
+          eq(deactivationPermitSubmissions.permitUuid, freshPermit.dpuuid),
+          eq(deactivationPermitSubmissions.kind, 'extension'),
+          eq(deactivationPermitSubmissions.isDeleted, false),
+        ),
+      );
+
+    // Ensure no other extension is currently waiting
+    for (const ext of existingExts) {
+      const extActions = await tx
+        .select({ action: deactivationPermitOfficeActions.action })
+        .from(deactivationPermitOfficeActions)
+        .where(and(eq(deactivationPermitOfficeActions.submissionUuid, ext.dpsuuid), eq(deactivationPermitOfficeActions.isDeleted, false)));
+      const decided = extActions.some((a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn');
+      if (!decided) {
+        throw new ConflictError('Another extension request is already waiting for office approval.');
+      }
+    }
+
+    const nextExtNo = existingExts.reduce((m, r) => Math.max(m, r.submissionNo), 0) + 1;
+    const prevContents = (freshPermit.contents ?? {}) as PermitContents;
+    const nextContents: PermitContents = {
+      ...prevContents,
+      extensionDraft: undefined,
+    };
+    delete nextContents.extensionDraft;
+
+    const [updatedPermit] = await tx
+      .update(deactivationPermits)
+      .set({
+        contents: nextContents as unknown as Record<string, unknown>,
+        updatedByUuid: params.actorUuid,
+        updatedAt: new Date(),
+      })
+      .where(eq(deactivationPermits.dpuuid, freshPermit.dpuuid))
+      .returning();
+
+    const [createdSub] = await tx
+      .insert(deactivationPermitSubmissions)
+      .values({
+        permitUuid: freshPermit.dpuuid,
+        vesselId: freshPermit.vesselId,
+        kind: 'extension',
+        submissionNo: nextExtNo,
+        snapshot: {
+          permitNo: freshPermit.permitNo,
+          newEndTime: params.newEndTime,
+          reason: params.reason,
+          documents: params.documents,
+        },
+        submittedByUuid: params.actorUuid,
+        submittedByName: params.actorName,
+        submittedByPosition: params.actorPosition,
+        createdByUuid: params.actorUuid,
+        updatedByUuid: params.actorUuid,
+        isDeleted: false,
+        isSync: false,
+      })
+      .returning();
+
+    return { before: freshPermit, permit: updatedPermit, submission: createdSub };
+  });
+
+  try {
+    await logFieldChanges('deactivation_permits', permit.dpuuid, permit.vesselId, before, permit, params.actorUuid || 'system');
+    await logFieldChanges('deactivation_permit_submissions', submission.dpsuuid, submission.vesselId, null, submission, params.actorUuid || 'system');
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit extension submit:', e);
+  }
+
+  return { permit, submission };
+}
+
+export async function recordReactivation(
+  before: DeactivationPermit,
+  params: {
+    reactivatedAt: Date;
+    reactivatedMasterName: string;
+    reactivatedChiefEngName: string;
+    actorUuid: string | null;
+    actorPosition: string | null;
+  },
+): Promise<DeactivationPermit> {
+  const [updated] = await db()
+    .update(deactivationPermits)
+    .set({
+      reactivatedAt: params.reactivatedAt,
+      reactivatedMasterName: params.reactivatedMasterName,
+      reactivatedCeName: params.reactivatedChiefEngName,
+      reactivatedByUuid: params.actorUuid,
+      reactivatedByPosition: params.actorPosition,
+      updatedByUuid: params.actorUuid,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(deactivationPermits.dpuuid, before.dpuuid), isNull(deactivationPermits.reactivatedAt)))
+    .returning();
+
+  if (!updated) {
+    throw new ConflictError('Reactivation has already been recorded and cannot be changed.');
+  }
+
+  try {
+    await logFieldChanges('deactivation_permits', updated.dpuuid, updated.vesselId, before, updated, params.actorUuid || 'system');
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit reactivation:', e);
+  }
+  return updated;
+}
+
 export async function findOpenPermitForWorkOrder(workOrderId: string): Promise<DeactivationPermit | null> {
   const links = await findActivePermitLinksForWorkOrder(workOrderId);
   for (const link of links) {

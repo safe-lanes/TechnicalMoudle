@@ -94,7 +94,7 @@ import { OfficeReviewerRoleSelect, normalizeOfficeReviewerRoleRuids, sameOfficeR
 import { AddJobDepartmentSelect } from "@/components/pms/AddJobDepartmentSelect";
 import { normalizeWorkOrderOfficeReviewConfig, officeReviewerRuleLabel } from "@shared/officeReviewer";
 import { WorkOrderOutOfServiceQuestion } from "@/components/WorkOrderOutOfServiceQuestion";
-import { DeactivationPermitSection } from "@/components/DeactivationPermitSection";
+import { DeactivationPermitSection, DeactivationPermitPartBLockBanner } from "@/components/DeactivationPermitSection";
 
 export interface HistoryWorkOrderPayload {
   template: WorkOrder;
@@ -5805,6 +5805,7 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
                   description="Enter work completion details here including Risk assessment, checklists, comments etc."
                   variant="inline"
                 />
+                <DeactivationPermitPartBLockBanner workOrderId={context?.workOrder?.wouuid ?? workOrderId} />
                 {canOfficeEditPartB && !partBEditMode && (
                   <Button
                     variant="outline"

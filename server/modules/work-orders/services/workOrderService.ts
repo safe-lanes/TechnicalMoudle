@@ -1157,6 +1157,11 @@ export async function updateWorkOrder(id: string, body: any, opts: { viaBatch?: 
         throw new ValidationError(`The work order cannot be submitted yet. ${gate.submitBlockReasons.join('; ')}.`,
           { code: 'WO_FORMS_BEFORE_SUBMIT', forms: gate.submitBlockReasons });
       }
+      // Critical Equipment Deactivation Permit gate (Step E, Section 9): blocks submit only, never Save Draft.
+      if (submitting) {
+        const { assertWorkOrderPermitGate } = await import('../../deactivation-permits/services/deactivationPermitService');
+        await assertWorkOrderPermitGate(existingWO.wouuid);
+      }
     }
   }
 

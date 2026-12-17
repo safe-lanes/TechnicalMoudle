@@ -247,7 +247,9 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
 
   // ── Check first: nothing is written in this block ──
   const problems: BatchWorkOrderProblem[] = [];
+  const { assertWorkOrderPermitGate } = await import('../../deactivation-permits/services/deactivationPermitService');
   if (body) {
+    try { await assertWorkOrderPermitGate(master.wouuid); } catch (e) { problems.push(problemOf(master, 'master', e)); }
     const missing: string[] = [];
     if (!shared.startDateTime) missing.push('Start Date / Time');
     if (!shared.completionDateTime) missing.push('Completion Date / Time');
@@ -263,6 +265,7 @@ export async function submitBatch(masterRef: string, masterBody: Record<string, 
   const payloads = new Map<string, Record<string, unknown>>();
   const meters = meterReadingsOf(fillView?.members ?? []);
   for (const { wo, fill } of todo) {
+    try { await assertWorkOrderPermitGate(wo.wouuid); } catch (e) { problems.push(problemOf(wo, 'inherited', e)); continue; }
     const own = ownProblems(fill, shared, meters);
     if (own.length > 0) { problems.push({ workOrderId: wo.id, workOrderNo: wo.workOrderNo ?? null, role: 'inherited', code: 'BATCH_REQUIRED_FIELDS', message: Array.from(new Set(own)).join(' ') }); continue; }
     const payload = { ...memberPayload(fill, shared, meters, actor), ...b1Statuses(fill, body, b1Links) };
