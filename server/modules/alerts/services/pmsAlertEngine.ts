@@ -269,7 +269,44 @@ export class PmsAlertEngine {
         }
       }
 
-      // 7. Defect evaluators share storage.getDefects() — load once if enabled.
+      // 8. Deactivation permit overdue alert (Step F, Section 10 — follows defect_overdue pattern)
+      const dpOverduePolicy = policyMap.get('deactivation_permit_overdue');
+      if (dpOverduePolicy) {
+        try {
+          const { evaluateDeactivationPermitOverdue } = await import('../evaluators/deactivationPermitEvaluators');
+          const { getDeactivationDashboardSummary } = await import('../../deactivation-permits/services/deactivationPermitVisibilityService');
+          const summary = await getDeactivationDashboardSummary({
+            userUuid: null,
+            name: 'System',
+            position: null,
+            role: 'Office',
+            userType: 'Office',
+          });
+          if (summary.enabled) {
+            const candidates = summary.deactivated.map((d) => ({
+              permitUuid: d.permitUuid,
+              permitNo: d.permitNo,
+              vesselId: d.vesselId,
+              vesselName: d.vesselName,
+              equipmentName: d.equipmentName,
+              shutdownAt: new Date(d.shutdownAt),
+              reactivatedAt: null,
+              approvedEndTime: d.approvedEndTime ? new Date(d.approvedEndTime) : null,
+              hasWaitingExtension: d.extensionStatus === 'waiting',
+              lastSyncAt: d.lastSyncAt,
+            }));
+            const { alerts } = evaluateDeactivationPermitOverdue(candidates, dpOverduePolicy, existingDedupeKeys, {
+              isShip: summary.isShip,
+            });
+            for (const alert of alerts) {
+              await this.createAlertEvent(dpOverduePolicy, alert);
+              existingDedupeKeys.add(alert.dedupeKey);
+            }
+          }
+        } catch (err) {
+          console.error('[PmsAlertEngine] Deactivation permit overdue evaluation failed:', err);
+        }
+      }
       const defectOverduePolicy = policyMap.get('defect_overdue');
       const defectCocPolicy = policyMap.get('defect_coc');
       if (defectOverduePolicy || defectCocPolicy) {

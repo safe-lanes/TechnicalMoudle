@@ -63,6 +63,11 @@ export async function getApprovalDiagnostics(now = new Date()): Promise<Approval
       // Repeat extension falls back to the first-extension chain — only a gap when that is missing too.
       if (m.screenId === 'defects-repeat-extension' && m.enabled
         && matrix.some((x) => x.screenId === 'defects-extension' && x.classification === m.classification && x.enabled && x.active)) continue;
+      // Step F: deactivation permit fallback chains (extension/waiver -> approval; repeat -> extension -> approval)
+      if ((m.screenId === 'pms-deactivation-extension' || m.screenId === 'pms-deactivation-waiver') && m.enabled
+        && matrix.some((x) => x.screenId === 'pms-deactivation-approval' && x.classification === m.classification && x.enabled && x.active)) continue;
+      if (m.screenId === 'pms-deactivation-repeat-extension' && m.enabled
+        && matrix.some((x) => (x.screenId === 'pms-deactivation-extension' || x.screenId === 'pms-deactivation-approval') && x.classification === m.classification && x.enabled && x.active)) continue;
       blocked.push({ moduleId, text: `${m.label} — ${m.classification}`, detail: m.enabled ? 'no approval chain set up' : 'switched off' });
     }
   }
@@ -133,6 +138,16 @@ export async function getApprovalDiagnostics(now = new Date()): Promise<Approval
     if (d.confirmCompleted === true && d.verified !== true) await addFailed('defects', ['defects-verification'], d.duuid, d.vesselId ?? null, 'Defect verification');
   }
 
+  // 5. Deactivation permit issues (Step F: unstarted requests & critical Jobs with blank setting — names, not raw IDs)
+  let dpUnstarted: DiagnosticRow[] = [];
+  let dpBlankJobs: DiagnosticRow[] = [];
+  try {
+    const { getDeactivationDiagnosticsIssues } = await import('../deactivation-permits/services/deactivationPermitVisibilityService');
+    const dpIssues = await getDeactivationDiagnosticsIssues();
+    dpUnstarted = dpIssues.unstartedRequests.map((r) => ({ moduleId: 'technical', text: r.text, detail: r.detail }));
+    dpBlankJobs = dpIssues.blankCriticalJobs.map((r) => ({ moduleId: 'technical', text: r.text, detail: r.detail }));
+  } catch { /* non-fatal */ }
+
   const groups: DiagnosticGroup[] = [
     { key: 'blockedActions', title: 'Approval actions that cannot be submitted', rows: blocked,
       consequence: 'Requests for these actions are refused on shore (ship requests wait on shore) until a chain exists.',
@@ -146,6 +161,12 @@ export async function getApprovalDiagnostics(now = new Date()): Promise<Approval
     { key: 'failedUpdates', title: 'Approvals finished but the record was not updated', rows: failed,
       consequence: 'The approval shows as decided, but the change request, work order or defect still waits.',
       instruction: 'Press "Apply again". If it fails again, contact support with the request details.' },
+    { key: 'deactivationUnstarted', title: 'Deactivation permit requests that could not be started', rows: dpUnstarted,
+      consequence: 'These permit or waiver requests are waiting with no approver assigned for the vessel.',
+      instruction: 'Configure the deactivation permit workflow or assign an approver, then press Retry.' },
+    { key: 'deactivationBlankJobs', title: 'Critical Jobs with blank deactivation permit setting', rows: dpBlankJobs,
+      consequence: 'Work Orders for these critical Jobs will ask the crew whether the job takes equipment out of service.',
+      instruction: 'Open each critical Job and set Deactivation Permit Required to Yes or No.' },
   ].filter((g) => g.rows.length > 0);
   return { generatedAt, available: true, healthy: groups.length === 0, groups };
 }

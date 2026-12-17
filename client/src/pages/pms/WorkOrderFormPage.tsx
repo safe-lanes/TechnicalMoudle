@@ -1008,6 +1008,21 @@ const WorkOrderFormPage: React.FC<WorkOrderFormPageProps> = ({
         },
       });
 
+      // Step F: append Part P ONLY when this Work Order has a deactivation permit or waiver
+      try {
+        const woUuidForPdf = context?.workOrder?.wouuid ?? workOrderId;
+        if (woUuidForPdf) {
+          const pRes = await fetch(`/technical/api/work-orders/${encodeURIComponent(woUuidForPdf)}/deactivation-permit`);
+          if (pRes.ok) {
+            const pCtx = await pRes.json();
+            const { appendPartPToWorkOrderPdf } = await import('@/lib/deactivationPermitPdf');
+            appendPartPToWorkOrderPdf(doc, autoTable, pCtx);
+          }
+        }
+      } catch {
+        // Non-fatal: Work Order PDF still saves without Part P if feature is off or unavailable
+      }
+
       doc.save(`work-history-${(workOrderNo || 'WO').replace(/[^a-zA-Z0-9]/g, '-')}-${new Date().toISOString().slice(0, 10)}.pdf`);
     } catch (err) {
       console.error('PDF export failed:', err);

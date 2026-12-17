@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import FormApprovalsPending from "@/components/approvals/FormApprovalsPending";
 import DeactivationPermitsPending from "@/components/approvals/DeactivationPermitsPending";
+import DeactivatedCriticalEquipmentPanel from "@/components/pms/DeactivatedCriticalEquipmentPanel";
 import { BatchPendingStrip } from "@/components/pms/WorkOrderBatchDecision";
 import { useLocation } from "wouter";
 import { useQuery, useQueries, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -3251,6 +3252,7 @@ const Dashboard = () => {
                       {/* 2-Dec-2026: work order form approvals this user can act on (Type: Form Approval) */}
                       <FormApprovalsPending enabled={!isVessel} />
                       <DeactivationPermitsPending enabled={!isVessel} />
+                      <DeactivatedCriticalEquipmentPanel />
                       {/* 9-Dec-2026, Work Order Batching: batches among the pending approvals, opened as one */}
                       <BatchPendingStrip
                         rows={operationKPIs.pendingApprovalWOs as any}

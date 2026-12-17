@@ -3,6 +3,7 @@ import type { AuthenticatedRequest } from '../../../middleware/auth';
 import { ValidationError } from '../../shared/errors';
 import * as service from '../services/deactivationPermitService';
 import * as approvalService from '../services/deactivationPermitApprovalService';
+import * as visibilityService from '../services/deactivationPermitVisibilityService';
 import { requestWithdrawal } from '../../approvals/approvalWithdrawalService';
 
 function actorFromReq(req: AuthenticatedRequest): service.PermitActor {
@@ -145,4 +146,13 @@ export async function submitExtension(req: AuthenticatedRequest, res: Response) 
 
 export async function recordReactivation(req: AuthenticatedRequest, res: Response) {
   res.json(await service.recordReactivation(req.params.dpuuid, req.body ?? {}, actorFromReq(req)));
+}
+
+export async function getDashboardSummary(req: AuthenticatedRequest, res: Response) {
+  res.json(await visibilityService.getDeactivationDashboardSummary(actorFromReq(req)));
+}
+
+export async function retrySweep(_req: AuthenticatedRequest, res: Response) {
+  const started = await approvalService.sweepAllDeactivationPermits();
+  res.json({ retried: true, started });
 }

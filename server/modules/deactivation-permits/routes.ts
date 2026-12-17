@@ -23,6 +23,8 @@ router.post('/deactivation-permits/checklist-items', canEditSettings, asyncHandl
 router.put('/deactivation-permits/checklist-items/reorder', canEditSettings, asyncHandler(settingsCtrl.reorderChecklist));
 router.put('/deactivation-permits/checklist-items/:dpcuuid', canEditSettings, asyncHandler(settingsCtrl.editChecklistItem));
 router.get('/deactivation-permits/pending', asyncHandler(permitCtrl.listPendingApprovals));
+router.get('/deactivation-permits/dashboard', asyncHandler(permitCtrl.getDashboardSummary));
+router.post('/deactivation-permits/retry-sweep', asyncHandler(permitCtrl.retrySweep));
 router.post('/deactivation-permits/withdraw', asyncHandler(permitCtrl.withdrawRequest));
 router.post('/deactivation-permits/submissions/:dpsuuid/decide', asyncHandler(permitCtrl.decideSubmission));
 router.post('/deactivation-permits/waivers/:dpwvuuid/decide', asyncHandler(permitCtrl.decideWaiver));
