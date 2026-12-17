@@ -13,6 +13,7 @@ import { AppError } from '../shared/errors';
 import { recordApprovalEvent, type HistorySubjectType } from './approvalHistoryService';
 import { currentEngineTenantId } from './tenantProvider';
 import { TECHNICAL_MODULE_ID, technicalApprovalCard, type TechnicalSubject } from './approvalCard';
+import { isDeactivationPermitScreen } from './jobOfficeReviewers';
 import { getRequestContext } from '../../middleware/requestContext';
 
 // F3b (Q3): host admin roles that get the engine decide-override on a zero-approver step.
@@ -21,6 +22,7 @@ import { getRequestContext } from '../../middleware/requestContext';
 const APPROVAL_ADMIN_ROLES: ReadonlySet<string> = new Set(['Sail Admin', 'Super Admin', 'PMS Admin']);
 
 let engine: ApprovalEngine | null = null;
+export function getApprovalEngine(): ApprovalEngine | null { return engine; }
 export function setTechnicalEngine(e: ApprovalEngine | null): void { engine = e; }
 export function getTechnicalEngine(): ApprovalEngine | null { return engine; }
 
@@ -269,7 +271,8 @@ export function approvalActorCanDecide(
   const mine = doneHere ? undefined : active.find((slot) => (slot.resolvedApproverIds ?? []).includes(actorUserId));
   if (mine) return { canDecide: true, slotId: `${mine.nodeKey}:${mine.slotOrdinal}` };
   const role = actorRole ?? getRequestContext()?.rbacRole;
-  if (isApprovalAdminRole(role)) {
+  // Step D: Sail / Super / PMS Admin NEVER rescue empty steps or override deactivation permit scopes.
+  if (isApprovalAdminRole(role) && !isDeactivationPermitScreen(request.scope.screenId)) {
     const empty = stuckEmptySlot(request.snapshot.nodes, request.slots);
     if (empty) return { canDecide: true, slotId: `${empty.nodeKey}:${empty.slotOrdinal}` };
     // 19-Nov-2026 (Jeevan C1): mirrors the card's adminMayDecide — Sail Admin on WO office review.
@@ -444,6 +447,14 @@ export async function approvalArrivalSweep(vesselId: string): Promise<{ submitte
     submitted += await sweepFormApprovals(vesselId);
   } catch (e) {
     console.error(`[approvals] form approval arrival sweep failed for vessel ${vesselId} (non-fatal):`, e);
+  }
+
+  // ── Critical Equipment Deactivation Permit leg (Step D) ───────────────────────
+  try {
+    const { sweepDeactivationPermits } = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+    submitted += await sweepDeactivationPermits(vesselId);
+  } catch (e) {
+    console.error(`[approvals] deactivation permit arrival sweep failed for vessel ${vesselId} (non-fatal):`, e);
   }
 
   // ── Defects leg (second integration, 03-Sep-2026) ─────────────────────────────

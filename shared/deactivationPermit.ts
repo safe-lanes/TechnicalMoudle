@@ -194,43 +194,269 @@ export interface PermitSubmissionSnapshot {
   noAnswerWarnings: string[];
 }
 
-export type CalculatedPermitStatus =
-  | 'Draft'
-  | 'Sent, waiting to sync'
-  | 'Waiting for office approval';
+export type PermitStatus =
+  | 'draft'
+  | 'awaiting_sync'
+  | 'awaiting_office'
+  | 'no_approver'
+  | 'returned'
+  | 'withdrawn'
+  | 'approved'
+  | 'approval_cancelled'
+  | 'expired_unused'
+  | 'deactivated'
+  | 'window_ended'
+  | 'reactivated'
+  | 'closed_unused';
 
-export type CalculatedWaiverStatus =
-  | 'Sent, waiting to sync'
-  | 'Waiting for office approval';
+export type WaiverStatus =
+  | 'awaiting_sync'
+  | 'awaiting_office'
+  | 'no_approver'
+  | 'refused'
+  | 'waived'
+  | 'withdrawn';
 
-/**
- * Calculate permit status from facts (status is never stored in the database).
- * On the vessel, stays "Sent, waiting to sync" until an office action `received` arrives (never reads is_sync).
- */
-export function calculatePermitStatus(
-  permit: { lastSubmissionNo: number },
-  ctx: { isShip: boolean; hasReceivedAction?: boolean },
-): CalculatedPermitStatus {
-  if (!permit.lastSubmissionNo || permit.lastSubmissionNo <= 0) {
-    return 'Draft';
-  }
-  if (ctx.isShip && !ctx.hasReceivedAction) {
-    return 'Sent, waiting to sync';
-  }
-  return 'Waiting for office approval';
+export type PermitSide = 'ship' | 'shore';
+
+export interface PermitStatusInput {
+  permit: {
+    lastSubmissionNo: number;
+    shutdownAt?: string | Date | null;
+    reactivatedAt?: string | Date | null;
+    closedUnusedAt?: string | Date | null;
+    windowTo?: string | Date | null;
+  };
+  submissions: ReadonlyArray<{
+    dpsuuid: string;
+    kind: string;
+    submissionNo: number;
+    snapshot?: unknown;
+    submittedAt?: string | Date | null;
+  }>;
+  officeActions: ReadonlyArray<{
+    submissionUuid?: string | null;
+    waiverUuid?: string | null;
+    action: string;
+    remarks?: string | null;
+    actedAt?: string | Date | null;
+  }>;
+  now?: Date;
+  side: PermitSide;
+  /** True when an approval engine request is currently running for the latest submission (clears an earlier immutable no_approver row). */
+  hasRunningRequest?: boolean;
+}
+
+function toValidDate(v: string | Date | null | undefined): Date | null {
+  if (!v) return null;
+  const d = v instanceof Date ? v : new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 /**
- * Calculate waiver status from facts (status is never stored in the database).
- * On the vessel, stays "Sent, waiting to sync" until an office action `received` arrives (never reads is_sync).
+ * Approved end time = windowTo of the approved permit submission, or the newEndTime of the latest APPROVED extension.
  */
+export function getApprovedEndTime(
+  submissions: PermitStatusInput['submissions'],
+  officeActions: PermitStatusInput['officeActions'],
+): Date | null {
+  const permitSubs = submissions
+    .filter((s) => s.kind === 'permit')
+    .sort((a, b) => a.submissionNo - b.submissionNo);
+  const latestPermitSub = permitSubs[permitSubs.length - 1];
+  if (!latestPermitSub) return null;
+
+  const isPermitApproved = officeActions.some(
+    (a) => a.submissionUuid === latestPermitSub.dpsuuid && a.action === 'approved',
+  );
+  if (!isPermitApproved) return null;
+
+  const snap = (latestPermitSub.snapshot ?? {}) as { windowTo?: string | null };
+  let endTime = toValidDate(snap.windowTo);
+
+  // Check approved extensions (ordered by submissionNo ascending; latest approved wins)
+  const extSubs = submissions
+    .filter((s) => s.kind === 'extension')
+    .sort((a, b) => a.submissionNo - b.submissionNo);
+  for (const ext of extSubs) {
+    const extApproved = officeActions.some(
+      (a) => a.submissionUuid === ext.dpsuuid && a.action === 'approved',
+    );
+    if (extApproved) {
+      const extSnap = (ext.snapshot ?? {}) as { newEndTime?: string | null };
+      const extEnd = toValidDate(extSnap.newEndTime);
+      if (extEnd) endTime = extEnd;
+    }
+  }
+  return endTime;
+}
+
+/**
+ * True when an office cancellation arrived after the vessel had already recorded shutdown.
+ */
+export function hasLateCancellation(input: Pick<PermitStatusInput, 'permit' | 'submissions' | 'officeActions'>): boolean {
+  if (!input.permit.shutdownAt) return false;
+  const permitSubs = input.submissions
+    .filter((s) => s.kind === 'permit')
+    .sort((a, b) => a.submissionNo - b.submissionNo);
+  const latest = permitSubs[permitSubs.length - 1];
+  if (!latest) return false;
+  return input.officeActions.some((a) => a.submissionUuid === latest.dpsuuid && a.action === 'cancelled');
+}
+
+/**
+ * Authoritative pure permit status calculator (Section 3).
+ * Precedence: reactivated > shutdown recorded > closed unused > cancelled > approved/returned/withdrawn > no_approver > received > sent.
+ */
+export function permitStatus(input: PermitStatusInput): PermitStatus {
+  const { permit, submissions, officeActions, side } = input;
+  const now = input.now ?? new Date();
+
+  if (permit.reactivatedAt) return 'reactivated';
+
+  if (permit.shutdownAt) {
+    const endTime = getApprovedEndTime(submissions, officeActions) ?? toValidDate(permit.windowTo);
+    if (endTime && now.getTime() > endTime.getTime()) {
+      return 'window_ended';
+    }
+    return 'deactivated';
+  }
+
+  if (permit.closedUnusedAt) return 'closed_unused';
+
+  const permitSubs = submissions
+    .filter((s) => s.kind === 'permit')
+    .sort((a, b) => a.submissionNo - b.submissionNo);
+  const latest = permitSubs[permitSubs.length - 1];
+
+  if (!latest || !permit.lastSubmissionNo || permit.lastSubmissionNo <= 0) {
+    return 'draft';
+  }
+
+  const actions = officeActions
+    .filter((a) => a.submissionUuid === latest.dpsuuid)
+    .sort((a, b) => (toValidDate(a.actedAt)?.getTime() ?? 0) - (toValidDate(b.actedAt)?.getTime() ?? 0));
+
+  if (actions.some((a) => a.action === 'cancelled')) return 'approval_cancelled';
+
+  const finalAction = actions.find(
+    (a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn',
+  );
+  if (finalAction) {
+    if (finalAction.action === 'approved') {
+      const endTime = getApprovedEndTime(submissions, officeActions) ?? toValidDate(permit.windowTo);
+      if (endTime && now.getTime() > endTime.getTime()) {
+        return 'expired_unused';
+      }
+      return 'approved';
+    }
+    if (finalAction.action === 'returned') return 'returned';
+    return 'withdrawn';
+  }
+
+  if (input.hasRunningRequest) return 'awaiting_office';
+
+  // No final decision yet: check latest non-final status (no_approver vs received)
+  const lastNoApproverIdx = actions.map((a) => a.action).lastIndexOf('no_approver');
+  const hasReceived = actions.some((a) => a.action === 'received');
+  if (lastNoApproverIdx >= 0) {
+    return 'no_approver';
+  }
+  if (hasReceived) return 'awaiting_office';
+
+  return side === 'ship' ? 'awaiting_sync' : 'awaiting_office';
+}
+
+export function permitCanEditContents(status: PermitStatus): boolean {
+  return (
+    status === 'draft' ||
+    status === 'returned' ||
+    status === 'withdrawn' ||
+    status === 'approval_cancelled' ||
+    status === 'expired_unused'
+  );
+}
+
+export function permitStatusLabel(status: PermitStatus): string {
+  switch (status) {
+    case 'draft': return 'Draft';
+    case 'awaiting_sync': return 'Sent, waiting to sync';
+    case 'awaiting_office': return 'Waiting for office approval';
+    case 'no_approver': return 'No approver assigned';
+    case 'returned': return 'Returned';
+    case 'withdrawn': return 'Withdrawn';
+    case 'approved': return 'Approved';
+    case 'approval_cancelled': return 'Approval cancelled';
+    case 'expired_unused': return 'Expired (unused)';
+    case 'deactivated': return 'Equipment deactivated';
+    case 'window_ended': return 'Window ended';
+    case 'reactivated': return 'Reactivated';
+    case 'closed_unused': return 'Closed (not used)';
+  }
+}
+
+/**
+ * Authoritative pure waiver status calculator (Section 3).
+ */
+export function waiverStatus(
+  waiver: { dpwvuuid: string; withdrawnAt?: string | Date | null },
+  officeActions: ReadonlyArray<{ waiverUuid?: string | null; action: string; actedAt?: string | Date | null }>,
+  side: PermitSide,
+  hasRunningRequest = false,
+): WaiverStatus {
+  const actions = officeActions
+    .filter((a) => a.waiverUuid === waiver.dpwvuuid)
+    .sort((a, b) => (toValidDate(a.actedAt)?.getTime() ?? 0) - (toValidDate(b.actedAt)?.getTime() ?? 0));
+
+  const finalAction = actions.find(
+    (a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn',
+  );
+  if (finalAction) {
+    if (finalAction.action === 'approved') return 'waived';
+    if (finalAction.action === 'returned') return 'refused';
+    return 'withdrawn';
+  }
+  if (waiver.withdrawnAt) return 'withdrawn';
+  if (hasRunningRequest) return 'awaiting_office';
+  if (actions.some((a) => a.action === 'no_approver')) return 'no_approver';
+  if (actions.some((a) => a.action === 'received')) return 'awaiting_office';
+  return side === 'ship' ? 'awaiting_sync' : 'awaiting_office';
+}
+
+export function waiverStatusLabel(status: WaiverStatus): string {
+  switch (status) {
+    case 'awaiting_sync': return 'Sent, waiting to sync';
+    case 'awaiting_office': return 'Waiting for office approval';
+    case 'no_approver': return 'No approver assigned';
+    case 'refused': return 'Refused';
+    case 'waived': return 'Waived';
+    case 'withdrawn': return 'Withdrawn';
+  }
+}
+
+// Backwards-compatible aliases for Step C tests
+export function calculatePermitStatus(
+  permit: { lastSubmissionNo: number },
+  ctx: { isShip: boolean; hasReceivedAction?: boolean },
+): string {
+  const st = permitStatus({
+    permit,
+    submissions: permit.lastSubmissionNo > 0 ? [{ dpsuuid: 's1', kind: 'permit', submissionNo: permit.lastSubmissionNo }] : [],
+    officeActions: ctx.hasReceivedAction ? [{ submissionUuid: 's1', action: 'received' }] : [],
+    side: ctx.isShip ? 'ship' : 'shore',
+  });
+  return permitStatusLabel(st);
+}
+
 export function calculateWaiverStatus(
   ctx: { isShip: boolean; hasReceivedAction?: boolean },
-): CalculatedWaiverStatus {
-  if (ctx.isShip && !ctx.hasReceivedAction) {
-    return 'Sent, waiting to sync';
-  }
-  return 'Waiting for office approval';
+): string {
+  const st = waiverStatus(
+    { dpwvuuid: 'w1' },
+    ctx.hasReceivedAction ? [{ waiverUuid: 'w1', action: 'received' }] : [],
+    ctx.isShip ? 'ship' : 'shore',
+  );
+  return waiverStatusLabel(st);
 }
 
 const UTC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;

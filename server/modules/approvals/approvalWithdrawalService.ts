@@ -21,13 +21,40 @@ import { extensionEntrySender, withdrawExtensionEntry } from '../defects/service
 import { isShipInstance } from '../sync/syncRole';
 import { currentActor, recordApprovalEvent, type HistorySubjectType } from './approvalHistoryService';
 
-export const SUBJECT_TYPES = ['change-request', 'wo-postponement', 'defect-extension'] as const;
+export const SUBJECT_TYPES = [
+  'change-request',
+  'wo-postponement',
+  'defect-extension',
+  'deactivation-permit',
+  'deactivation-extension',
+  'deactivation-waiver',
+] as const;
 export type WithdrawalSubjectType = typeof SUBJECT_TYPES[number];
 const isSubjectType = (v: string): v is WithdrawalSubjectType => (SUBJECT_TYPES as readonly string[]).includes(v);
+const isDeactivationWithdrawalType = (t: WithdrawalSubjectType): boolean =>
+  t === 'deactivation-permit' || t === 'deactivation-extension' || t === 'deactivation-waiver';
+
+/** Check if a user holds Master position (used for deactivation permit/extension/waiver withdrawals). */
+async function userIsMaster(userUuid: string | null | undefined, actorPosition?: string | null): Promise<boolean> {
+  if (actorPosition && /^master$/i.test(actorPosition.trim())) return true;
+  if (!userUuid) return false;
+  const { getPostgresClient } = await import('../../postgresClient');
+  const { getCurrentTenantContext } = await import('../../utils/asyncLocalStorage');
+  const { masterUsers } = await import('@shared/schema');
+  const { eq } = await import('drizzle-orm');
+  const db = getCurrentTenantContext()?.db ?? getPostgresClient().db;
+  const rows = await db
+    .select({ designation: masterUsers.designation, role: masterUsers.role })
+    .from(masterUsers)
+    .where(eq(masterUsers.id, userUuid))
+    .limit(1);
+  const r = rows[0];
+  return Boolean(r && (/^master$/i.test(String(r.designation ?? '').trim()) || /^master$/i.test(String(r.role ?? '').trim())));
+}
 
 /** The subject as the module sees it now. */
 interface SubjectState {
-  /** Canonical reference (the engine's subjectRef): cruuid | wouuid | duuid. */
+  /** Canonical reference (the engine's subjectRef): cruuid | wouuid | duuid | dpsuuid | dpwvuuid. */
   ref: string;
   vesselId: string | null;
   sender: string | null;
@@ -37,6 +64,8 @@ interface SubjectState {
   reset: (actor: { userUuid: string; name: string | null }) => Promise<void>;
   /** Approval history subject (defect extensions too since Jeevan #9, 22-Oct-2026). */
   historySubject: HistorySubjectType | null;
+  /** When true, ANY current Master of the vessel may withdraw, not only the original sender. */
+  anyMasterMayWithdraw?: boolean;
 }
 
 async function subjectState(type: WithdrawalSubjectType, subjectRef: string, extensionId: string | null): Promise<SubjectState | null> {
@@ -60,6 +89,72 @@ async function subjectState(type: WithdrawalSubjectType, subjectRef: string, ext
       reset: (actor) => withdrawPostponementRequest(wo.wouuid, actor),
     };
   }
+  if (type === 'deactivation-permit' || type === 'deactivation-extension') {
+    const dpRepo = await import('../deactivation-permits/repositories/deactivationPermitRepository');
+    const sub = await dpRepo.findSubmissionByUuid(subjectRef);
+    if (!sub || sub.isDeleted) return null;
+    const actions = await dpRepo.findOfficeActionsForPermit(sub.permitUuid);
+    const subActions = actions.filter((a) => a.submissionUuid === sub.dpsuuid);
+    const final = subActions.find((a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn');
+    return {
+      historySubject: null,
+      ref: sub.dpsuuid,
+      vesselId: sub.vesselId,
+      sender: sub.submittedByUuid ?? null,
+      waiting: !final,
+      stateText: final?.action ?? 'waiting',
+      scopes: [
+        scopeFor('technical', 'pms-deactivation-approval'),
+        scopeFor('technical', 'pms-deactivation-extension'),
+        scopeFor('technical', 'pms-deactivation-repeat-extension'),
+      ],
+      anyMasterMayWithdraw: true,
+      reset: async (actor) => {
+        // Writes immutable office action `withdrawn` — never modifies the vessel's rows.
+        await dpRepo.insertOfficeAction({
+          permitUuid: sub.permitUuid,
+          submissionUuid: sub.dpsuuid,
+          vesselId: sub.vesselId,
+          action: 'withdrawn',
+          remarks: 'Withdrawn by Master',
+          actorUuid: actor.userUuid,
+          actorName: actor.name,
+          actorPosition: 'Master',
+        });
+      },
+    };
+  }
+  if (type === 'deactivation-waiver') {
+    const dpRepo = await import('../deactivation-permits/repositories/deactivationPermitRepository');
+    const waiver = await dpRepo.findWaiverByUuid(subjectRef);
+    if (!waiver || waiver.isDeleted) return null;
+    const actions = await dpRepo.findOfficeActionsForWaiver(waiver.dpwvuuid);
+    const final = actions.find((a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn');
+    return {
+      historySubject: null,
+      ref: waiver.dpwvuuid,
+      vesselId: waiver.vesselId,
+      sender: waiver.requestedByUuid ?? null,
+      waiting: !final && !waiver.withdrawnAt,
+      stateText: final?.action ?? (waiver.withdrawnAt ? 'withdrawn' : 'waiting'),
+      scopes: [
+        scopeFor('technical', 'pms-deactivation-waiver'),
+        scopeFor('technical', 'pms-deactivation-approval'),
+      ],
+      anyMasterMayWithdraw: true,
+      reset: async (actor) => {
+        await dpRepo.insertOfficeAction({
+          waiverUuid: waiver.dpwvuuid,
+          vesselId: waiver.vesselId,
+          action: 'withdrawn',
+          remarks: 'Withdrawn by Master',
+          actorUuid: actor.userUuid,
+          actorName: actor.name,
+          actorPosition: 'Master',
+        });
+      },
+    };
+  }
   if (!extensionId) return null;
   const entry = await extensionEntrySender(subjectRef, extensionId);
   if (!entry) return null;
@@ -81,9 +176,20 @@ function parseInput(input: { subjectType: string; subjectRef: string; extensionI
 }
 
 /** Why this user cannot withdraw now (null = allowed). The same rules the POST enforces. */
-async function blockedReason(state: SubjectState, extensionId: string | null, userUuid: string | null): Promise<{ status: number; code: string; message: string } | null> {
-  if (!state.sender) return { status: 409, code: 'NO_SENDER', message: 'This request was sent before withdrawal was available — its sender is not recorded, so it cannot be withdrawn.' };
-  if (!userUuid || state.sender !== userUuid) return { status: 403, code: 'NOT_SENDER', message: 'Only the person who sent this request can withdraw it.' };
+async function blockedReason(
+  state: SubjectState,
+  extensionId: string | null,
+  userUuid: string | null,
+  actorPosition?: string | null,
+): Promise<{ status: number; code: string; message: string } | null> {
+  if (state.anyMasterMayWithdraw) {
+    if (!(await userIsMaster(userUuid, actorPosition))) {
+      return { status: 403, code: 'NOT_MASTER', message: 'Only a Master of this vessel can withdraw this deactivation permit request.' };
+    }
+  } else {
+    if (!state.sender) return { status: 409, code: 'NO_SENDER', message: 'This request was sent before withdrawal was available — its sender is not recorded, so it cannot be withdrawn.' };
+    if (!userUuid || state.sender !== userUuid) return { status: 403, code: 'NOT_SENDER', message: 'Only the person who sent this request can withdraw it.' };
+  }
   if (!state.waiting) return { status: 409, code: 'NOT_WAITING', message: `This request is no longer waiting for approval (${state.stateText}).` };
   if (!state.vesselId) return { status: 409, code: 'NO_VESSEL', message: 'The request has no vessel.' };
   const open = (await repo.listWithdrawalsForSubject(state.ref)).find((w) => !w.outcome && (w.extensionId ?? null) === extensionId);
@@ -93,12 +199,12 @@ async function blockedReason(state: SubjectState, extensionId: string | null, us
 
 /** For the screens: may the caller withdraw, plus the withdrawal history of this request. */
 export async function withdrawalStatus(
-  input: { subjectType: string; subjectRef: string; extensionId?: string | null }, userUuid: string | null,
+  input: { subjectType: string; subjectRef: string; extensionId?: string | null }, userUuid: string | null, actorPosition?: string | null,
 ): Promise<{ canWithdraw: boolean; blockedReason: string | null; withdrawals: ApprovalWithdrawal[] }> {
   const { type, extensionId } = parseInput(input);
   const state = await subjectState(type, input.subjectRef, extensionId);
   if (!state) return { canWithdraw: false, blockedReason: 'NOT_FOUND', withdrawals: [] };
-  const blocked = await blockedReason(state, extensionId, userUuid);
+  const blocked = await blockedReason(state, extensionId, userUuid, actorPosition);
   const withdrawals = (await repo.listWithdrawalsForSubject(state.ref)).filter((w) => (w.extensionId ?? null) === extensionId);
   return { canWithdraw: !blocked, blockedReason: blocked?.code ?? null, withdrawals };
 }
@@ -106,12 +212,12 @@ export async function withdrawalStatus(
 /** The sender asks to withdraw. Validated where the sender is (ship or shore); processed on shore. */
 export async function requestWithdrawal(
   input: { subjectType: string; subjectRef: string; extensionId?: string | null; reason?: string | null },
-  actor: { userUuid: string; name: string | null },
+  actor: { userUuid: string; name: string | null; position?: string | null },
 ): Promise<ApprovalWithdrawal> {
   const { type, extensionId } = parseInput(input);
   const state = await subjectState(type, input.subjectRef, extensionId);
   if (!state) throw new NotFoundError('The request to withdraw was not found.');
-  const blocked = await blockedReason(state, extensionId, actor.userUuid);
+  const blocked = await blockedReason(state, extensionId, actor.userUuid, actor.position);
   if (blocked || !state.vesselId) {
     throw new AppError(blocked?.status ?? 409, blocked?.message ?? 'The request has no vessel.', { code: blocked?.code ?? 'NO_VESSEL' });
   }
@@ -152,7 +258,15 @@ export async function processWithdrawal(row: ApprovalWithdrawal): Promise<Approv
   // Decided first: once decided, the request's sender record may be gone (a WO postponement's waiting
   // row is closed by the decision) and nobody can change the outcome anyway — the decision stands.
   if (!state.waiting) return settle('too-late', `Already decided before the withdrawal arrived (${state.stateText}) — the decision stands.`);
-  if (!state.sender || state.sender !== row.requestedByUuid) return settle('refused', 'Only the person who sent the request can withdraw it.');
+  if (state.anyMasterMayWithdraw) {
+    // Master position was checked where the withdrawal was requested; also verify when processing on shore if user exists.
+    const isMasterNow = await userIsMaster(row.requestedByUuid);
+    if (!isMasterNow && row.requestedByUuid !== state.sender) {
+      return settle('refused', 'Only a Master of this vessel can withdraw this deactivation permit request.');
+    }
+  } else if (!state.sender || state.sender !== row.requestedByUuid) {
+    return settle('refused', 'Only the person who sent the request can withdraw it.');
+  }
 
   const requests = state.scopes.length ? await approvalRequestsInScopes(state.scopes, row.subjectRef) : [];
   const latest = [...requests].sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0];

@@ -22,6 +22,10 @@ router.put('/deactivation-permits/settings', canEditSettings, asyncHandler(setti
 router.post('/deactivation-permits/checklist-items', canEditSettings, asyncHandler(settingsCtrl.addChecklistItem));
 router.put('/deactivation-permits/checklist-items/reorder', canEditSettings, asyncHandler(settingsCtrl.reorderChecklist));
 router.put('/deactivation-permits/checklist-items/:dpcuuid', canEditSettings, asyncHandler(settingsCtrl.editChecklistItem));
+router.get('/deactivation-permits/pending', asyncHandler(permitCtrl.listPendingApprovals));
+router.post('/deactivation-permits/withdraw', asyncHandler(permitCtrl.withdrawRequest));
+router.post('/deactivation-permits/submissions/:dpsuuid/decide', asyncHandler(permitCtrl.decideSubmission));
+router.post('/deactivation-permits/waivers/:dpwvuuid/decide', asyncHandler(permitCtrl.decideWaiver));
 
 // Work Order scoped routes
 router.get('/deactivation-permits/work-order/:workOrderId', asyncHandler(permitCtrl.getWorkOrderPermitContext));
@@ -37,6 +41,7 @@ router.post(
 // Permit scoped routes
 router.put('/deactivation-permits/:dpuuid/draft', asyncHandler(permitCtrl.savePermitDraft));
 router.post('/deactivation-permits/:dpuuid/submit', asyncHandler(permitCtrl.submitPermit));
+router.post('/deactivation-permits/:dpuuid/cancel-approval', asyncHandler(permitCtrl.cancelApproval));
 router.delete('/deactivation-permits/:dpuuid', asyncHandler(permitCtrl.deletePermitDraft));
 router.get('/deactivation-permits/:dpuuid/linkable-work-orders', asyncHandler(permitCtrl.listLinkableWorkOrders));
 router.post('/deactivation-permits/:dpuuid/work-orders', asyncHandler(permitCtrl.linkWorkOrder));

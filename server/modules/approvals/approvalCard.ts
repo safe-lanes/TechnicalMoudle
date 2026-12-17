@@ -29,6 +29,8 @@ import { AppError } from '../shared/errors';
 import {
   JOB_OFFICE_REVIEWERS_LABEL, JOB_OFFICE_REVIEWERS_ROLE, OFFICE_REVIEW_CLASSIFICATION, OFFICE_REVIEW_DIRECT_APPROVER_ROLE, OFFICE_REVIEW_SCREEN,
   FORM_APPROVAL_CLASSIFICATION, FORM_APPROVAL_SCREEN,
+  DEACTIVATION_APPROVAL_SCREEN, DEACTIVATION_EXTENSION_SCREEN, DEACTIVATION_REPEAT_EXTENSION_SCREEN, DEACTIVATION_WAIVER_SCREEN,
+  DEACTIVATION_CLASS_JOB_REVIEWERS, DEACTIVATION_CLASS_NO_JOB_REVIEWERS, isDeactivationPermitScreen,
   jobOfficeReviewersExpansion,
 } from './jobOfficeReviewers';
 
@@ -50,7 +52,9 @@ const db = () => {
 export type TechnicalSubject =
   | { kind: 'cr'; targetType: string | null; targetId: string | null }
   | { kind: 'wo'; workOrderId: string }
-  | { kind: 'wo-form'; workOrderFormId: string; workOrderId: string };
+  | { kind: 'wo-form'; workOrderFormId: string; workOrderId: string }
+  | { kind: 'deactivation-submission'; submissionUuid: string; workOrderId: string }
+  | { kind: 'deactivation-waiver'; waiverUuid: string; workOrderId: string };
 
 async function subjectVesselId(scope: Scope, subjectRef: string): Promise<string | null> {
   if (scope.screenId.endsWith('-cr')) {
@@ -60,6 +64,11 @@ async function subjectVesselId(scope: Scope, subjectRef: string): Promise<string
   if (scope.screenId === FORM_APPROVAL_SCREEN) {
     const rows = await db().select({ v: workOrderForms.vesselId }).from(workOrderForms).where(eq(workOrderForms.wofuuid, subjectRef)).limit(1);
     return rows[0]?.v ?? null;
+  }
+  if (isDeactivationPermitScreen(scope.screenId)) {
+    const dpApproval = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+    const info = await dpApproval.resolveOriginWorkOrderIdForSubject(scope.screenId, subjectRef);
+    return info?.vesselId ?? null;
   }
   const rows = await db().select({ v: workOrders.vesselId }).from(workOrders).where(eq(workOrders.wouuid, subjectRef)).limit(1);
   return rows[0]?.v ?? null;
@@ -117,19 +126,60 @@ export const technicalApprovalCard: ApprovalCard = {
     // approver "Job's Office Reviewers" (the roles and rule of the form's work order).
     { screenId: FORM_APPROVAL_SCREEN, actionId: '', label: 'Work Order Form Approval',
       classifications: [{ id: FORM_APPROVAL_CLASSIFICATION, label: FORM_APPROVAL_CLASSIFICATION }] },
+    // Step D: Critical Equipment Deactivation Permit approval scopes (4 scopes, 2 classifications each).
+    { screenId: DEACTIVATION_APPROVAL_SCREEN, actionId: '', label: 'Deactivation Permit Approval',
+      classifications: [{ id: DEACTIVATION_CLASS_JOB_REVIEWERS, label: DEACTIVATION_CLASS_JOB_REVIEWERS }, { id: DEACTIVATION_CLASS_NO_JOB_REVIEWERS, label: DEACTIVATION_CLASS_NO_JOB_REVIEWERS }] },
+    { screenId: DEACTIVATION_EXTENSION_SCREEN, actionId: '', label: 'Deactivation Permit Extension',
+      classifications: [{ id: DEACTIVATION_CLASS_JOB_REVIEWERS, label: DEACTIVATION_CLASS_JOB_REVIEWERS }, { id: DEACTIVATION_CLASS_NO_JOB_REVIEWERS, label: DEACTIVATION_CLASS_NO_JOB_REVIEWERS }] },
+    { screenId: DEACTIVATION_REPEAT_EXTENSION_SCREEN, actionId: '', label: 'Deactivation Permit Repeat Extension',
+      classifications: [{ id: DEACTIVATION_CLASS_JOB_REVIEWERS, label: DEACTIVATION_CLASS_JOB_REVIEWERS }, { id: DEACTIVATION_CLASS_NO_JOB_REVIEWERS, label: DEACTIVATION_CLASS_NO_JOB_REVIEWERS }] },
+    { screenId: DEACTIVATION_WAIVER_SCREEN, actionId: '', label: 'Deactivation Permit Waiver',
+      classifications: [{ id: DEACTIVATION_CLASS_JOB_REVIEWERS, label: DEACTIVATION_CLASS_JOB_REVIEWERS }, { id: DEACTIVATION_CLASS_NO_JOB_REVIEWERS, label: DEACTIVATION_CLASS_NO_JOB_REVIEWERS }] },
   ],
 
   async listRoles(_ctx, scope: Scope) {
     const roles = await db().select({ ruid: admnRoleMaster.ruid, name: admnRoleMaster.assignedRole })
       .from(admnRoleMaster)
       .where(and(eq(admnRoleMaster.isActive, true), eq(admnRoleMaster.isDeleted, false)));
+    const isDp = isDeactivationPermitScreen(scope?.screenId ?? '');
+    const filteredRoles = isDp
+      ? roles.filter((r) => !/^sail\s*admin$/i.test(String(r.name ?? '').trim()))
+      : roles;
     return [
-      // The special approver is offered only where the subject has a Job (WO Office Review).
-      ...(scope?.screenId === OFFICE_REVIEW_SCREEN || scope?.screenId === FORM_APPROVAL_SCREEN ? [{ roleId: JOB_OFFICE_REVIEWERS_ROLE, roleLabel: JOB_OFFICE_REVIEWERS_LABEL }] : []),
-      ...roles.map((r) => ({ roleId: r.ruid, roleLabel: r.name })),
-      { roleId: MOC_POOL_ROLE_L1, roleLabel: 'Approver Pool — Level 1 (moc list)' },
-      { roleId: MOC_POOL_ROLE_L2, roleLabel: 'Approver Pool — Level 2 (moc list)' },
+      // The special approver is offered only where the subject has a Job (WO Office Review, Form Approval, Deactivation Permits).
+      ...(scope?.screenId === OFFICE_REVIEW_SCREEN || scope?.screenId === FORM_APPROVAL_SCREEN || isDp
+        ? [{ roleId: JOB_OFFICE_REVIEWERS_ROLE, roleLabel: JOB_OFFICE_REVIEWERS_LABEL }]
+        : []),
+      ...filteredRoles.map((r) => ({ roleId: r.ruid, roleLabel: r.name })),
+      ...(isDp ? [] : [
+        { roleId: MOC_POOL_ROLE_L1, roleLabel: 'Approver Pool — Level 1 (moc list)' },
+        { roleId: MOC_POOL_ROLE_L2, roleLabel: 'Approver Pool — Level 2 (moc list)' },
+      ]),
     ];
+  },
+
+  async validateWorkflow(_ctx, def) {
+    if (!isDeactivationPermitScreen(def.scope.screenId)) return;
+    const sailRoles = await db()
+      .select({ ruid: admnRoleMaster.ruid, name: admnRoleMaster.assignedRole })
+      .from(admnRoleMaster)
+      .where(eq(admnRoleMaster.isDeleted, false));
+    const sailRuids = new Set(
+      sailRoles.filter((r) => /^sail\s*admin$/i.test(String(r.name ?? '').trim())).map((r) => r.ruid),
+    );
+    for (const node of def.nodes ?? []) {
+      for (const slot of node.slots ?? []) {
+        if (sailRuids.has(slot.roleId) || /^sail\s*admin$/i.test(String(slot.roleLabel ?? '').trim())) {
+          throw new EngineError(400, 'Sail Admin cannot be assigned as an approver for deactivation permits.', 'SAIL_ADMIN_DISALLOWED');
+        }
+      }
+    }
+  },
+
+  async adminMayRescueEmptyStep(_ctx, info) {
+    // Sail / Super / PMS Admin NEVER rescue empty steps on deactivation permit scopes.
+    if (isDeactivationPermitScreen(info.scope.screenId)) return false;
+    return true;
   },
 
   // 18-Nov-2026: replaces "Job's Office Reviewers" with the roles + rule set on the WO's Job.
@@ -150,6 +200,13 @@ export const technicalApprovalCard: ApprovalCard = {
       }
       return jobOfficeReviewersExpansion(form.wo);
     }
+    if (isDeactivationPermitScreen(scope.screenId)) {
+      // Read origin WO strictly from the submission or waiver row, NEVER from the payload.
+      const dpApproval = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+      const info = await dpApproval.resolveOriginWorkOrderIdForSubject(scope.screenId, subjectRef);
+      if (!info) throw new EngineError(404, '[approvals] deactivation permit submission/waiver not found', 'NOT_FOUND');
+      return jobOfficeReviewersExpansion(info.workOrderId);
+    }
     return jobOfficeReviewersExpansion(subjectRef);
   },
 
@@ -167,6 +224,16 @@ export const technicalApprovalCard: ApprovalCard = {
   //     applies (still Pending Office Review, Superintendent lock), so an approval is never
   //     recorded and then left unfinished. A partial approval (All, other roles waiting) is not held.
   async beforeDecide(_ctx, info) {
+    if (isDeactivationPermitScreen(info.scope.screenId)) {
+      const dpApproval = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+      await dpApproval.beforeDecideDeactivation({
+        scope: info.scope,
+        subjectRef: info.subjectRef,
+        decision: info.decision,
+        remarks: info.remarks,
+      });
+      return;
+    }
     if (info.scope.screenId === FORM_APPROVAL_SCREEN) {
       if (info.decision === 'reject' && !info.remarks?.trim()) throw new EngineError(400, 'Remarks are required to reject a form.', 'REMARKS_REQUIRED');
       return;
@@ -200,6 +267,13 @@ export const technicalApprovalCard: ApprovalCard = {
       if (!form[0]) throw new AppError(404, `[approvals] work order form ${s.workOrderFormId} not found`);
       return FORM_APPROVAL_CLASSIFICATION;
     }
+    if (isDeactivationPermitScreen(scope.screenId)) {
+      const dpApproval = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+      if (s?.kind === 'deactivation-submission' || s?.kind === 'deactivation-waiver') {
+        return dpApproval.classifyDeactivationSubject(s.workOrderId);
+      }
+      throw new AppError(400, `[approvals] deactivation permit scope requires deactivation-submission or deactivation-waiver subject`);
+    }
     if (s?.kind !== 'wo') throw new AppError(400, `[approvals] WO scope needs a {kind:'wo'} subject`);
     const rows = await db().select().from(workOrders).where(eq(workOrders.wouuid, s.workOrderId)).limit(1);
     if (!rows[0]) throw new AppError(404, `[approvals] work order ${s.workOrderId} not found`);
@@ -215,6 +289,10 @@ export const technicalApprovalCard: ApprovalCard = {
   async resolveApprovers(_ctx, scope: Scope, roleId: string, subjectRef: string) {
     // Never reached for a submitted request: expandSlot replaced it with real roles at submit.
     if (roleId === JOB_OFFICE_REVIEWERS_ROLE) return [];
+    if (isDeactivationPermitScreen(scope.screenId)) {
+      const dpApproval = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+      return dpApproval.resolveDeactivationApproverUserIds(roleId, await subjectVesselId(scope, subjectRef));
+    }
     // pool pseudo-roles (matrix migration, D-2) — the exact verifyApproverForLevel set
     if (roleId === MOC_POOL_ROLE_L1 || roleId === MOC_POOL_ROLE_L2) {
       const level = roleId.slice('moc:'.length);
@@ -246,6 +324,14 @@ export const technicalApprovalCard: ApprovalCard = {
         // Form approval: the final decision is written on the form row (and reaches the vessel by sync).
         const forms = await import('../form-library/services/workOrderFormApprovalService');
         await forms.applyDecision(notice.subjectRef, approve ? 'approved' : 'rejected', notice.remarks ?? null, notice.decidedBy);
+      } else if (isDeactivationPermitScreen(notice.scope.screenId)) {
+        const dpApproval = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+        await dpApproval.applyDeactivationDecision({
+          subjectRef: notice.subjectRef,
+          outcome: approve ? 'approved' : 'returned',
+          remarks: notice.remarks ?? null,
+          decidedBy: notice.decidedBy ?? null,
+        });
       } else if (notice.scope.screenId === OFFICE_REVIEW_SCREEN) {
         // Office review: the engine's final decision applies today's reviewer approve / reopen.
         const wo = (await db().select({ id: workOrders.id }).from(workOrders)

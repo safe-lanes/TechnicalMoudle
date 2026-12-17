@@ -65,13 +65,22 @@ interface PermitContextResponse {
     windowTo: string | null;
     lastSubmissionNo: number;
     createdAt: string;
+    statusCode?: string;
     status: string;
+    canEditContents?: boolean;
+    hasLateCancellation?: boolean;
+    approvedEndTime?: string | null;
   } | null;
   linkedWorkOrders: Array<{
+    dpwuuid?: string;
     workOrderId: string;
     workOrderNo: string;
     jobTitle: string;
     isOrigin: boolean;
+    linkStatus?: "approved" | "waiting" | "refused";
+    linkSubmissionUuid?: string | null;
+    canDecideLink?: boolean;
+    linkRemarks?: string | null;
   }>;
   submissions: Array<{
     dpsuuid: string;
@@ -82,6 +91,31 @@ interface PermitContextResponse {
     submittedByName: string | null;
     submittedByPosition: string | null;
   }>;
+  officeActions?: Array<{
+    dpauuid: string;
+    submissionUuid?: string | null;
+    waiverUuid?: string | null;
+    action: string;
+    remarks?: string | null;
+    actedAt: string;
+    actorName?: string | null;
+    actorPosition?: string | null;
+  }>;
+  pendingApproval?: {
+    subjectRef: string;
+    canDecide: boolean;
+    steps: Array<{
+      label: string;
+      roleLabel: string;
+      status: string;
+      decidedAt?: string | null;
+      remarks?: string | null;
+    }>;
+  } | null;
+  approverPreview?: {
+    hasApprovers: boolean;
+    label: string;
+  };
   waiver: {
     dpwvuuid: string;
     reason: string;
@@ -89,8 +123,23 @@ interface PermitContextResponse {
     requestedAt: string;
     requestedByName: string | null;
     requestedByPosition: string | null;
+    statusCode?: string;
     status: string;
+    decisionRemarks?: string | null;
+    decidedByName?: string | null;
+    decidedAt?: string | null;
+    canDecide?: boolean;
   } | null;
+  waiverHistory?: Array<{
+    dpwvuuid: string;
+    reason: string;
+    statusCode: string;
+    status: string;
+    decisionRemarks?: string | null;
+    decidedByName?: string | null;
+    decidedAt?: string | null;
+    requestedAt: string;
+  }>;
   documents: Array<{
     id: string;
     documentType: string;
@@ -148,6 +197,9 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
     fileSize?: number;
   } | null>(null);
   const [uploadedWaiverDocIds, setUploadedWaiverDocIds] = useState<string[]>([]);
+  const [decisionRemarks, setDecisionRemarks] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const [showCancelForm, setShowCancelForm] = useState(false);
   const raFileInputRef = useRef<HTMLInputElement>(null);
   const waiverFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -375,6 +427,66 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
     onError: (e: Error) => setBanner({ kind: "error", text: e.message }),
   });
 
+  const decideMutation = useMutation({
+    mutationFn: async (params: { kind: "submission" | "waiver"; id: string; decision: "approve" | "reject"; remarks: string }) => {
+      const path = params.kind === "waiver"
+        ? `/technical/api/deactivation-permits/waivers/${encodeURIComponent(params.id)}/decide`
+        : `/technical/api/deactivation-permits/submissions/${encodeURIComponent(params.id)}/decide`;
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: params.decision, remarks: params.remarks }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || body?.message || `Decision failed (HTTP ${res.status})`);
+      return body;
+    },
+    onSuccess: () => {
+      setDecisionRemarks("");
+      setBanner({ kind: "info", text: "Decision recorded." });
+      invalidate();
+    },
+    onError: (e: Error) => setBanner({ kind: "error", text: e.message }),
+  });
+
+  const withdrawMutation = useMutation({
+    mutationFn: async (params: { subjectType: "deactivation-permit" | "deactivation-extension" | "deactivation-waiver"; subjectRef: string }) => {
+      const res = await fetch("/technical/api/deactivation-permits/withdraw", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || body?.message || `Withdrawal failed (HTTP ${res.status})`);
+      return body;
+    },
+    onSuccess: () => {
+      setBanner({ kind: "info", text: "Withdrawal request sent." });
+      invalidate();
+    },
+    onError: (e: Error) => setBanner({ kind: "error", text: e.message }),
+  });
+
+  const cancelApprovalMutation = useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`/technical/api/deactivation-permits/${encodeURIComponent(ctx!.permit!.dpuuid)}/cancel-approval`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: cancelReason }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || body?.message || `Cancel failed (HTTP ${res.status})`);
+      return body;
+    },
+    onSuccess: () => {
+      setCancelReason("");
+      setShowCancelForm(false);
+      setBanner({ kind: "warn", text: "Permit approval cancelled." });
+      invalidate();
+    },
+    onError: (e: Error) => setBanner({ kind: "error", text: e.message }),
+  });
+
   // Shown ONLY when the switch is on and the component is critical
   if (!settings?.enabled || !workOrderId || isLoading || !ctx || !ctx.equipment.critical) {
     return null;
@@ -382,8 +494,20 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
 
   const permit = ctx.permit;
   const waiver = ctx.waiver;
-  const isSubmitted = Boolean(permit && permit.lastSubmissionNo > 0);
-  const formReadOnly = !ctx.editableHere || isSubmitted;
+  const canEditPermit = Boolean(permit && (permit.canEditContents ?? permit.lastSubmissionNo === 0));
+  const formReadOnly = !ctx.editableHere || !canEditPermit;
+  const noApproverOnShore = !ctx.isShip && ctx.approverPreview && !ctx.approverPreview.hasApprovers;
+  const permitSubs = ctx.submissions.filter((s) => s.kind === "permit");
+  const latestPermitSub = permitSubs[permitSubs.length - 1] ?? null;
+  const isWaitingPermit = Boolean(
+    permit && (permit.statusCode === "awaiting_sync" || permit.statusCode === "awaiting_office" || permit.statusCode === "no_approver"),
+  );
+  const canLaterLink = Boolean(
+    permit &&
+      ctx.editableHere &&
+      ctx.isMaster &&
+      (permit.statusCode === "approved" || permit.statusCode === "deactivated" || permit.statusCode === "window_ended" || permit.statusCode === "reactivated"),
+  );
   const raDocs = ctx.documents.filter((d) => d.documentType === "permitRiskAssessment");
   const waiverDocs = ctx.documents.filter((d) => d.documentType === "permitWaiverDocument");
 
@@ -519,6 +643,97 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
               </ul>
             </div>
           )}
+          {waiver.decisionRemarks && (
+            <div className="rounded border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700">
+              <span className="font-semibold">Office remarks: </span>
+              {waiver.decisionRemarks}
+              {waiver.decidedByName ? ` (${waiver.decidedByName}, ${formatPermitUtcDate(waiver.decidedAt)})` : ""}
+            </div>
+          )}
+          {waiver.canDecide && (
+            <div className="rounded-md border border-blue-200 bg-blue-50/40 p-3 space-y-2" data-testid="waiver-decision-controls">
+              <Label className="text-xs font-semibold text-gray-700">Office remarks (mandatory to refuse)</Label>
+              <Textarea
+                value={decisionRemarks}
+                onChange={(e) => setDecisionRemarks(e.target.value)}
+                placeholder="Add remarks for waiver decision..."
+                className="text-xs bg-white min-h-[54px]"
+                data-testid="textarea-waiver-remarks"
+              />
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="text-red-700 border-red-200"
+                  disabled={decideMutation.isPending}
+                  onClick={() =>
+                    decideMutation.mutate({ kind: "waiver", id: waiver.dpwvuuid, decision: "reject", remarks: decisionRemarks })
+                  }
+                  data-testid="button-refuse-waiver"
+                >
+                  Refuse waiver
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-[#22a06b] hover:bg-[#1b8759] text-white"
+                  disabled={decideMutation.isPending}
+                  onClick={() =>
+                    decideMutation.mutate({ kind: "waiver", id: waiver.dpwvuuid, decision: "approve", remarks: decisionRemarks })
+                  }
+                  data-testid="button-approve-waiver"
+                >
+                  Approve waiver
+                </Button>
+              </div>
+            </div>
+          )}
+          {ctx.editableHere && ctx.isMaster && (waiver.statusCode === "awaiting_sync" || waiver.statusCode === "awaiting_office" || waiver.statusCode === "no_approver") && (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={withdrawMutation.isPending}
+                onClick={() => withdrawMutation.mutate({ subjectType: "deactivation-waiver", subjectRef: waiver.dpwvuuid })}
+                data-testid="button-withdraw-waiver"
+              >
+                Withdraw waiver request
+              </Button>
+            </div>
+          )}
+          {waiver.statusCode === "waived" && ctx.editableHere && !ctx.workOrderSubmitted && !ctx.isInBatch && (
+            <div className="flex items-center justify-between border-t border-amber-200/70 pt-2">
+              <span className="text-xs text-green-800 font-medium">
+                Waiver approved — no deactivation permit is required. You may still raise a permit if needed.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => raiseMutation.mutate()}
+                disabled={raiseMutation.isPending}
+              >
+                Raise deactivation permit
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Prior refused/withdrawn waivers */}
+      {!waiver && !permit && (ctx.waiverHistory?.length ?? 0) > 0 && (
+        <div className="rounded-md border border-gray-200 bg-gray-50 p-3 space-y-1.5 text-xs" data-testid="prior-waiver-history">
+          <div className="font-semibold text-gray-700">Previous waiver request(s)</div>
+          {ctx.waiverHistory!.map((wh) => (
+            <div key={wh.dpwvuuid} className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-1.5">
+              <span>
+                <span className="font-medium">{wh.status}</span> — {wh.decisionRemarks || wh.reason}
+              </span>
+              <span className="text-gray-500">{formatPermitUtcDate(wh.decidedAt || wh.requestedAt)}</span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -926,7 +1141,7 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
           <div className="space-y-2 border-t border-gray-100 pt-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[#1e3a5f]">Linked Work Orders ({ctx.linkedWorkOrders.length})</h3>
-              {!formReadOnly && (
+              {(!formReadOnly || canLaterLink) && (
                 <Button
                   type="button"
                   size="sm"
@@ -941,45 +1156,372 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
             </div>
             <div className="divide-y border rounded-md">
               {ctx.linkedWorkOrders.map((lw) => (
-                <div key={lw.workOrderId} className="flex items-center justify-between px-3 py-2 text-xs">
+                <div key={lw.workOrderId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
                   <div className="flex items-center gap-2">
                     <span className="font-mono font-semibold text-gray-700">{lw.workOrderNo}</span>
                     <span className="text-gray-600">{lw.jobTitle}</span>
                     {lw.isOrigin && (
                       <span className="bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded text-[11px]">Origin</span>
                     )}
+                    {!lw.isOrigin && lw.linkStatus && lw.linkStatus !== "approved" && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                          lw.linkStatus === "waiting"
+                            ? "bg-amber-50 text-amber-800 border border-amber-200"
+                            : "bg-red-50 text-red-700 border border-red-200"
+                        }`}
+                      >
+                        {lw.linkStatus === "waiting" ? "Waiting for approval" : "Refused"}
+                      </span>
+                    )}
+                    {lw.linkRemarks && <span className="text-gray-500">({lw.linkRemarks})</span>}
                   </div>
-                  {!formReadOnly && !lw.isOrigin && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 text-xs text-red-600 hover:text-red-700"
-                      onClick={() => unlinkWoMutation.mutate(lw.workOrderId)}
-                    >
-                      Unlink
-                    </Button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {lw.canDecideLink && lw.linkSubmissionUuid && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-6 text-xs bg-[#22a06b] hover:bg-[#1b8759] text-white"
+                          onClick={() =>
+                            decideMutation.mutate({
+                              kind: "submission",
+                              id: lw.linkSubmissionUuid!,
+                              decision: "approve",
+                              remarks: decisionRemarks || "Link approved",
+                            })
+                          }
+                          disabled={decideMutation.isPending}
+                        >
+                          Accept link
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 text-xs text-red-600 border-red-200"
+                          onClick={() =>
+                            decideMutation.mutate({
+                              kind: "submission",
+                              id: lw.linkSubmissionUuid!,
+                              decision: "reject",
+                              remarks: decisionRemarks,
+                            })
+                          }
+                          disabled={decideMutation.isPending}
+                        >
+                          Refuse
+                        </Button>
+                      </>
+                    )}
+                    {!formReadOnly && !lw.isOrigin && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 text-xs text-red-600 hover:text-red-700"
+                        onClick={() => unlinkWoMutation.mutate(lw.workOrderId)}
+                      >
+                        Unlink
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           </div>
 
+          {/* P5. Office Approval */}
+          <div className="space-y-3 border-t border-gray-200 pt-4" data-testid="part-p5-office-approval">
+            <div className="border-b border-gray-100 pb-1.5">
+              <h3 className="text-sm font-semibold text-[#1e3a5f]">P5. Office Approval</h3>
+              <p className="text-xs text-gray-500">
+                Decided in the approval workflow; only the assigned office approver sees decision buttons
+              </p>
+            </div>
+
+            {permit.hasLateCancellation && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                The cancellation arrived too late, the equipment was already stopped.
+                {!ctx.isShip ? " Contact the vessel." : ""}
+              </div>
+            )}
+
+            {/* Pre-submission approver preview */}
+            {canEditPermit && ctx.approverPreview && (
+              <div className="space-y-2">
+                <div className="rounded-md border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs flex flex-wrap items-center gap-2">
+                  <span className="text-gray-500">Will be submitted to</span>
+                  <span className={`font-semibold ${noApproverOnShore ? "text-red-700" : "text-gray-900"}`}>
+                    {ctx.approverPreview.label}
+                  </span>
+                </div>
+                {noApproverOnShore && (
+                  <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800" data-testid="p5-no-approver-warning">
+                    No approver assigned. This permit cannot be submitted until your office assigns an approver. Your draft is saved.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Active submission summary + office decision buttons */}
+            {latestPermitSub && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-md border border-gray-200 bg-gray-50/50 p-3 text-xs space-y-1">
+                    <div className="text-[11px] font-semibold uppercase text-gray-500">Submitted</div>
+                    <div className="font-semibold text-gray-900">
+                      {latestPermitSub.submittedByName || "Master"}
+                      {latestPermitSub.submittedByPosition ? `, ${latestPermitSub.submittedByPosition}` : ""}
+                    </div>
+                    <div className="text-gray-500">
+                      {formatPermitUtcDate(latestPermitSub.submittedAt)} · Version {latestPermitSub.submissionNo}
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-gray-200 bg-white p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase text-gray-500">Office Status</span>
+                      <span className="font-medium text-[#1e3a5f]">{permit.status}</span>
+                    </div>
+                    {ctx.pendingApproval && ctx.pendingApproval.steps.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        {ctx.pendingApproval.steps.map((st, idx) => (
+                          <div key={idx} className="flex items-center justify-between text-gray-700">
+                            <span>{st.roleLabel}</span>
+                            <span className="capitalize text-gray-500">{st.status}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Highlight "No" checklist answers to the approver */}
+                {ctx.pendingApproval?.canDecide && (latestPermitSub.snapshot?.noAnswerWarnings?.length ?? 0) > 0 && (
+                  <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>Checklist items answered "No" in this submission:</span>
+                    </div>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {latestPermitSub.snapshot.noAnswerWarnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Decision controls — shown ONLY to someone who may decide now */}
+                {ctx.pendingApproval?.canDecide && (
+                  <div className="rounded-md border border-blue-200 bg-blue-50/40 p-3 space-y-2" data-testid="p5-decision-controls">
+                    <Label className="text-xs font-semibold text-gray-700">
+                      Office remarks (mandatory to return)
+                    </Label>
+                    <Textarea
+                      value={decisionRemarks}
+                      onChange={(e) => setDecisionRemarks(e.target.value)}
+                      placeholder="Add approval notes or required corrections..."
+                      className="text-xs bg-white min-h-[60px]"
+                      data-testid="textarea-p5-remarks"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="text-red-700 border-red-200 hover:bg-red-50"
+                        disabled={decideMutation.isPending}
+                        onClick={() =>
+                          decideMutation.mutate({
+                            kind: "submission",
+                            id: ctx.pendingApproval!.subjectRef,
+                            decision: "reject",
+                            remarks: decisionRemarks,
+                          })
+                        }
+                        data-testid="button-p5-return"
+                      >
+                        Return to vessel
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="bg-[#22a06b] hover:bg-[#1b8759] text-white"
+                        disabled={decideMutation.isPending}
+                        onClick={() =>
+                          decideMutation.mutate({
+                            kind: "submission",
+                            id: ctx.pendingApproval!.subjectRef,
+                            decision: "approve",
+                            remarks: decisionRemarks,
+                          })
+                        }
+                        data-testid="button-p5-approve"
+                      >
+                        Approve permit
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Master withdrawal while waiting */}
+                {isWaitingPermit && ctx.editableHere && ctx.isMaster && (
+                  <div className="flex items-center justify-between rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs">
+                    <span className="text-gray-600">Any Master of this vessel can withdraw while it awaits office approval.</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={withdrawMutation.isPending}
+                      onClick={() =>
+                        withdrawMutation.mutate({
+                          subjectType: "deactivation-permit",
+                          subjectRef: latestPermitSub.dpsuuid,
+                        })
+                      }
+                      data-testid="button-p5-withdraw"
+                    >
+                      Withdraw request
+                    </Button>
+                  </div>
+                )}
+
+                {/* Office cancel approval before shutdown */}
+                {!ctx.isShip && permit.statusCode === "approved" && (
+                  <div className="space-y-2">
+                    {!showCancelForm ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="text-red-700 border-red-200"
+                        onClick={() => setShowCancelForm(true)}
+                        data-testid="button-p5-cancel-approval"
+                      >
+                        Cancel approval
+                      </Button>
+                    ) : (
+                      <div className="rounded-md border border-red-200 bg-red-50/40 p-3 space-y-2">
+                        <Label className="text-xs font-semibold text-red-900">Reason for cancelling approval *</Label>
+                        <Textarea
+                          value={cancelReason}
+                          onChange={(e) => setCancelReason(e.target.value)}
+                          className="text-xs bg-white min-h-[54px]"
+                          placeholder="Explain why this approval is being cancelled..."
+                        />
+                        <div className="flex justify-end gap-2">
+                          <Button type="button" size="sm" variant="outline" onClick={() => setShowCancelForm(false)}>
+                            Close
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={!cancelReason.trim() || cancelApprovalMutation.isPending}
+                            onClick={() => cancelApprovalMutation.mutate()}
+                          >
+                            Confirm cancellation
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Version History (oldest first) */}
+            {permitSubs.length > 0 && (
+              <div className="space-y-2 pt-2" data-testid="permit-submissions-history">
+                <h4 className="text-xs font-semibold text-[#1e3a5f]">Version history</h4>
+                <div className="border rounded-md overflow-hidden">
+                  <table className="w-full text-xs">
+                    <thead className="bg-gray-50 border-b text-gray-500">
+                      <tr>
+                        <th className="py-2 px-3 text-left">VERSION</th>
+                        <th className="py-2 px-3 text-left">SUBMITTED</th>
+                        <th className="py-2 px-3 text-left">OUTCOME</th>
+                        <th className="py-2 px-3 text-left">OFFICE REMARKS</th>
+                        <th className="py-2 px-3 text-right">VIEW</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {permitSubs.map((sub) => {
+                        const subActions = (ctx.officeActions ?? []).filter((a) => a.submissionUuid === sub.dpsuuid);
+                        const outcomeAction =
+                          subActions.find((a) => a.action === "cancelled") ??
+                          subActions.find((a) => a.action === "approved" || a.action === "returned" || a.action === "withdrawn");
+                        const outcomeText = outcomeAction
+                          ? outcomeAction.action === "approved"
+                            ? "Approved"
+                            : outcomeAction.action === "returned"
+                              ? "Returned"
+                              : outcomeAction.action === "cancelled"
+                                ? "Cancelled"
+                                : "Withdrawn"
+                          : "Waiting";
+                        return (
+                          <tr key={sub.dpsuuid}>
+                            <td className="py-2 px-3 font-medium">{sub.submissionNo}</td>
+                            <td className="py-2 px-3">{formatPermitUtcDate(sub.submittedAt)}</td>
+                            <td className="py-2 px-3">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                                  outcomeText === "Approved"
+                                    ? "bg-green-50 text-green-700"
+                                    : outcomeText === "Returned" || outcomeText === "Cancelled"
+                                      ? "bg-amber-50 text-amber-800"
+                                      : "bg-gray-100 text-gray-700"
+                                }`}
+                              >
+                                {outcomeText}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-gray-700">
+                              {outcomeAction?.remarks || "—"}
+                              {outcomeAction?.actorName ? ` (${outcomeAction.actorName}, ${formatPermitUtcDate(outcomeAction.actedAt)})` : ""}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 text-xs text-blue-600"
+                                onClick={() => setViewingSubmission(sub)}
+                              >
+                                <Eye className="h-3.5 w-3.5 mr-1" />
+                                View version {sub.submissionNo}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Action Buttons */}
           {!formReadOnly && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-4">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="text-red-600 border-red-200 hover:bg-red-50"
-                onClick={() => deleteDraftMutation.mutate()}
-                disabled={deleteDraftMutation.isPending}
-                data-testid="button-delete-permit-draft"
-              >
-                <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-                Delete draft
-              </Button>
+              {permit.lastSubmissionNo === 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="text-red-600 border-red-200 hover:bg-red-50"
+                  onClick={() => deleteDraftMutation.mutate()}
+                  disabled={deleteDraftMutation.isPending}
+                  data-testid="button-delete-permit-draft"
+                >
+                  <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                  Delete draft
+                </Button>
+              ) : (
+                <span className="text-xs text-gray-500">Revising permit — will submit as Version {permit.lastSubmissionNo + 1}</span>
+              )}
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
@@ -997,61 +1539,12 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
                     size="sm"
                     className="bg-[#22a06b] hover:bg-[#1b8759] text-white"
                     onClick={() => submitMutation.mutate()}
-                    disabled={submitMutation.isPending || saveDraftMutation.isPending}
+                    disabled={submitMutation.isPending || saveDraftMutation.isPending || Boolean(noApproverOnShore)}
                     data-testid="button-submit-permit-to-office"
                   >
                     {submitMutation.isPending ? "Submitting..." : "Submit to office"}
                   </Button>
                 )}
-              </div>
-            </div>
-          )}
-
-          {/* Submissions History (oldest first) */}
-          {ctx.submissions.length > 0 && (
-            <div className="space-y-2 border-t border-gray-200 pt-4" data-testid="permit-submissions-history">
-              <h3 className="text-sm font-semibold text-[#1e3a5f]">Submission History</h3>
-              <div className="border rounded-md overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-gray-50 border-b text-gray-500">
-                    <tr>
-                      <th className="py-2 px-3 text-left">VERSION</th>
-                      <th className="py-2 px-3 text-left">SUBMITTED (UTC)</th>
-                      <th className="py-2 px-3 text-left">SUBMITTED BY</th>
-                      <th className="py-2 px-3 text-left">WARNINGS</th>
-                      <th className="py-2 px-3 text-right">VIEW</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {ctx.submissions.map((sub) => (
-                      <tr key={sub.dpsuuid}>
-                        <td className="py-2 px-3 font-medium">Version {sub.submissionNo}</td>
-                        <td className="py-2 px-3">{formatPermitUtcDate(sub.submittedAt)}</td>
-                        <td className="py-2 px-3">
-                          {sub.submittedByName || "—"}
-                          {sub.submittedByPosition ? `, ${sub.submittedByPosition}` : ""}
-                        </td>
-                        <td className="py-2 px-3">
-                          {(sub.snapshot?.noAnswerWarnings?.length ?? 0) > 0
-                            ? `${sub.snapshot.noAnswerWarnings.length} "No" answer(s)`
-                            : "None"}
-                        </td>
-                        <td className="py-2 px-3 text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 text-xs text-blue-600"
-                            onClick={() => setViewingSubmission(sub)}
-                          >
-                            <Eye className="h-3.5 w-3.5 mr-1" />
-                            View as sent
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               </div>
             </div>
           )}

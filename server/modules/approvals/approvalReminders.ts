@@ -31,6 +31,10 @@ const DEFAULT_REMINDER_AFTER_MS = 24 * 60 * 60 * 1000;
 const REMINDER_SCREENS: Record<string, string> = {
   'pms-wo-office-review': 'Work Order Office Review',
   'pms-wo-form-approval': 'Work Order Form Approval',
+  'pms-deactivation-approval': 'Deactivation Permit Approval',
+  'pms-deactivation-extension': 'Deactivation Permit Extension',
+  'pms-deactivation-repeat-extension': 'Deactivation Permit Repeat Extension',
+  'pms-deactivation-waiver': 'Deactivation Permit Waiver',
 };
 
 const db = () => {

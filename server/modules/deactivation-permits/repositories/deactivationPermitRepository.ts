@@ -172,6 +172,221 @@ export async function findOfficeActionsForWaiver(waiverUuid: string): Promise<De
     .orderBy(asc(deactivationPermitOfficeActions.actedAt));
 }
 
+export async function findSubmissionByUuid(dpsuuid: string): Promise<DeactivationPermitSubmission | undefined> {
+  const rows = await db()
+    .select()
+    .from(deactivationPermitSubmissions)
+    .where(eq(deactivationPermitSubmissions.dpsuuid, dpsuuid))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findWaiverByUuid(dpwvuuid: string): Promise<DeactivationPermitWaiver | undefined> {
+  const rows = await db()
+    .select()
+    .from(deactivationPermitWaivers)
+    .where(eq(deactivationPermitWaivers.dpwvuuid, dpwvuuid))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findOriginWorkOrderIdForPermit(permitUuid: string): Promise<string | null> {
+  const links = await findActiveLinksForPermit(permitUuid);
+  const origin = links.find((l) => l.isOrigin) ?? links[0];
+  return origin?.workOrderId ?? null;
+}
+
+export async function listSubmissionsByVessel(vesselId: string): Promise<DeactivationPermitSubmission[]> {
+  return db()
+    .select()
+    .from(deactivationPermitSubmissions)
+    .where(
+      and(
+        eq(deactivationPermitSubmissions.vesselId, vesselId),
+        eq(deactivationPermitSubmissions.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(deactivationPermitSubmissions.submittedAt));
+}
+
+export async function listWaiversByVessel(vesselId: string): Promise<DeactivationPermitWaiver[]> {
+  return db()
+    .select()
+    .from(deactivationPermitWaivers)
+    .where(
+      and(
+        eq(deactivationPermitWaivers.vesselId, vesselId),
+        eq(deactivationPermitWaivers.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(deactivationPermitWaivers.requestedAt));
+}
+
+export async function listOfficeActionsByVessel(vesselId: string): Promise<DeactivationPermitOfficeAction[]> {
+  return db()
+    .select()
+    .from(deactivationPermitOfficeActions)
+    .where(
+      and(
+        eq(deactivationPermitOfficeActions.vesselId, vesselId),
+        eq(deactivationPermitOfficeActions.isDeleted, false),
+      ),
+    )
+    .orderBy(asc(deactivationPermitOfficeActions.actedAt));
+}
+
+export async function listVesselIdsWithActivePermitsOrWaivers(): Promise<string[]> {
+  const [pRows, wRows] = await Promise.all([
+    db()
+      .selectDistinct({ vesselId: deactivationPermitSubmissions.vesselId })
+      .from(deactivationPermitSubmissions)
+      .where(eq(deactivationPermitSubmissions.isDeleted, false)),
+    db()
+      .selectDistinct({ vesselId: deactivationPermitWaivers.vesselId })
+      .from(deactivationPermitWaivers)
+      .where(eq(deactivationPermitWaivers.isDeleted, false)),
+  ]);
+  return Array.from(new Set([...pRows.map((r) => r.vesselId), ...wRows.map((r) => r.vesselId)]));
+}
+
+/**
+ * Insert an immutable row in deactivation_permit_office_actions and log it for sync.
+ */
+export async function insertOfficeAction(params: {
+  permitUuid?: string | null;
+  submissionUuid?: string | null;
+  waiverUuid?: string | null;
+  vesselId: string;
+  action: 'received' | 'no_approver' | 'approved' | 'returned' | 'withdrawn' | 'cancelled';
+  remarks?: string | null;
+  actorUuid?: string | null;
+  actorName?: string | null;
+  actorPosition?: string | null;
+}): Promise<DeactivationPermitOfficeAction> {
+  const [created] = await db()
+    .insert(deactivationPermitOfficeActions)
+    .values({
+      permitUuid: params.permitUuid ?? null,
+      submissionUuid: params.submissionUuid ?? null,
+      waiverUuid: params.waiverUuid ?? null,
+      vesselId: params.vesselId,
+      action: params.action,
+      remarks: params.remarks ?? null,
+      actorUuid: params.actorUuid ?? null,
+      actorName: params.actorName ?? null,
+      actorPosition: params.actorPosition ?? null,
+      createdByUuid: params.actorUuid ?? null,
+      updatedByUuid: params.actorUuid ?? null,
+      isDeleted: false,
+      isSync: false,
+    })
+    .returning();
+
+  try {
+    await logFieldChanges(
+      'deactivation_permit_office_actions',
+      created.dpauuid,
+      created.vesselId,
+      null,
+      created,
+      params.actorUuid || 'system',
+    );
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit_office_actions insert:', e);
+  }
+
+  return created;
+}
+
+export async function addPendingLinkSubmissionInTx(params: {
+  permitUuid: string;
+  workOrderId: string;
+  vesselId: string;
+  snapshot: Record<string, unknown>;
+  actorUuid: string | null;
+  actorName: string | null;
+  actorPosition: string | null;
+}): Promise<{ link: DeactivationPermitWorkOrder; submission: DeactivationPermitSubmission }> {
+  const { link, submission } = await db().transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${vesselPermitLockKey(params.vesselId)}))`);
+
+    const existingLinks = await tx
+      .select({ permitUuid: deactivationPermitWorkOrders.permitUuid })
+      .from(deactivationPermitWorkOrders)
+      .where(
+        and(
+          eq(deactivationPermitWorkOrders.workOrderId, params.workOrderId),
+          eq(deactivationPermitWorkOrders.isDeleted, false),
+          isNull(deactivationPermitWorkOrders.unlinkedAt),
+        ),
+      );
+    for (const l of existingLinks) {
+      const [p] = await tx.select().from(deactivationPermits).where(eq(deactivationPermits.dpuuid, l.permitUuid)).limit(1);
+      if (p && !p.isDeleted && p.dpuuid === params.permitUuid) {
+        throw new ConflictError('This work order is already linked to this permit.');
+      }
+    }
+
+    const existingLinkSubs = await tx
+      .select({ submissionNo: deactivationPermitSubmissions.submissionNo })
+      .from(deactivationPermitSubmissions)
+      .where(
+        and(
+          eq(deactivationPermitSubmissions.permitUuid, params.permitUuid),
+          eq(deactivationPermitSubmissions.kind, 'link'),
+          eq(deactivationPermitSubmissions.isDeleted, false),
+        ),
+      );
+    const nextLinkNo = existingLinkSubs.reduce((m, r) => Math.max(m, r.submissionNo), 0) + 1;
+
+    const [createdLink] = await tx
+      .insert(deactivationPermitWorkOrders)
+      .values({
+        permitUuid: params.permitUuid,
+        workOrderId: params.workOrderId,
+        vesselId: params.vesselId,
+        isOrigin: false,
+        linkedByUuid: params.actorUuid,
+        linkedByName: params.actorName,
+        createdByUuid: params.actorUuid,
+        updatedByUuid: params.actorUuid,
+        isDeleted: false,
+        isSync: false,
+      })
+      .returning();
+
+    const fullSnapshot = { ...params.snapshot, linkUuid: createdLink.dpwuuid };
+    const [createdSub] = await tx
+      .insert(deactivationPermitSubmissions)
+      .values({
+        permitUuid: params.permitUuid,
+        vesselId: params.vesselId,
+        kind: 'link',
+        submissionNo: nextLinkNo,
+        snapshot: fullSnapshot,
+        submittedByUuid: params.actorUuid,
+        submittedByName: params.actorName,
+        submittedByPosition: params.actorPosition,
+        createdByUuid: params.actorUuid,
+        updatedByUuid: params.actorUuid,
+        isDeleted: false,
+        isSync: false,
+      })
+      .returning();
+
+    return { link: createdLink, submission: createdSub };
+  });
+
+  try {
+    await logFieldChanges('deactivation_permit_work_orders', link.dpwuuid, link.vesselId, null, link, params.actorUuid || 'system');
+    await logFieldChanges('deactivation_permit_submissions', submission.dpsuuid, submission.vesselId, null, submission, params.actorUuid || 'system');
+  } catch (e) {
+    console.error('[FieldLogger] deactivation_permit link request:', e);
+  }
+
+  return { link, submission };
+}
+
 export async function findAllWaiversForWorkOrder(workOrderId: string): Promise<DeactivationPermitWaiver[]> {
   return db()
     .select()
@@ -197,7 +412,14 @@ export async function findOpenWaiverForWorkOrder(workOrderId: string): Promise<D
       ),
     )
     .orderBy(asc(deactivationPermitWaivers.requestedAt));
-  return rows[0] ?? null;
+
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const w = rows[i];
+    const actions = await findOfficeActionsForWaiver(w.dpwvuuid);
+    const isClosed = actions.some((a) => a.action === 'returned' || a.action === 'withdrawn');
+    if (!isClosed) return w;
+  }
+  return null;
 }
 
 export async function hasAnyPermitOrWaiverForWorkOrder(workOrderId: string): Promise<boolean> {
@@ -279,7 +501,7 @@ export async function createPermitWithNumberInTx(params: {
       }
     }
 
-    // Re-check INSIDE the transaction: no open waiver on this WO
+    // Re-check inside lock: no open waiver on this WO (a refused or withdrawn waiver no longer counts as open)
     const activeWaivers = await tx
       .select({ dpwvuuid: deactivationPermitWaivers.dpwvuuid })
       .from(deactivationPermitWaivers)
@@ -289,10 +511,17 @@ export async function createPermitWithNumberInTx(params: {
           eq(deactivationPermitWaivers.isDeleted, false),
           isNull(deactivationPermitWaivers.withdrawnAt),
         ),
-      )
-      .limit(1);
-    if (activeWaivers.length > 0) {
-      throw new ConflictError('A deactivation permit waiver request already exists for this work order.');
+      );
+    for (const w of activeWaivers) {
+      const wActions = await tx
+        .select({ action: deactivationPermitOfficeActions.action })
+        .from(deactivationPermitOfficeActions)
+        .where(and(eq(deactivationPermitOfficeActions.waiverUuid, w.dpwvuuid), eq(deactivationPermitOfficeActions.isDeleted, false)));
+      const closedOrApproved = wActions.some((a) => a.action === 'returned' || a.action === 'withdrawn' || a.action === 'approved');
+      // After an approved waiver a permit can still be raised; only a WAITING waiver blocks raising a permit
+      if (!closedOrApproved) {
+        throw new ConflictError('A deactivation permit waiver request already exists for this work order.');
+      }
     }
 
     // Include deleted drafts so a deleted draft's number is never reused
@@ -766,7 +995,7 @@ export async function createWaiverInTx(params: {
       }
     }
 
-    // Re-check inside lock: no open waiver on this WO
+    // Re-check inside lock: no open waiver on this WO (refused/withdrawn waivers are no longer open)
     const openWaivers = await tx
       .select({ dpwvuuid: deactivationPermitWaivers.dpwvuuid })
       .from(deactivationPermitWaivers)
@@ -776,10 +1005,16 @@ export async function createWaiverInTx(params: {
           eq(deactivationPermitWaivers.isDeleted, false),
           isNull(deactivationPermitWaivers.withdrawnAt),
         ),
-      )
-      .limit(1);
-    if (openWaivers.length > 0) {
-      throw new ConflictError('A waiver request already exists for this work order.');
+      );
+    for (const w of openWaivers) {
+      const wActions = await tx
+        .select({ action: deactivationPermitOfficeActions.action })
+        .from(deactivationPermitOfficeActions)
+        .where(and(eq(deactivationPermitOfficeActions.waiverUuid, w.dpwvuuid), eq(deactivationPermitOfficeActions.isDeleted, false)));
+      const closed = wActions.some((a) => a.action === 'returned' || a.action === 'withdrawn');
+      if (!closed) {
+        throw new ConflictError('A waiver request already exists for this work order.');
+      }
     }
 
     // Step C #3: ensure none of the requested documentIds was used by an earlier waiver on this WO

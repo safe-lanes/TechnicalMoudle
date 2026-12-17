@@ -97,11 +97,14 @@ export class ApprovalEngine {
 
   // ── workflows ──────────────────────────────────────────────────────────────
   async saveWorkflow(ctx: EngineCtx, def: WorkflowDefInput): Promise<StoredWorkflow> {
-    const { scope: cardScope } = this.cardFor(def.scope);
+    const { card, scope: cardScope } = this.cardFor(def.scope);
     if (!cardScope.classifications.some((c) => c.id === def.classification)) {
       err(400, 'UNKNOWN_CLASSIFICATION', `classification '${def.classification}' is not declared by the card`);
     }
     validateWorkflowV1(def); // throws WorkflowValidationError (400 at the HTTP layer)
+    if (card.validateWorkflow) {
+      await card.validateWorkflow({ tenantId: ctx.tenantId }, def);
+    }
     return this.repo(ctx).saveWorkflowVersion(def, ctx.actor.userId);
   }
   async listWorkflows(ctx: EngineCtx, scope?: Scope): Promise<StoredWorkflowSummary[]> {
@@ -329,9 +332,21 @@ export class ApprovalEngine {
     let mine = alreadyApprovedHere ? undefined : active.find((s) => (s.resolvedApproverIds ?? []).includes(ctx.actor.userId));
     let adminOverride = false;
     if (!mine && isAdminActor && !alreadyApprovedHere) {
-      // Jeevan #14(a): a stuck step — the admin may decide one of its EMPTY slots only.
+      // Jeevan #14(a): a stuck step — the admin may decide one of its EMPTY slots only,
+      // unless the card explicitly forbids empty-step admin rescue (adminMayRescueEmptyStep).
       const emptySlot = stuckEmptySlot(request!.snapshot.nodes, slots);
-      if (emptySlot) { mine = emptySlot; adminOverride = true; }
+      if (emptySlot) {
+        const mayRescue = card.adminMayRescueEmptyStep
+          ? await card.adminMayRescueEmptyStep({ tenantId: ctx.tenantId }, {
+              scope: request!.scope, classification: request!.classification, subjectRef: request!.subjectRef,
+              actor: { userId: ctx.actor.userId, role: ctx.actor.role },
+            })
+          : true;
+        if (mayRescue) {
+          mine = emptySlot;
+          adminOverride = true;
+        }
+      }
     }
     // 19-Nov-2026: a card may allow an admin to decide the active step in place of its assigned
     // approvers (card.adminMayDecide). Approve then completes the whole step, whatever its rule.

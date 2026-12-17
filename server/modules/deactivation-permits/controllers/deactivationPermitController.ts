@@ -2,6 +2,8 @@ import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../../../middleware/auth';
 import { ValidationError } from '../../shared/errors';
 import * as service from '../services/deactivationPermitService';
+import * as approvalService from '../services/deactivationPermitApprovalService';
+import { requestWithdrawal } from '../../approvals/approvalWithdrawalService';
 
 function actorFromReq(req: AuthenticatedRequest): service.PermitActor {
   const user = req.user;
@@ -76,4 +78,45 @@ export async function uploadWaiverDocument(req: AuthenticatedRequest, res: Respo
 export async function requestWaiver(req: AuthenticatedRequest, res: Response) {
   const waiver = await service.requestWaiver(req.params.workOrderId, req.body ?? {}, actorFromReq(req));
   res.status(201).json(waiver);
+}
+
+export async function listPendingApprovals(req: AuthenticatedRequest, res: Response) {
+  const actor = actorFromReq(req);
+  res.json(await approvalService.listPendingDeactivationApprovals({ userUuid: actor.userUuid, role: actor.role }));
+}
+
+export async function cancelApproval(req: AuthenticatedRequest, res: Response) {
+  const actor = actorFromReq(req);
+  const reason = String(req.body?.reason ?? '');
+  res.json(await approvalService.cancelPermitApproval(req.params.dpuuid, reason, actor));
+}
+
+export async function decideSubmission(req: AuthenticatedRequest, res: Response) {
+  const actor = actorFromReq(req);
+  const decision = req.body?.decision === 'approve' ? 'approve' : req.body?.decision === 'reject' ? 'reject' : null;
+  if (!decision) throw new ValidationError('decision must be "approve" or "reject".');
+  const remarks = typeof req.body?.remarks === 'string' ? req.body.remarks : null;
+  res.json(await service.decideDeactivationSubject(req.params.dpsuuid, decision, remarks, actor));
+}
+
+export async function decideWaiver(req: AuthenticatedRequest, res: Response) {
+  const actor = actorFromReq(req);
+  const decision = req.body?.decision === 'approve' ? 'approve' : req.body?.decision === 'reject' ? 'reject' : null;
+  if (!decision) throw new ValidationError('decision must be "approve" or "reject".');
+  const remarks = typeof req.body?.remarks === 'string' ? req.body.remarks : null;
+  res.json(await service.decideDeactivationSubject(req.params.dpwvuuid, decision, remarks, actor));
+}
+
+export async function withdrawRequest(req: AuthenticatedRequest, res: Response) {
+  const actor = actorFromReq(req);
+  const subjectType = String(req.body?.subjectType ?? '');
+  const subjectRef = String(req.body?.subjectRef ?? '');
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : null;
+  if (!actor.userUuid) throw new ValidationError('Authenticated user is required to withdraw.');
+  res.json(
+    await requestWithdrawal(
+      { subjectType, subjectRef, reason },
+      { userUuid: actor.userUuid, name: actor.name, position: actor.position },
+    ),
+  );
 }

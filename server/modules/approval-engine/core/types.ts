@@ -198,6 +198,16 @@ export interface ApprovalCard {
    */
   adminMayDecide?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; actor: { userId: string; role: string | null } }): Promise<boolean>;
   /**
+   * OPTIONAL (Step D — Deactivation Permits). Controls whether a host admin may rescue an empty/stuck step
+   * whose remaining slots resolved to zero approvers. When omitted, defaults to true (existing behavior).
+   */
+  adminMayRescueEmptyStep?(ctx: CardCtx, info: { scope: Scope; classification: string; subjectRef: string; actor: { userId: string; role: string | null } }): Promise<boolean>;
+  /**
+   * OPTIONAL (Step D — Deactivation Permits). Validates a workflow definition before saving (e.g. refusing
+   * disallowed roles like Sail Admin on specific scopes). Throw EngineError to refuse.
+   */
+  validateWorkflow?(ctx: CardCtx, def: WorkflowDefInput): Promise<void>;
+  /**
    * OPTIONAL (19-Nov-2026). Called after the engine has confirmed the actor may decide, BEFORE
    * anything is recorded. Throw an EngineError to refuse the decision (nothing is written, the
    * request stays as it was). Use it for the module's own preconditions, so an approval is never

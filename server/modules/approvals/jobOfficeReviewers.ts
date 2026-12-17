@@ -30,6 +30,23 @@ export const OFFICE_REVIEW_CLASSIFICATION = 'Office Review';
  *  form (work_order_forms.wofuuid); who approves comes from the form's WORK ORDER, exactly as for office review. */
 export const FORM_APPROVAL_SCREEN = 'pms-wo-form-approval';
 export const FORM_APPROVAL_CLASSIFICATION = 'Form Approval';
+
+/** Step D: Critical Equipment Deactivation Permit approval scopes & classifications. */
+export const DEACTIVATION_APPROVAL_SCREEN = 'pms-deactivation-approval';
+export const DEACTIVATION_EXTENSION_SCREEN = 'pms-deactivation-extension';
+export const DEACTIVATION_REPEAT_EXTENSION_SCREEN = 'pms-deactivation-repeat-extension';
+export const DEACTIVATION_WAIVER_SCREEN = 'pms-deactivation-waiver';
+export const DEACTIVATION_PERMIT_SCREENS = [
+  DEACTIVATION_APPROVAL_SCREEN,
+  DEACTIVATION_EXTENSION_SCREEN,
+  DEACTIVATION_REPEAT_EXTENSION_SCREEN,
+  DEACTIVATION_WAIVER_SCREEN,
+] as const;
+export const isDeactivationPermitScreen = (screenId: string): boolean =>
+  (DEACTIVATION_PERMIT_SCREENS as readonly string[]).includes(screenId);
+export const DEACTIVATION_CLASS_JOB_REVIEWERS = 'Job reviewers';
+export const DEACTIVATION_CLASS_NO_JOB_REVIEWERS = 'No job reviewers';
+
 /** 19-Nov-2026 (Jeevan, C1): the role that may complete an office review in place of the assigned roles. */
 export const OFFICE_REVIEW_DIRECT_APPROVER_ROLE = 'Sail Admin';
 

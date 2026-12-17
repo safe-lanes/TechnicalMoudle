@@ -1,15 +1,21 @@
 import {
-  calculatePermitStatus,
-  calculateWaiverStatus,
+  getApprovedEndTime,
+  hasLateCancellation,
   isWorkOrderSubmittedForPermitQuestions,
   normalizeDeactivationPermitConfig,
+  permitCanEditContents,
   permitRequirement,
+  permitStatus,
+  permitStatusLabel,
+  waiverStatus,
+  waiverStatusLabel,
   type ChecklistAnswerValue,
   type PermitChecklistAnswer,
   type PermitContents,
   type PermitDocumentRef,
+  type PermitStatus,
 } from '@shared/deactivationPermit';
-import type { DeactivationPermitChecklistItem, WorkOrder } from '@shared/schema';
+import type { DeactivationPermit, DeactivationPermitChecklistItem, WorkOrder } from '@shared/schema';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../shared/errors';
 import { isShipInstance } from '../../sync/syncRole';
 import { formsAreEditableHere } from '../../form-library/services/workOrderFormService';
@@ -20,8 +26,14 @@ import {
   listPermitDocuments,
   uploadDocument,
 } from '../../work-orders/services/woDocumentService';
+import {
+  DEACTIVATION_APPROVAL_SCREEN,
+  DEACTIVATION_PERMIT_SCREENS,
+  DEACTIVATION_WAIVER_SCREEN,
+} from '../../approvals/jobOfficeReviewers';
 import * as settingsRepo from '../repositories/deactivationPermitSettingsRepository';
 import * as repo from '../repositories/deactivationPermitRepository';
+import * as approvalService from './deactivationPermitApprovalService';
 
 export interface PermitActor {
   userUuid: string | null;
@@ -67,6 +79,46 @@ async function resolveOriginWorkOrderId(permitUuid: string): Promise<string> {
   const origin = links.find((l) => l.isOrigin) ?? links[0];
   if (!origin) throw new NotFoundError('No work order is linked to this permit.');
   return origin.workOrderId;
+}
+
+async function computeCurrentPermitStatus(permit: DeactivationPermit): Promise<{
+  status: PermitStatus;
+  submissions: Awaited<ReturnType<typeof repo.findSubmissionsForPermit>>;
+  officeActions: Awaited<ReturnType<typeof repo.findOfficeActionsForPermit>>;
+  onShip: boolean;
+}> {
+  const [submissions, officeActions, onShip] = await Promise.all([
+    repo.findSubmissionsForPermit(permit.dpuuid),
+    repo.findOfficeActionsForPermit(permit.dpuuid),
+    isShipInstance(),
+  ]);
+
+  let hasRunningRequest = false;
+  if (!onShip) {
+    const latestPermitSub = [...submissions]
+      .filter((s) => s.kind === 'permit')
+      .sort((a, b) => a.submissionNo - b.submissionNo)
+      .pop();
+    if (latestPermitSub) {
+      const { isApprovalEngineAvailable, approvalRequestsInScopes, scopeFor } = await import('../../approvals/engineGateway');
+      if (isApprovalEngineAvailable()) {
+        const reqs = await approvalRequestsInScopes(
+          DEACTIVATION_PERMIT_SCREENS.map((s) => scopeFor('technical', s)),
+          latestPermitSub.dpsuuid,
+        );
+        hasRunningRequest = reqs.some((r) => r.status === 'pending');
+      }
+    }
+  }
+
+  const status = permitStatus({
+    permit,
+    submissions,
+    officeActions,
+    side: onShip ? 'ship' : 'shore',
+    hasRunningRequest,
+  });
+  return { status, submissions, officeActions, onShip };
 }
 
 /**
@@ -144,7 +196,6 @@ function sanitizeDraftContents(
     requiredSparesAndToolsOnBoard: strOrPrev('requiredSparesAndToolsOnBoard'),
     changeToOperatingProcedure: strOrPrev('changeToOperatingProcedure'),
     additionalSafetyProcedures: strOrPrev('additionalSafetyProcedures'),
-    // Server-owned fields preserved intact
     documentIds: Array.isArray(prev.documentIds) ? prev.documentIds : [],
     ...(prev.extensionDraft !== undefined ? { extensionDraft: prev.extensionDraft } : {}),
   };
@@ -188,14 +239,14 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
   if (!wo.vesselId) throw new ValidationError('Work order has no vessel.');
   assertVesselAccess(actor, wo.vesselId);
 
-  const [editableHere, onShip, vessel, comp, batch, openPermit, openWaiver, activeChecklist] = await Promise.all([
+  const [editableHere, onShip, vessel, comp, batch, openPermit, allWaivers, activeChecklist] = await Promise.all([
     formsAreEditableHere(wo.vesselId),
     isShipInstance(),
     repo.findVessel(wo.vesselId),
     wo.componentCode ? repo.findComponent(wo.vesselId, wo.componentCode) : Promise.resolve(undefined),
     getBatch(wo.wouuid),
     repo.findOpenPermitForWorkOrder(wo.wouuid),
-    repo.findOpenWaiverForWorkOrder(wo.wouuid),
+    repo.findAllWaiversForWorkOrder(wo.wouuid),
     settingsRepo.listChecklistItems(true),
   ]);
 
@@ -209,27 +260,99 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
     { enabled: settings.thresholdEnabled, hours: settings.thresholdHours },
   );
 
-  let linkedWorkOrders: Array<{ workOrderId: string; workOrderNo: string; jobTitle: string; isOrigin: boolean }> = [];
+  // Compute waiver history + active/latest waiver
+  const { isApprovalEngineAvailable, approvalRequestsInScopes, approvalActorCanDecide, scopeFor } = await import('../../approvals/engineGateway');
+  const engineReady = !onShip && isApprovalEngineAvailable();
+  const allScopes = DEACTIVATION_PERMIT_SCREENS.map((s) => scopeFor('technical', s));
+
+  const waiverHistory = [];
+  for (const w of allWaivers) {
+    const wActions = await repo.findOfficeActionsForWaiver(w.dpwvuuid);
+    let canDecideWaiver = false;
+    let hasRunningWaiverReq = false;
+    if (engineReady) {
+      const reqs = await approvalRequestsInScopes(allScopes, w.dpwvuuid);
+      const pending = reqs.find((r) => r.status === 'pending');
+      if (pending) {
+        hasRunningWaiverReq = true;
+        canDecideWaiver = approvalActorCanDecide(pending, actor.userUuid, actor.role).canDecide;
+      }
+    }
+    const wCode = waiverStatus(w, wActions, onShip ? 'ship' : 'shore', hasRunningWaiverReq);
+    const finalAction = wActions.find((a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn');
+    waiverHistory.push({
+      ...w,
+      statusCode: wCode,
+      status: waiverStatusLabel(wCode),
+      decisionRemarks: finalAction?.remarks ?? null,
+      decidedByName: finalAction?.actorName ?? null,
+      decidedAt: finalAction?.actedAt ?? null,
+      canDecide: canDecideWaiver,
+    });
+  }
+  const latestWaiver = waiverHistory[waiverHistory.length - 1] ?? null;
+  const openWaiver = latestWaiver && latestWaiver.statusCode !== 'refused' && latestWaiver.statusCode !== 'withdrawn'
+    ? latestWaiver
+    : null;
+
+  let linkedWorkOrders: Array<{
+    dpwuuid: string;
+    workOrderId: string;
+    workOrderNo: string;
+    jobTitle: string;
+    isOrigin: boolean;
+    linkStatus: 'approved' | 'waiting' | 'refused';
+    linkSubmissionUuid: string | null;
+    canDecideLink: boolean;
+    linkRemarks: string | null;
+  }> = [];
   let submissions: Awaited<ReturnType<typeof repo.findSubmissionsForPermit>> = [];
+  let officeActions: Awaited<ReturnType<typeof repo.findOfficeActionsForPermit>> = [];
   let documents: Awaited<ReturnType<typeof repo.findDocumentsByIds>> = [];
-  let permitStatus: string | null = null;
+  let permitStatusCode: PermitStatus | null = null;
   let permitForScreen = openPermit;
+  let canEdit = false;
+  let lateCancellation = false;
+  let approvedEndTimeIso: string | null = null;
+  let pendingApproval: {
+    subjectRef: string;
+    canDecide: boolean;
+    steps: Array<{ label: string; roleLabel: string; status: string; decidedByName?: string | null; decidedAt?: string | null; remarks?: string | null }>;
+  } | null = null;
+
+  // Approver preview for P5 before submission (Section 4)
+  let approverPreview: { hasApprovers: boolean; label: string } = {
+    hasApprovers: true,
+    label: 'The office reviewers of this Work Order',
+  };
+  if (!onShip) {
+    const resolved = await approvalService.resolveWorkflowAndApprovers({
+      primaryScreenId: DEACTIVATION_APPROVAL_SCREEN,
+      originWorkOrderId: openPermit ? await resolveOriginWorkOrderId(openPermit.dpuuid) : wo.wouuid,
+      vesselId: wo.vesselId,
+    });
+    approverPreview = {
+      hasApprovers: Boolean(resolved.screenId && resolved.hasApprovers),
+      label: resolved.stepRoleLabels.length > 0 ? resolved.stepRoleLabels.join(', ') : 'No approver assigned',
+    };
+  }
 
   if (openPermit) {
-    const [links, subs, officeActions] = await Promise.all([
-      repo.findActiveLinksForPermit(openPermit.dpuuid),
-      repo.findSubmissionsForPermit(openPermit.dpuuid),
-      repo.findOfficeActionsForPermit(openPermit.dpuuid),
-    ]);
-    submissions = subs;
+    const computed = await computeCurrentPermitStatus(openPermit);
+    permitStatusCode = computed.status;
+    submissions = computed.submissions;
+    officeActions = computed.officeActions;
+    canEdit = permitCanEditContents(permitStatusCode);
+    lateCancellation = hasLateCancellation({ permit: openPermit, submissions, officeActions });
+    const endDt = getApprovedEndTime(submissions, officeActions);
+    approvedEndTimeIso = endDt ? endDt.toISOString() : null;
 
-    // Step C #3: show ONLY files owned by this permit (contents.documentIds)
+    const links = await repo.findActiveLinksForPermit(openPermit.dpuuid);
     const permitContents = (openPermit.contents ?? {}) as PermitContents;
     const ownedIds = Array.isArray(permitContents.documentIds) ? permitContents.documentIds : [];
     documents = await repo.findDocumentsByIds(ownedIds);
 
-    // Step C #4: for an unsent draft, sync displayed checklist with currently active Admin items
-    if (openPermit.lastSubmissionNo === 0) {
+    if (canEdit) {
       permitForScreen = {
         ...openPermit,
         contents: {
@@ -239,44 +362,75 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       };
     }
 
+    const linkSubs = submissions.filter((s) => s.kind === 'link');
     for (const l of links) {
       const linkedWo = await repo.findWorkOrder(l.workOrderId);
+      const linkSub = linkSubs.find((s) => (s.snapshot as { linkUuid?: string })?.linkUuid === l.dpwuuid);
+      let linkStatus: 'approved' | 'waiting' | 'refused' = 'approved';
+      let canDecideLink = false;
+      let linkRemarks: string | null = null;
+      if (linkSub) {
+        const lActions = officeActions.filter((a) => a.submissionUuid === linkSub.dpsuuid);
+        const lFinal = lActions.find((a) => a.action === 'approved' || a.action === 'returned');
+        if (lFinal?.action === 'approved') {
+          linkStatus = 'approved';
+          linkRemarks = lFinal.remarks ?? null;
+        } else if (lFinal?.action === 'returned') {
+          linkStatus = 'refused';
+          linkRemarks = lFinal.remarks ?? null;
+        } else {
+          linkStatus = 'waiting';
+          if (engineReady) {
+            const lReqs = await approvalRequestsInScopes(allScopes, linkSub.dpsuuid);
+            const lPending = lReqs.find((r) => r.status === 'pending');
+            if (lPending) canDecideLink = approvalActorCanDecide(lPending, actor.userUuid, actor.role).canDecide;
+          }
+        }
+      }
       linkedWorkOrders.push({
+        dpwuuid: l.dpwuuid,
         workOrderId: l.workOrderId,
         workOrderNo: linkedWo?.workOrderNo ?? l.workOrderId,
         jobTitle: linkedWo?.jobTitle ?? '',
         isOrigin: Boolean(l.isOrigin),
+        linkStatus,
+        linkSubmissionUuid: linkSub?.dpsuuid ?? null,
+        canDecideLink,
+        linkRemarks,
       });
     }
 
-    // Step C #2: remove is_sync from status; use office action `received`
-    const latestPermitSub = [...subs].reverse().find((s) => s.kind === 'permit');
-    const hasReceivedAction = latestPermitSub
-      ? officeActions.some((a) => a.submissionUuid === latestPermitSub.dpsuuid && a.action === 'received')
-      : false;
-    permitStatus = calculatePermitStatus(openPermit, {
-      isShip: onShip,
-      hasReceivedAction,
-    });
+    // Current pending approval request for latest permit submission
+    const latestPermitSub = [...submissions]
+      .filter((s) => s.kind === 'permit')
+      .sort((a, b) => a.submissionNo - b.submissionNo)
+      .pop();
+    if (latestPermitSub && engineReady) {
+      const reqs = await approvalRequestsInScopes(allScopes, latestPermitSub.dpsuuid);
+      const pending = reqs.find((r) => r.status === 'pending');
+      if (pending) {
+        const can = approvalActorCanDecide(pending, actor.userUuid, actor.role);
+        pendingApproval = {
+          subjectRef: latestPermitSub.dpsuuid,
+          canDecide: can.canDecide,
+          steps: pending.slots.map((slot) => ({
+            label: slot.nodeKey,
+            roleLabel: slot.roleLabel ?? slot.roleId,
+            status: slot.status,
+            decidedAt: slot.decidedAt ?? null,
+            remarks: slot.remarks ?? null,
+          })),
+        };
+      }
+    }
   } else {
-    // Only show unused waiver docs (not used by any earlier waiver on this WO)
-    const [allPermitDocs, priorWaivers] = await Promise.all([
-      listPermitDocuments(wo.wouuid),
-      repo.findAllWaiversForWorkOrder(wo.wouuid),
-    ]);
+    const allPermitDocs = await listPermitDocuments(wo.wouuid);
     const usedByWaivers = new Set<string>();
-    for (const w of priorWaivers) {
+    for (const w of allWaivers) {
       const wDocs = Array.isArray(w.documents) ? (w.documents as Array<{ id?: string }>) : [];
       for (const d of wDocs) if (d?.id) usedByWaivers.add(d.id);
     }
     documents = allPermitDocs.filter((d) => d.documentType === 'permitWaiverDocument' && !usedByWaivers.has(d.id));
-  }
-
-  let waiverStatus: string | null = null;
-  if (openWaiver) {
-    const waiverActions = await repo.findOfficeActionsForWaiver(openWaiver.dpwvuuid);
-    const hasReceivedAction = waiverActions.some((a) => a.action === 'received');
-    waiverStatus = calculateWaiverStatus({ isShip: onShip, hasReceivedAction });
   }
 
   const isUnplanned = (wo.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
@@ -298,10 +452,23 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       critical: Boolean(comp?.critical),
     },
     maintenanceCase: isUnplanned ? 'Unplanned Maintenance' : 'Planned Maintenance',
-    permit: permitForScreen ? { ...permitForScreen, status: permitStatus } : null,
+    permit: permitForScreen && permitStatusCode
+      ? {
+          ...permitForScreen,
+          statusCode: permitStatusCode,
+          status: permitStatusLabel(permitStatusCode),
+          canEditContents: canEdit,
+          hasLateCancellation: lateCancellation,
+          approvedEndTime: approvedEndTimeIso,
+        }
+      : null,
     linkedWorkOrders,
     submissions,
-    waiver: openWaiver ? { ...openWaiver, status: waiverStatus } : null,
+    officeActions,
+    pendingApproval,
+    approverPreview,
+    waiver: openWaiver,
+    waiverHistory,
     documents,
     activeChecklistItems: activeChecklist,
   };
@@ -365,7 +532,6 @@ export async function raisePermit(workOrderId: string, actor: PermitActor) {
     documentIds: [],
   };
 
-  // No-open-permit and no-open-waiver checks are enforced INSIDE the transaction after the advisory lock.
   const { permit } = await repo.createPermitWithNumberInTx({
     vesselId: wo.vesselId,
     vessel: { vCode: vessel?.vCode ?? null, id: vessel?.id ?? wo.vesselId, vuuid: vessel?.vuuid ?? wo.vesselId },
@@ -392,8 +558,9 @@ export async function savePermitDraft(
   assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
-  if (permit.lastSubmissionNo > 0) {
-    throw new ConflictError('This permit has already been submitted and is locked.');
+  const { status } = await computeCurrentPermitStatus(permit);
+  if (!permitCanEditContents(status)) {
+    throw new ConflictError('This permit is locked and cannot be edited right now.');
   }
 
   const activeChecklist = await settingsRepo.listChecklistItems(true);
@@ -437,14 +604,35 @@ export async function submitPermit(
     throw new ForbiddenError('Only the Master can submit a deactivation permit to the office.');
   }
 
+  const { status, onShip } = await computeCurrentPermitStatus(permit);
+  if (!permitCanEditContents(status)) {
+    throw new ConflictError('This permit cannot be submitted in its current state.');
+  }
+
+  // Office-side submission pre-check (Section 4): refuse immediately when no approver is configured
+  const originWoId = await resolveOriginWorkOrderId(permit.dpuuid);
+  if (!onShip) {
+    const { isApprovalEngineAvailable } = await import('../../approvals/engineGateway');
+    if (isApprovalEngineAvailable()) {
+      const resolved = await approvalService.resolveWorkflowAndApprovers({
+        primaryScreenId: DEACTIVATION_APPROVAL_SCREEN,
+        originWorkOrderId: originWoId,
+        vesselId: permit.vesselId,
+      });
+      if (!resolved.screenId || !resolved.hasApprovers) {
+        throw new ValidationError(
+          'No approver assigned. This permit cannot be submitted until your office assigns an approver. Your draft is saved.',
+          { code: 'NO_APPROVER_ASSIGNED' },
+        );
+      }
+    }
+  }
+
   const activeChecklist = await settingsRepo.listChecklistItems(true);
   const activeChecklistMap = new Map(activeChecklist.map((item) => [item.dpcuuid, item.itemText]));
+  const expectedSubmissionNo = body.expectedSubmissionNo ?? permit.lastSubmissionNo;
 
-  const expectedSubmissionNo = body.expectedSubmissionNo ?? 0;
-
-  // Step C #5 & #13: All reads (permit, links, linked WO statuses, documents) and the submission write
-  // happen INSIDE one advisory-locked transaction.
-  return repo.submitPermitInTx({
+  const result = await repo.submitPermitInTx({
     dpuuid: permit.dpuuid,
     vesselId: permit.vesselId,
     expectedSubmissionNo,
@@ -463,6 +651,15 @@ export async function submitPermit(
     actorName: actor.name,
     actorPosition: actor.position,
   });
+
+  // When worked in the office, immediately run the approval sweep
+  if (!onShip) {
+    await approvalService.sweepDeactivationPermits(permit.vesselId).catch((err) => {
+      console.error('[deactivation-permits] post-submit sweep error:', err);
+    });
+  }
+
+  return result;
 }
 
 export async function deletePermitDraft(dpuuid: string, actor: PermitActor) {
@@ -488,10 +685,6 @@ export async function linkWorkOrderToPermit(dpuuid: string, workOrderId: string,
   assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
-  if (permit.lastSubmissionNo > 0) {
-    throw new ConflictError('Available after the next update');
-  }
-
   const wo = await repo.findWorkOrder(workOrderId);
   if (!wo || wo.isDeleted) throw new NotFoundError('Work order not found.');
   if (wo.vesselId !== permit.vesselId) {
@@ -504,13 +697,50 @@ export async function linkWorkOrderToPermit(dpuuid: string, workOrderId: string,
     throw new ValidationError('A work order that is part of a batch cannot be linked to a deactivation permit.');
   }
 
-  return repo.addPermitWorkOrderLinkInTx({
+  const { status, onShip } = await computeCurrentPermitStatus(permit);
+
+  // Free linking while editable (draft, returned, withdrawn, approval_cancelled, expired_unused)
+  if (permitCanEditContents(status)) {
+    return repo.addPermitWorkOrderLinkInTx({
+      permitUuid: permit.dpuuid,
+      workOrderId: wo.wouuid,
+      vesselId: permit.vesselId,
+      actorUuid: actor.userUuid,
+      actorName: actor.name,
+    });
+  }
+
+  // Section 5: Later linking (approved, deactivated, window_ended, or reactivated) -> Master sends a link request
+  const postLinkAllowed = status === 'approved' || status === 'deactivated' || status === 'window_ended' || status === 'reactivated';
+  if (!postLinkAllowed) {
+    throw new ConflictError('Another work order cannot be linked while this permit is waiting for approval or closed.');
+  }
+  if (!isMaster(actor)) {
+    throw new ForbiddenError('Only the Master can request linking a work order after the permit has been submitted.');
+  }
+
+  const { link, submission } = await repo.addPendingLinkSubmissionInTx({
     permitUuid: permit.dpuuid,
     workOrderId: wo.wouuid,
     vesselId: permit.vesselId,
+    snapshot: {
+      permitNo: permit.permitNo,
+      workOrderId: wo.wouuid,
+      workOrderNo: wo.workOrderNo ?? wo.id,
+      jobTitle: wo.jobTitle ?? '',
+      shutdownAt: permit.shutdownAt ? permit.shutdownAt.toISOString() : null,
+      reactivatedAt: permit.reactivatedAt ? permit.reactivatedAt.toISOString() : null,
+    },
     actorUuid: actor.userUuid,
     actorName: actor.name,
+    actorPosition: actor.position,
   });
+
+  if (!onShip) {
+    await approvalService.sweepDeactivationPermits(permit.vesselId).catch(() => {});
+  }
+
+  return { link, submission };
 }
 
 export async function unlinkWorkOrderFromPermit(dpuuid: string, workOrderId: string, actor: PermitActor) {
@@ -520,8 +750,9 @@ export async function unlinkWorkOrderFromPermit(dpuuid: string, workOrderId: str
   assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
-  if (permit.lastSubmissionNo > 0) {
-    throw new ConflictError('Available after the next update');
+  const { status } = await computeCurrentPermitStatus(permit);
+  if (!permitCanEditContents(status)) {
+    throw new ConflictError('Work orders can only be unlinked while the permit is editable.');
   }
 
   const links = await repo.findActiveLinksForPermit(permit.dpuuid);
@@ -572,11 +803,15 @@ export async function uploadPermitDocument(
   assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
-  if (permit.lastSubmissionNo > 0) {
-    throw new ConflictError('Cannot upload files after the permit has been submitted.');
-  }
   if (documentType !== 'permitRiskAssessment' && documentType !== 'permitEmailEvidence') {
     throw new ValidationError('Permit document type must be permitRiskAssessment or permitEmailEvidence.');
+  }
+
+  const { status } = await computeCurrentPermitStatus(permit);
+  // permitEmailEvidence can also be uploaded while waiting for approval (Section 9)
+  const emailEvidenceAllowed = documentType === 'permitEmailEvidence' && (status === 'awaiting_sync' || status === 'awaiting_office' || status === 'no_approver');
+  if (!permitCanEditContents(status) && !emailEvidenceAllowed) {
+    throw new ConflictError('Cannot upload files in the permit’s current state.');
   }
 
   const originWoId = await resolveOriginWorkOrderId(permit.dpuuid);
@@ -592,7 +827,6 @@ export async function uploadPermitDocument(
     skipPerWorkOrderLimit: true,
   });
 
-  // Record doc.id in permit's own contents.documentIds (server-only)
   const nextContents: PermitContents = {
     ...prevContents,
     documentIds: [...ownedIds, doc.id],
@@ -617,11 +851,11 @@ export async function removePermitDocument(dpuuid: string, documentId: string, a
   assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
-  if (permit.lastSubmissionNo > 0) {
-    throw new ConflictError('Cannot remove files after the permit has been submitted.');
+  const { status } = await computeCurrentPermitStatus(permit);
+  if (!permitCanEditContents(status)) {
+    throw new ConflictError('Cannot remove files in the permit’s current state.');
   }
 
-  // Server delete check also verifies the doc is not referenced in any submission/waiver
   await deleteDocument(documentId);
 
   const prevContents = (permit.contents ?? {}) as PermitContents;
@@ -716,7 +950,24 @@ export async function requestWaiver(
     throw new ValidationError('Reason is required for a deactivation permit waiver request.');
   }
 
-  // Step C #3: take ONLY the documentIds explicitly sent with this waiver request
+  const onShip = await isShipInstance();
+  if (!onShip) {
+    const { isApprovalEngineAvailable } = await import('../../approvals/engineGateway');
+    if (isApprovalEngineAvailable()) {
+      const resolved = await approvalService.resolveWorkflowAndApprovers({
+        primaryScreenId: DEACTIVATION_WAIVER_SCREEN,
+        originWorkOrderId: wo.wouuid,
+        vesselId: wo.vesselId,
+      });
+      if (!resolved.screenId || !resolved.hasApprovers) {
+        throw new ValidationError(
+          'No approver assigned. This waiver cannot be submitted until your office assigns an approver.',
+          { code: 'NO_APPROVER_ASSIGNED' },
+        );
+      }
+    }
+  }
+
   const requestedIds = Array.isArray(body.documentIds)
     ? Array.from(new Set(body.documentIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '')))
     : [];
@@ -744,7 +995,7 @@ export async function requestWaiver(
     }
   }
 
-  return repo.createWaiverInTx({
+  const waiver = await repo.createWaiverInTx({
     workOrderId: wo.wouuid,
     vesselId: wo.vesselId,
     reason,
@@ -753,4 +1004,38 @@ export async function requestWaiver(
     actorName: actor.name,
     actorPosition: actor.position,
   });
+
+  if (!onShip) {
+    await approvalService.sweepDeactivationPermits(wo.vesselId).catch(() => {});
+  }
+
+  return waiver;
+}
+
+/**
+ * Decide a pending deactivation permit, extension, link, or waiver via the Approval Engine.
+ */
+export async function decideDeactivationSubject(
+  subjectRef: string,
+  decision: 'approve' | 'reject',
+  remarks: string | null,
+  actor: PermitActor,
+) {
+  await requireFeatureEnabled();
+  if (await isShipInstance()) {
+    throw new ForbiddenError('Office approval decisions can only be recorded in the office.');
+  }
+  if (!actor.userUuid) {
+    throw new ForbiddenError('Authenticated office user is required.');
+  }
+
+  const { approvalRequestsInScopes, maybeEngineDecide, scopeFor } = await import('../../approvals/engineGateway');
+  const allScopes = DEACTIVATION_PERMIT_SCREENS.map((s) => scopeFor('technical', s));
+  const reqs = await approvalRequestsInScopes(allScopes, subjectRef);
+  const pending = reqs.find((r) => r.status === 'pending');
+  if (!pending) {
+    throw new ConflictError('No pending approval request found for this deactivation permit item.');
+  }
+
+  return maybeEngineDecide(pending.scope.screenId, subjectRef, decision, actor.userUuid, remarks);
 }

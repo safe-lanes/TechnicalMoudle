@@ -280,9 +280,9 @@ describe('Step B — Sections 8–14: End-to-end permit lifecycle, triggers, loc
     const sentFirstItemUuid = (submitted.submission.snapshot as any).contents.checklist[0].itemUuid;
     expect((submitted.submission.snapshot as any).contents.checklist[0].answer).toBe('no');
 
-    // Unlink & Link after submission -> refused with "Available after the next update"
-    await expect(permitService.unlinkWorkOrderFromPermit(permit.dpuuid, wo2.wouuid, masterActor)).rejects.toThrow('Available after the next update');
-    await expect(permitService.linkWorkOrderToPermit(permit.dpuuid, wo3.wouuid, masterActor)).rejects.toThrow('Available after the next update');
+    // Unlink & Link after submission while waiting for approval -> refused
+    await expect(permitService.unlinkWorkOrderFromPermit(permit.dpuuid, wo2.wouuid, masterActor)).rejects.toThrow(/only be unlinked while the permit is editable/i);
+    await expect(permitService.linkWorkOrderToPermit(permit.dpuuid, wo3.wouuid, masterActor)).rejects.toThrow(/waiting for approval/i);
 
     // Deleting a sent file is refused by the server!
     await expect(deleteDocument(raDoc.id)).rejects.toThrow(/cannot be deleted/i);

@@ -100,7 +100,15 @@ export function createEngineRouter(deps: RouterDeps): Router {
   }));
   r.post('/workflows', requireConfigWrite, wrap(async (req, res) => {
     const body = workflowBody.parse(req.body);
-    res.status(201).json(await engine.saveWorkflow(ctx(req), body as any));
+    const saved = await engine.saveWorkflow(ctx(req), body as any);
+    if (typeof body.scope?.screenId === 'string' && body.scope.screenId.startsWith('pms-deactivation-')) {
+      setImmediate(() => {
+        import('../../deactivation-permits/services/deactivationPermitApprovalService')
+          .then((svc) => svc.sweepAllDeactivationPermits())
+          .catch((err) => console.error('[approvals] deactivation permit post-save sweep failed:', err));
+      });
+    }
+    res.status(201).json(saved);
   }));
 
   r.get('/scopes/enabled', wrap(async (req, res) => {
