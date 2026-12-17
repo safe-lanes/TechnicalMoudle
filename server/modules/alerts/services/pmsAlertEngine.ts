@@ -269,12 +269,14 @@ export class PmsAlertEngine {
         }
       }
 
-      // 8. Deactivation permit overdue alert (Step F, Section 10 — follows defect_overdue pattern)
+      // 8. Deactivation permit overdue alert (Step F + Part 3 Point 7)
       const dpOverduePolicy = policyMap.get('deactivation_permit_overdue');
       if (dpOverduePolicy) {
         try {
           const { evaluateDeactivationPermitOverdue } = await import('../evaluators/deactivationPermitEvaluators');
           const { getDeactivationDashboardSummary } = await import('../../deactivation-permits/services/deactivationPermitVisibilityService');
+          const dpRepo = await import('../../deactivation-permits/repositories/deactivationPermitRepository');
+          const { getApprovedEndTime } = await import('@shared/deactivationPermit');
           const summary = await getDeactivationDashboardSummary({
             userUuid: null,
             name: 'System',
@@ -283,24 +285,71 @@ export class PmsAlertEngine {
             userType: 'Office',
           });
           if (summary.enabled) {
-            const candidates = summary.deactivated.map((d) => ({
-              permitUuid: d.permitUuid,
-              permitNo: d.permitNo,
-              vesselId: d.vesselId,
-              vesselName: d.vesselName,
-              equipmentName: d.equipmentName,
-              shutdownAt: new Date(d.shutdownAt),
-              reactivatedAt: null,
-              approvedEndTime: d.approvedEndTime ? new Date(d.approvedEndTime) : null,
-              hasWaitingExtension: d.extensionStatus === 'waiting',
-              lastSyncAt: d.lastSyncAt,
-            }));
-            const { alerts } = evaluateDeactivationPermitOverdue(candidates, dpOverduePolicy, existingDedupeKeys, {
-              isShip: summary.isShip,
-            });
+            const candidateMap = new Map<string, Parameters<typeof evaluateDeactivationPermitOverdue>[0][number]>();
+            for (const d of summary.deactivated) {
+              candidateMap.set(d.permitUuid, {
+                permitUuid: d.permitUuid,
+                permitNo: d.permitNo,
+                vesselId: d.vesselId,
+                vesselName: d.vesselName,
+                equipmentName: d.equipmentName,
+                shutdownAt: new Date(d.shutdownAt),
+                reactivatedAt: null,
+                approvedEndTime: d.approvedEndTime ? new Date(d.approvedEndTime) : null,
+                hasWaitingExtension: d.extensionStatus === 'waiting',
+                lastSyncAt: d.lastSyncAt,
+              });
+            }
+
+            // Also load any unacknowledged deactivation_permit_overdue alerts so reactivated permits
+            // are passed to the evaluator and their alerts are closed automatically (Point 7).
+            const existingOverdueEvents = (
+              await alertsRepo.getAlertEvents({ alertType: 'deactivation_permit_overdue' })
+            ).filter((ev) => !ev.ackBy);
+
+            for (const ev of existingOverdueEvents) {
+              const permitUuid = ev.objectId;
+              if (!permitUuid || candidateMap.has(permitUuid)) continue;
+              const permit = await dpRepo.findPermitByUuid(permitUuid);
+              if (!permit) continue;
+              const [subs, actions] = await Promise.all([
+                dpRepo.findSubmissionsForPermit(permit.dpuuid),
+                dpRepo.findOfficeActionsForPermit(permit.dpuuid),
+              ]);
+              const approvedEnd = getApprovedEndTime(subs, actions) ?? permit.windowTo;
+              candidateMap.set(permit.dpuuid, {
+                permitUuid: permit.dpuuid,
+                permitNo: permit.permitNo,
+                vesselId: permit.vesselId,
+                vesselName: permit.vesselId,
+                equipmentName: '',
+                shutdownAt: permit.shutdownAt ?? null,
+                reactivatedAt: permit.reactivatedAt ?? null,
+                approvedEndTime: approvedEnd ?? null,
+                hasWaitingExtension: false,
+                lastSyncAt: null,
+              });
+            }
+
+            const { alerts, resolvedPermitUuids } = evaluateDeactivationPermitOverdue(
+              Array.from(candidateMap.values()),
+              dpOverduePolicy,
+              existingDedupeKeys,
+              { isShip: summary.isShip },
+            );
             for (const alert of alerts) {
               await this.createAlertEvent(dpOverduePolicy, alert);
               existingDedupeKeys.add(alert.dedupeKey);
+            }
+
+            // Close open overdue alerts for reactivated permits or permits with an approved extension
+            if (resolvedPermitUuids.length > 0) {
+              const resolvedSet = new Set(resolvedPermitUuids);
+              for (const ev of existingOverdueEvents) {
+                if (ev.objectId && resolvedSet.has(ev.objectId)) {
+                  await alertsRepo.acknowledgeAlertEvent(ev.aeuuid, 'system');
+                }
+              }
             }
           }
         } catch (err) {

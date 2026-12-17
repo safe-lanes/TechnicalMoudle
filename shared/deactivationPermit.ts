@@ -356,13 +356,14 @@ export function permitStatus(input: PermitStatusInput): PermitStatus {
 
   if (input.hasRunningRequest) return 'awaiting_office';
 
-  // No final decision yet: check latest non-final status (no_approver vs received)
-  const lastNoApproverIdx = actions.map((a) => a.action).lastIndexOf('no_approver');
-  const hasReceived = actions.some((a) => a.action === 'received');
-  if (lastNoApproverIdx >= 0) {
-    return 'no_approver';
-  }
-  if (hasReceived) return 'awaiting_office';
+  // No final decision yet: latest of received / no_approver / started decides (Point 5).
+  // Actions such as reactivation_notified do not affect status.
+  const statusEvents = actions.filter(
+    (a) => a.action === 'received' || a.action === 'no_approver' || a.action === 'started',
+  );
+  const latestEvent = statusEvents[statusEvents.length - 1];
+  if (latestEvent?.action === 'no_approver') return 'no_approver';
+  if (latestEvent?.action === 'started' || latestEvent?.action === 'received') return 'awaiting_office';
 
   return side === 'ship' ? 'awaiting_sync' : 'awaiting_office';
 }
@@ -418,8 +419,14 @@ export function waiverStatus(
   }
   if (waiver.withdrawnAt) return 'withdrawn';
   if (hasRunningRequest) return 'awaiting_office';
-  if (actions.some((a) => a.action === 'no_approver')) return 'no_approver';
-  if (actions.some((a) => a.action === 'received')) return 'awaiting_office';
+
+  // Latest of received / no_approver / started decides (Point 5)
+  const statusEvents = actions.filter(
+    (a) => a.action === 'received' || a.action === 'no_approver' || a.action === 'started',
+  );
+  const latestEvent = statusEvents[statusEvents.length - 1];
+  if (latestEvent?.action === 'no_approver') return 'no_approver';
+  if (latestEvent?.action === 'started' || latestEvent?.action === 'received') return 'awaiting_office';
   return side === 'ship' ? 'awaiting_sync' : 'awaiting_office';
 }
 

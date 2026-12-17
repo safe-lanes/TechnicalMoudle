@@ -38,6 +38,7 @@ const alertTypeLabels: Record<string, string> = {
   survey_overdue: 'Survey Overdue',
   defect_overdue: 'Defect Overdue',
   defect_coc: 'COC / Class Defect',
+  deactivation_permit_overdue: 'Deactivation Permit Overdue',
 };
 
 function getHighestPriority(events: AlertEvent[]): string {

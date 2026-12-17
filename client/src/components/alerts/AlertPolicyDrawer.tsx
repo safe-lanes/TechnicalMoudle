@@ -54,6 +54,7 @@ const alertTypeLabels: Record<string, string> = {
   survey_overdue: 'Survey Overdue',
   defect_overdue: 'Defect Overdue',
   defect_coc: 'COC / Class Defect',
+  deactivation_permit_overdue: 'Deactivation Permit Overdue',
   system_backup: 'System Backup'
 };
 
@@ -289,6 +290,7 @@ export default function AlertPolicyDrawer({
       case 'survey_overdue':
       case 'defect_overdue':
       case 'defect_coc':
+      case 'deactivation_permit_overdue':
         return (
           <p className="text-sm text-muted-foreground">
             This alert has no configurable thresholds. It fires once per item as soon as the

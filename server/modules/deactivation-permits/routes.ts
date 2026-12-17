@@ -47,7 +47,12 @@ router.post('/deactivation-permits/:dpuuid/cancel-approval', asyncHandler(permit
 router.post('/deactivation-permits/:dpuuid/shutdown', asyncHandler(permitCtrl.recordShutdown));
 router.post('/deactivation-permits/:dpuuid/close-unused', asyncHandler(permitCtrl.closePermitUnused));
 router.put('/deactivation-permits/:dpuuid/extension-draft', asyncHandler(permitCtrl.saveExtensionDraft));
-router.post('/deactivation-permits/:dpuuid/extension-documents', upload.single('file'), asyncHandler(permitCtrl.uploadExtensionDocument));
+router.post(
+  '/deactivation-permits/:dpuuid/extension-documents',
+  upload.single('file'),
+  userUploadScan('work-order-documents'),
+  asyncHandler(permitCtrl.uploadExtensionDocument),
+);
 router.post('/deactivation-permits/:dpuuid/extensions', asyncHandler(permitCtrl.submitExtension));
 router.post('/deactivation-permits/:dpuuid/reactivate', asyncHandler(permitCtrl.recordReactivation));
 router.delete('/deactivation-permits/:dpuuid', asyncHandler(permitCtrl.deletePermitDraft));

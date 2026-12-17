@@ -18,6 +18,8 @@ export interface RouterDeps {
   resolveActor?: (req: Request) => EngineCtx['actor'];
   /** Config-write guard. Default: office semantics identical to requireRole(['Office','PMS Admin','Sail Admin']). */
   requireConfigWrite?: (req: Request, res: Response, next: NextFunction) => void;
+  /** Optional host hook fired after a workflow is saved (keeps the engine decoupled from host modules). */
+  onWorkflowSaved?: (scope: Scope) => void | Promise<void>;
 }
 
 const header = (req: Request, name: string): string | null => {
@@ -101,11 +103,12 @@ export function createEngineRouter(deps: RouterDeps): Router {
   r.post('/workflows', requireConfigWrite, wrap(async (req, res) => {
     const body = workflowBody.parse(req.body);
     const saved = await engine.saveWorkflow(ctx(req), body as any);
-    if (typeof body.scope?.screenId === 'string' && body.scope.screenId.startsWith('pms-deactivation-')) {
+    if (deps.onWorkflowSaved) {
+      const savedScope = body.scope as Scope;
       setImmediate(() => {
-        import('../../deactivation-permits/services/deactivationPermitApprovalService')
-          .then((svc) => svc.sweepAllDeactivationPermits())
-          .catch((err) => console.error('[approvals] deactivation permit post-save sweep failed:', err));
+        void Promise.resolve(deps.onWorkflowSaved!(savedScope)).catch((err) =>
+          console.error('[approval-engine] onWorkflowSaved failed:', err),
+        );
       });
     }
     res.status(201).json(saved);

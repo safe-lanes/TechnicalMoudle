@@ -486,7 +486,15 @@ export async function insertOfficeAction(params: {
   submissionUuid?: string | null;
   waiverUuid?: string | null;
   vesselId: string;
-  action: 'received' | 'no_approver' | 'approved' | 'returned' | 'withdrawn' | 'cancelled';
+  action:
+    | 'received'
+    | 'no_approver'
+    | 'started'
+    | 'approved'
+    | 'returned'
+    | 'withdrawn'
+    | 'cancelled'
+    | 'reactivation_notified';
   remarks?: string | null;
   actorUuid?: string | null;
   actorName?: string | null;

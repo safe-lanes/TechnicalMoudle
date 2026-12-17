@@ -52,6 +52,12 @@ export async function mountTechnicalApprovals(app: Express): Promise<void> {
       return { userId: r.user?.userUuid ?? 'anonymous', role: id.role, userType: id.userType, isAdmin };
     },
     requireConfigWrite: (req: Request, res: Response, next: NextFunction) => configGuard(req as AuthenticatedRequest, res, next),
+    onWorkflowSaved: async (scope) => {
+      if (scope.screenId.startsWith('pms-deactivation-')) {
+        const { sweepAllDeactivationPermits } = await import('../deactivation-permits/services/deactivationPermitApprovalService');
+        await sweepAllDeactivationPermits();
+      }
+    },
     onEvent: (evt) => { approvalEventNotifier(evt); recordDefectStepFromEvent(evt); recordOfficeReviewStepFromEvent(evt); recordFormApprovalStepFromEvent(evt); },
   });
   setTechnicalEngine(engine);

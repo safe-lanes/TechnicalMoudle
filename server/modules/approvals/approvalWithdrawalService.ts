@@ -258,13 +258,9 @@ export async function processWithdrawal(row: ApprovalWithdrawal): Promise<Approv
   // Decided first: once decided, the request's sender record may be gone (a WO postponement's waiting
   // row is closed by the decision) and nobody can change the outcome anyway — the decision stands.
   if (!state.waiting) return settle('too-late', `Already decided before the withdrawal arrived (${state.stateText}) — the decision stands.`);
-  if (state.anyMasterMayWithdraw) {
-    // Master position was checked where the withdrawal was requested; also verify when processing on shore if user exists.
-    const isMasterNow = await userIsMaster(row.requestedByUuid);
-    if (!isMasterNow && row.requestedByUuid !== state.sender) {
-      return settle('refused', 'Only a Master of this vessel can withdraw this deactivation permit request.');
-    }
-  } else if (!state.sender || state.sender !== row.requestedByUuid) {
+  // For the three deactivation types, Master position is checked only where the request is made (blockedReason).
+  // Keep the sender check for all other types.
+  if (!state.anyMasterMayWithdraw && (!state.sender || state.sender !== row.requestedByUuid)) {
     return settle('refused', 'Only the person who sent the request can withdraw it.');
   }
 

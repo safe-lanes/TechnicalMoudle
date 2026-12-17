@@ -244,16 +244,22 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
   if (!wo.vesselId) throw new ValidationError('Work order has no vessel.');
   assertVesselAccess(actor, wo.vesselId);
 
-  const [editableHere, onShip, vessel, comp, batch, openPermit, allWaivers, activeChecklist] = await Promise.all([
+  const [editableHere, onShip, vessel, comp, batch, allLinkedPermits, allWaivers, activeChecklist] = await Promise.all([
     formsAreEditableHere(wo.vesselId),
     isShipInstance(),
     repo.findVessel(wo.vesselId),
     wo.componentCode ? repo.findComponent(wo.vesselId, wo.componentCode) : Promise.resolve(undefined),
     getBatch(wo.wouuid),
-    repo.findOpenPermitForWorkOrder(wo.wouuid),
+    repo.findAllPermitsForWorkOrder(wo.wouuid),
     repo.findAllWaiversForWorkOrder(wo.wouuid),
     settingsRepo.listChecklistItems(true),
   ]);
+
+  // Sort ALL permits of this Work Order oldest first (Point 1)
+  const orderedPermits = [...allLinkedPermits]
+    .map((p) => p.permit)
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  const openPermit = orderedPermits.find((p) => !p.reactivatedAt && !p.closedUnusedAt) ?? null;
 
   const req = permitRequirement(
     {
@@ -300,82 +306,57 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
     ? latestWaiver
     : null;
 
-  let linkedWorkOrders: Array<{
-    dpwuuid: string;
-    workOrderId: string;
-    workOrderNo: string;
-    jobTitle: string;
-    isOrigin: boolean;
-    linkStatus: 'approved' | 'waiting' | 'refused';
-    linkSubmissionUuid: string | null;
-    canDecideLink: boolean;
-    linkRemarks: string | null;
-  }> = [];
-  let submissions: Awaited<ReturnType<typeof repo.findSubmissionsForPermit>> = [];
-  let officeActions: Awaited<ReturnType<typeof repo.findOfficeActionsForPermit>> = [];
-  let documents: Awaited<ReturnType<typeof repo.findDocumentsByIds>> = [];
-  let permitStatusCode: PermitStatus | null = null;
-  let permitForScreen = openPermit;
-  let canEdit = false;
-  let lateCancellation = false;
-  let approvedEndTimeIso: string | null = null;
-  let pendingApproval: {
-    subjectRef: string;
-    canDecide: boolean;
-    steps: Array<{ label: string; roleLabel: string; status: string; decidedByName?: string | null; decidedAt?: string | null; remarks?: string | null }>;
-  } | null = null;
+  // Helper: build full details for any permit (open OR finished) so finished permits remain visible (Point 1)
+  const buildPermitDetail = async (p: DeactivationPermit) => {
+    const computed = await computeCurrentPermitStatus(p);
+    const pStatusCode = computed.status;
+    const pSubmissions = computed.submissions;
+    const pOfficeActions = computed.officeActions;
+    const pCanEdit = permitCanEditContents(pStatusCode);
+    const pLateCancellation = hasLateCancellation({ permit: p, submissions: pSubmissions, officeActions: pOfficeActions });
+    const endDt = getApprovedEndTime(pSubmissions, pOfficeActions);
+    const pApprovedEndTimeIso = endDt ? endDt.toISOString() : null;
 
-  // Approver preview for P5 before submission (Section 4)
-  let approverPreview: { hasApprovers: boolean; label: string } = {
-    hasApprovers: true,
-    label: 'The office reviewers of this Work Order',
-  };
-  if (!onShip) {
-    const resolved = await approvalService.resolveWorkflowAndApprovers({
-      primaryScreenId: DEACTIVATION_APPROVAL_SCREEN,
-      originWorkOrderId: openPermit ? await resolveOriginWorkOrderId(openPermit.dpuuid) : wo.wouuid,
-      vesselId: wo.vesselId,
-    });
-    approverPreview = {
-      hasApprovers: Boolean(resolved.screenId && resolved.hasApprovers),
-      label: resolved.stepRoleLabels.length > 0 ? resolved.stepRoleLabels.join(', ') : 'No approver assigned',
-    };
-  }
-
-  if (openPermit) {
-    const computed = await computeCurrentPermitStatus(openPermit);
-    permitStatusCode = computed.status;
-    submissions = computed.submissions;
-    officeActions = computed.officeActions;
-    canEdit = permitCanEditContents(permitStatusCode);
-    lateCancellation = hasLateCancellation({ permit: openPermit, submissions, officeActions });
-    const endDt = getApprovedEndTime(submissions, officeActions);
-    approvedEndTimeIso = endDt ? endDt.toISOString() : null;
-
-    const links = await repo.findActiveLinksForPermit(openPermit.dpuuid);
-    const permitContents = (openPermit.contents ?? {}) as PermitContents;
+    const links = await repo.findActiveLinksForPermit(p.dpuuid);
+    const permitContents = (p.contents ?? {}) as PermitContents;
     const ownedIds = Array.isArray(permitContents.documentIds) ? permitContents.documentIds : [];
-    documents = await repo.findDocumentsByIds(ownedIds);
+    const pDocuments = await repo.findDocumentsByIds(ownedIds);
 
-    if (canEdit) {
-      permitForScreen = {
-        ...openPermit,
-        contents: {
-          ...permitContents,
-          checklist: buildAuthoritativeChecklist(activeChecklist, undefined, permitContents.checklist),
-        },
-      };
-    }
+    const pForScreen = pCanEdit
+      ? {
+          ...p,
+          contents: {
+            ...permitContents,
+            checklist: buildAuthoritativeChecklist(activeChecklist, undefined, permitContents.checklist),
+          },
+        }
+      : p;
 
-    const linkSubs = submissions.filter((s) => s.kind === 'link');
+    const pLinkedWorkOrders: Array<{
+      dpwuuid: string;
+      workOrderId: string;
+      workOrderNo: string;
+      jobTitle: string;
+      isOrigin: boolean;
+      linkStatus: 'approved' | 'waiting' | 'refused';
+      linkSubmissionUuid: string | null;
+      canDecideLink: boolean;
+      linkRemarks: string | null;
+    }> = [];
+
+    const linkSubs = pSubmissions.filter((s) => s.kind === 'link');
+    let allLinksSubmitted = links.length > 0;
     for (const l of links) {
       const linkedWo = await repo.findWorkOrder(l.workOrderId);
+      if (!linkedWo || !isWorkOrderSubmittedForPermitQuestions(linkedWo.status)) {
+        allLinksSubmitted = false;
+      }
       const linkSub = linkSubs.find((s) => (s.snapshot as { linkUuid?: string })?.linkUuid === l.dpwuuid);
       let linkStatus: 'approved' | 'waiting' | 'refused' = 'approved';
       let canDecideLink = false;
       let linkRemarks: string | null = null;
       if (linkSub) {
-        const lActions = officeActions.filter((a) => a.submissionUuid === linkSub.dpsuuid);
+        const lActions = pOfficeActions.filter((a) => a.submissionUuid === linkSub.dpsuuid);
         const lFinal = lActions.find((a) => a.action === 'approved' || a.action === 'returned');
         if (lFinal?.action === 'approved') {
           linkStatus = 'approved';
@@ -392,7 +373,7 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
           }
         }
       }
-      linkedWorkOrders.push({
+      pLinkedWorkOrders.push({
         dpwuuid: l.dpwuuid,
         workOrderId: l.workOrderId,
         workOrderNo: linkedWo?.workOrderNo ?? l.workOrderId,
@@ -405,8 +386,12 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       });
     }
 
-    // Current pending approval request for latest permit submission
-    const latestPermitSub = [...submissions]
+    let pPendingApproval: {
+      subjectRef: string;
+      canDecide: boolean;
+      steps: Array<{ label: string; roleLabel: string; status: string; decidedByName?: string | null; decidedAt?: string | null; remarks?: string | null }>;
+    } | null = null;
+    const latestPermitSub = [...pSubmissions]
       .filter((s) => s.kind === 'permit')
       .sort((a, b) => a.submissionNo - b.submissionNo)
       .pop();
@@ -415,7 +400,7 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       const pending = reqs.find((r) => r.status === 'pending');
       if (pending) {
         const can = approvalActorCanDecide(pending, actor.userUuid, actor.role);
-        pendingApproval = {
+        pPendingApproval = {
           subjectRef: latestPermitSub.dpsuuid,
           canDecide: can.canDecide,
           steps: pending.slots.map((slot) => ({
@@ -428,41 +413,24 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
         };
       }
     }
-  } else {
-    const allPermitDocs = await listPermitDocuments(wo.wouuid);
-    const usedByWaivers = new Set<string>();
-    for (const w of allWaivers) {
-      const wDocs = Array.isArray(w.documents) ? (w.documents as Array<{ id?: string }>) : [];
-      for (const d of wDocs) if (d?.id) usedByWaivers.add(d.id);
-    }
-    documents = allPermitDocs.filter((d) => d.documentType === 'permitWaiverDocument' && !usedByWaivers.has(d.id));
-  }
 
-  const isUnplanned = (wo.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
-  const gate = await evaluateWorkOrderPermitGate(wo.wouuid);
-
-  // Build extensions list (oldest first) + check if all linked WOs are submitted (for "Closed" badge) + prior reactivated permits (for sent-back WO prompt)
-  const extensions: Array<{
-    dpsuuid: string;
-    extensionNo: number;
-    newEndTime: string | null;
-    reason: string;
-    documents: PermitDocumentRef[];
-    submittedAt: string;
-    submittedByName: string | null;
-    status: 'waiting' | 'approved' | 'refused' | 'withdrawn';
-    remarks: string | null;
-    decidedByName: string | null;
-    decidedAt: string | null;
-    canDecide: boolean;
-  }> = [];
-  let extensionDraftDocs: Awaited<ReturnType<typeof repo.findDocumentsByIds>> = [];
-  let isClosed = false;
-
-  if (openPermit) {
-    const extSubs = submissions.filter((s) => s.kind === 'extension').sort((a, b) => a.submissionNo - b.submissionNo);
+    const pExtensions: Array<{
+      dpsuuid: string;
+      extensionNo: number;
+      newEndTime: string | null;
+      reason: string;
+      documents: PermitDocumentRef[];
+      submittedAt: string;
+      submittedByName: string | null;
+      status: 'waiting' | 'approved' | 'refused' | 'withdrawn';
+      remarks: string | null;
+      decidedByName: string | null;
+      decidedAt: string | null;
+      canDecide: boolean;
+    }> = [];
+    const extSubs = pSubmissions.filter((s) => s.kind === 'extension').sort((a, b) => a.submissionNo - b.submissionNo);
     for (const ext of extSubs) {
-      const extActions = officeActions.filter((a) => a.submissionUuid === ext.dpsuuid);
+      const extActions = pOfficeActions.filter((a) => a.submissionUuid === ext.dpsuuid);
       const final = extActions.find((a) => a.action === 'approved' || a.action === 'returned' || a.action === 'withdrawn');
       const snap = (ext.snapshot ?? {}) as { newEndTime?: string | null; reason?: string; documents?: PermitDocumentRef[] };
       let canDecideExt = false;
@@ -471,7 +439,7 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
         const pending = reqs.find((r) => r.status === 'pending');
         if (pending) canDecideExt = approvalActorCanDecide(pending, actor.userUuid, actor.role).canDecide;
       }
-      extensions.push({
+      pExtensions.push({
         dpsuuid: ext.dpsuuid,
         extensionNo: ext.submissionNo,
         newEndTime: snap.newEndTime ?? null,
@@ -492,26 +460,70 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
         canDecide: canDecideExt,
       });
     }
-    const extDraftIds = ((openPermit.contents ?? {}) as PermitContents).extensionDraft?.documentIds ?? [];
-    if (extDraftIds.length > 0) {
-      extensionDraftDocs = await repo.findDocumentsByIds(extDraftIds);
-    }
-    if (openPermit.reactivatedAt) {
-      const links = await repo.findActiveLinksForPermit(openPermit.dpuuid);
-      let allSubmitted = links.length > 0;
-      for (const l of links) {
-        const lwo = await repo.findWorkOrder(l.workOrderId);
-        if (!lwo || !isWorkOrderSubmittedForPermitQuestions(lwo.status)) {
-          allSubmitted = false;
-          break;
-        }
-      }
-      isClosed = allSubmitted;
-    }
+
+    const extDraftIds = ((p.contents ?? {}) as PermitContents).extensionDraft?.documentIds ?? [];
+    const pExtDraftDocs = extDraftIds.length > 0 ? await repo.findDocumentsByIds(extDraftIds) : [];
+    const pIsClosed = Boolean(p.reactivatedAt) && allLinksSubmitted;
+
+    return {
+      permit: {
+        ...pForScreen,
+        statusCode: pStatusCode,
+        status: pIsClosed ? 'Closed' : permitStatusLabel(pStatusCode),
+        isClosed: pIsClosed,
+        isFinished: Boolean(p.reactivatedAt || p.closedUnusedAt),
+        canEditContents: pCanEdit,
+        hasLateCancellation: pLateCancellation,
+        approvedEndTime: pApprovedEndTimeIso,
+      },
+      linkedWorkOrders: pLinkedWorkOrders,
+      submissions: pSubmissions,
+      officeActions: pOfficeActions,
+      extensions: pExtensions,
+      extensionDraftDocs: pExtDraftDocs,
+      pendingApproval: pPendingApproval,
+      documents: pDocuments,
+    };
+  };
+
+  // Approver preview for P5 before submission (Section 4)
+  let approverPreview: { hasApprovers: boolean; label: string } = {
+    hasApprovers: true,
+    label: 'The office reviewers of this Work Order',
+  };
+  if (!onShip) {
+    const resolved = await approvalService.resolveWorkflowAndApprovers({
+      primaryScreenId: DEACTIVATION_APPROVAL_SCREEN,
+      originWorkOrderId: openPermit ? await resolveOriginWorkOrderId(openPermit.dpuuid) : wo.wouuid,
+      vesselId: wo.vesselId,
+    });
+    approverPreview = {
+      hasApprovers: Boolean(resolved.screenId && resolved.hasApprovers),
+      label: resolved.stepRoleLabels.length > 0 ? resolved.stepRoleLabels.join(', ') : 'No approver assigned',
+    };
   }
 
-  const allLinkedPermits = await repo.findAllPermitsForWorkOrder(wo.wouuid);
-  const hasPriorReactivatedPermit = !openPermit && allLinkedPermits.some((p) => Boolean(p.permit.reactivatedAt));
+  const allPermitDetails = await Promise.all(orderedPermits.map((p) => buildPermitDetail(p)));
+  const openPermitDetail = openPermit
+    ? allPermitDetails.find((d) => d.permit.dpuuid === openPermit.dpuuid) ?? null
+    : null;
+
+  let documents: Awaited<ReturnType<typeof repo.findDocumentsByIds>> = [];
+  if (openPermitDetail) {
+    documents = openPermitDetail.documents;
+  } else {
+    const allPermitDocs = await listPermitDocuments(wo.wouuid);
+    const usedByWaivers = new Set<string>();
+    for (const w of allWaivers) {
+      const wDocs = Array.isArray(w.documents) ? (w.documents as Array<{ id?: string }>) : [];
+      for (const d of wDocs) if (d?.id) usedByWaivers.add(d.id);
+    }
+    documents = allPermitDocs.filter((d) => d.documentType === 'permitWaiverDocument' && !usedByWaivers.has(d.id));
+  }
+
+  const isUnplanned = (wo.workOrderType ?? '').trim().toLowerCase() === 'unplanned';
+  const gate = await evaluateWorkOrderPermitGate(wo.wouuid);
+  const hasPriorReactivatedPermit = !openPermit && orderedPermits.some((p) => Boolean(p.reactivatedAt));
   const wasSentBack = Boolean(wo.wasRejected);
 
   return {
@@ -535,23 +547,14 @@ export async function getWorkOrderPermitContext(workOrderId: string, actor: Perm
       critical: Boolean(comp?.critical),
     },
     maintenanceCase: isUnplanned ? 'Unplanned Maintenance' : 'Planned Maintenance',
-    permit: permitForScreen && permitStatusCode
-      ? {
-          ...permitForScreen,
-          statusCode: permitStatusCode,
-          status: isClosed ? 'Closed' : permitStatusLabel(permitStatusCode),
-          isClosed,
-          canEditContents: canEdit,
-          hasLateCancellation: lateCancellation,
-          approvedEndTime: approvedEndTimeIso,
-        }
-      : null,
-    linkedWorkOrders,
-    submissions,
-    officeActions,
-    extensions,
-    extensionDraftDocs,
-    pendingApproval,
+    permits: allPermitDetails,
+    permit: openPermitDetail?.permit ?? null,
+    linkedWorkOrders: openPermitDetail?.linkedWorkOrders ?? [],
+    submissions: openPermitDetail?.submissions ?? [],
+    officeActions: openPermitDetail?.officeActions ?? [],
+    extensions: openPermitDetail?.extensions ?? [],
+    extensionDraftDocs: openPermitDetail?.extensionDraftDocs ?? [],
+    pendingApproval: openPermitDetail?.pendingApproval ?? null,
     approverPreview,
     waiver: openWaiver,
     waiverHistory,
@@ -937,20 +940,43 @@ export async function removePermitDocument(dpuuid: string, documentId: string, a
   assertVesselAccess(actor, permit.vesselId);
   await assertEditableHere(permit.vesselId);
 
+  // Point 2 & Point 11: Check ownership BEFORE deleting anything!
+  const prevContents = (permit.contents ?? {}) as PermitContents;
+  const ownedIds = Array.isArray(prevContents.documentIds) ? prevContents.documentIds : [];
+  const extDraftIds = Array.isArray(prevContents.extensionDraft?.documentIds)
+    ? prevContents.extensionDraft!.documentIds!
+    : [];
+  const inPermitDocs = ownedIds.includes(documentId);
+  const inExtDraftDocs = extDraftIds.includes(documentId);
+
+  if (!inPermitDocs && !inExtDraftDocs) {
+    throw new ForbiddenError('This document does not belong to this deactivation permit.');
+  }
+
   const { status } = await computeCurrentPermitStatus(permit);
-  if (!permitCanEditContents(status)) {
-    throw new ConflictError('Cannot remove files in the permit’s current state.');
+  if (inPermitDocs && !permitCanEditContents(status)) {
+    throw new ConflictError('Cannot remove permit files in the permit’s current state.');
+  }
+  if (inExtDraftDocs && status !== 'deactivated' && status !== 'window_ended') {
+    throw new ConflictError('Cannot remove extension draft files in the permit’s current state.');
   }
 
   await deleteDocument(documentId);
 
-  const prevContents = (permit.contents ?? {}) as PermitContents;
-  const ownedIds = Array.isArray(prevContents.documentIds) ? prevContents.documentIds : [];
-  if (ownedIds.includes(documentId)) {
-    const nextContents: PermitContents = {
-      ...prevContents,
-      documentIds: ownedIds.filter((id) => id !== documentId),
-    };
+  const nextContents: PermitContents = {
+    ...prevContents,
+    documentIds: inPermitDocs ? ownedIds.filter((id) => id !== documentId) : ownedIds,
+    ...(inExtDraftDocs && prevContents.extensionDraft
+      ? {
+          extensionDraft: {
+            ...prevContents.extensionDraft,
+            documentIds: extDraftIds.filter((id) => id !== documentId),
+          },
+        }
+      : {}),
+  };
+
+  if (inPermitDocs && permitCanEditContents(status)) {
     await repo.updatePermitDraft(
       permit,
       {
@@ -960,6 +986,8 @@ export async function removePermitDocument(dpuuid: string, documentId: string, a
       },
       actor.userUuid,
     );
+  } else {
+    await repo.updatePermitContents(permit, nextContents as unknown as Record<string, unknown>, actor.userUuid);
   }
 
   return { deleted: true };

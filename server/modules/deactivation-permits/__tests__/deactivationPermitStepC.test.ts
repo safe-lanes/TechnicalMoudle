@@ -118,7 +118,7 @@ describe('Step C — Corrections 1 to 14', () => {
     expect(partP).toContain('DocumentPreviewModal');
 
     const routes = fs.readFileSync(path.resolve(process.cwd(), 'server/modules/deactivation-permits/routes.ts'), 'utf8');
-    expect(routes.match(/userUploadScan\('work-order-documents'\)/g)?.length).toBe(2);
+    expect(routes.match(/userUploadScan\('work-order-documents'\)/g)?.length).toBe(3);
 
     const woDocCtrl = fs.readFileSync(path.resolve(process.cwd(), 'server/modules/work-orders/controllers/woDocumentController.ts'), 'utf8');
     expect(woDocCtrl).toContain('isPermitDocumentType');

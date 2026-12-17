@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { AlertTriangle, CheckCircle2, FileText, Mail, Power, RotateCcw, Upload } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, Mail, Power, RotateCcw, Trash2, Upload } from "lucide-react";
 import { formatPermitUtcDate, type PermitDocumentRef } from "@shared/deactivationPermit";
 
 export interface ExtensionItem {
@@ -136,6 +136,23 @@ export function DeactivationPermitLifecyclePanels({
     },
     onSuccess: () => {
       onBanner({ kind: "info", text: "Extension risk assessment file uploaded." });
+      onInvalidate();
+    },
+    onError: (e: Error) => onBanner({ kind: "error", text: e.message }),
+  });
+
+  const removeExtDocMutation = useMutation({
+    mutationFn: async (docId: string) => {
+      const res = await fetch(
+        `/technical/api/deactivation-permits/${encodeURIComponent(permit.dpuuid)}/documents/${encodeURIComponent(docId)}`,
+        { method: "DELETE" },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || body?.message || `Remove failed (HTTP ${res.status})`);
+      return body;
+    },
+    onSuccess: () => {
+      onBanner({ kind: "info", text: "Extension draft file removed." });
       onInvalidate();
     },
     onError: (e: Error) => onBanner({ kind: "error", text: e.message }),
@@ -466,7 +483,17 @@ export function DeactivationPermitLifecyclePanels({
                     {extensionDraftDocs.map((d) => (
                       <span key={d.id} className="inline-flex items-center gap-1 text-xs bg-white border rounded px-2 py-0.5">
                         <FileText className="h-3 w-3 text-blue-600" />
-                        {d.fileName}
+                        <span>{d.fileName}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeExtDocMutation.mutate(d.id)}
+                          disabled={removeExtDocMutation.isPending}
+                          className="ml-1 text-gray-400 hover:text-red-600"
+                          title="Remove file"
+                          data-testid={`button-remove-ext-doc-${d.id}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </span>
                     ))}
                   </div>

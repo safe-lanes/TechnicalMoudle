@@ -117,6 +117,12 @@ const alertTypeInfo: Record<string, { label: string; description: string; icon: 
     icon: AlertCircle,
     color: 'text-red-600'
   },
+  deactivation_permit_overdue: {
+    label: 'Deactivation Permit Overdue',
+    description: 'Alerts when a deactivated critical equipment permit passes its approved end time without reactivation',
+    icon: Shield,
+    color: 'text-red-600'
+  },
   system_backup: {
     label: 'System Backup',
     description: 'Alerts for backup status and failures',

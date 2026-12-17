@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import { EngineError, stuckEmptySlot, type Scope } from '../../approval-engine';
+import { EngineError, quorumNeeded, stuckEmptySlot, type Scope } from '../../approval-engine';
 import { admnRoleMaster, masterUsers, masterUserVessels } from '@shared/schema';
+import { formatPermitUtcDate } from '@shared/deactivationPermit';
 import { getPostgresClient } from '../../../postgresClient';
 import { getCurrentTenantContext } from '../../../utils/asyncLocalStorage';
 import {
@@ -256,8 +257,53 @@ export async function applyDeactivationDecision(params: {
 }
 
 /**
- * Resolve the effective workflow (following the fallback chain) and verify EVERY approval step has
- * at least one non-Sail-Admin approver for the given vessel.
+ * Maximum number of slots in a step that can be filled by DISTINCT users (D3: one person cannot fill two slots).
+ * Uses augmenting-path bipartite matching so 'all', 'any', and 'nOfM' are evaluated identically to the engine.
+ */
+export function maxDistinctSlotMatches(slotUserLists: ReadonlyArray<ReadonlyArray<string>>): number {
+  const userToSlot = new Map<string, number>();
+
+  function dfs(slotIdx: number, visitedUsers: Set<string>): boolean {
+    for (const userId of slotUserLists[slotIdx]) {
+      if (visitedUsers.has(userId)) continue;
+      visitedUsers.add(userId);
+      const prevSlot = userToSlot.get(userId);
+      if (prevSlot === undefined || dfs(prevSlot, visitedUsers)) {
+        userToSlot.set(userId, slotIdx);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  let matched = 0;
+  for (let i = 0; i < slotUserLists.length; i++) {
+    if (dfs(i, new Set())) matched++;
+  }
+  return matched;
+}
+
+/**
+ * Pure step completable check (Point 4): uses the engine's `quorumNeeded` and enforces that
+ * one person cannot fill two roles in the same step. With rule 'all', every slot needs a distinct approver.
+ */
+export function canCompleteApprovalStep(
+  quorum: { rule: string; n?: number } | undefined,
+  slotUserLists: ReadonlyArray<ReadonlyArray<string>>,
+): boolean {
+  if (slotUserLists.length === 0) return false;
+  const needed = quorumNeeded(quorum, slotUserLists.length);
+  if (needed <= 0) return false;
+  // With rule 'all' (or default), every single slot must have at least one eligible approver
+  if ((!quorum || quorum.rule === 'all') && slotUserLists.some((u) => u.length === 0)) {
+    return false;
+  }
+  return maxDistinctSlotMatches(slotUserLists) >= needed;
+}
+
+/**
+ * Resolve the effective workflow (following the fallback chain) and verify EVERY approval step can be
+ * completed using the engine's `quorumNeeded` and distinct-person rule (Point 4).
  */
 export async function resolveWorkflowAndApprovers(params: {
   primaryScreenId: string;
@@ -295,13 +341,13 @@ export async function resolveWorkflowAndApprovers(params: {
     const steps = (fullWf.nodes ?? []).filter((n) => n.type === 'approval-step');
     if (steps.length === 0) continue;
 
-    // Check EVERY step has at least one non-Sail-Admin approver on this vessel
+    // Check EVERY step can reach its quorum with distinct non-Sail-Admin approvers on this vessel (Point 4)
     let allStepsCovered = true;
     const roleLabels: string[] = [];
 
     for (const step of steps) {
       const slots = step.slots ?? [];
-      let stepApproverCount = 0;
+      const expandedSlotUsers: string[][] = [];
 
       for (const slot of slots) {
         if (slot.roleId === JOB_OFFICE_REVIEWERS_ROLE) {
@@ -309,16 +355,16 @@ export async function resolveWorkflowAndApprovers(params: {
           for (const expSlot of exp.slots) {
             if (expSlot.roleLabel) roleLabels.push(expSlot.roleLabel);
             const users = await resolveDeactivationApproverUserIds(expSlot.roleId, params.vesselId);
-            stepApproverCount += users.length;
+            expandedSlotUsers.push(Array.from(new Set(users)));
           }
         } else {
           if (slot.roleLabel) roleLabels.push(slot.roleLabel);
           const users = await resolveDeactivationApproverUserIds(slot.roleId, params.vesselId);
-          stepApproverCount += users.length;
+          expandedSlotUsers.push(Array.from(new Set(users)));
         }
       }
 
-      if (stepApproverCount === 0) {
+      if (!canCompleteApprovalStep(step.quorum, expandedSlotUsers)) {
         allStepsCovered = false;
         break;
       }
@@ -453,10 +499,12 @@ export async function sweepDeactivationPermits(vesselId: string): Promise<number
         }
       }
 
-      // Step 3: If no workflow or any step has 0 approvers -> write `no_approver` once per period
+      // Step 3: If no workflow or any step cannot be completed -> write `no_approver` once per period
       if (!resolved.screenId || !resolved.hasApprovers) {
-        const lastAction = subActions[subActions.length - 1];
-        if (!lastAction || lastAction.action !== 'no_approver') {
+        const latestStatusAct = [...subActions]
+          .filter((a) => a.action === 'received' || a.action === 'no_approver' || a.action === 'started')
+          .pop();
+        if (!latestStatusAct || latestStatusAct.action !== 'no_approver') {
           await repo.insertOfficeAction({
             permitUuid,
             submissionUuid: sub.dpsuuid,
@@ -479,7 +527,76 @@ export async function sweepDeactivationPermits(vesselId: string): Promise<number
         vesselId,
         sub.submittedByUuid || 'system',
       );
-      if (requuid) started++;
+      if (requuid) {
+        started++;
+        // Point 5: When a request starts after a no_approver, write office action `started` so vessel & diagnostics update
+        const hadNoApprover = subActions.some((a) => a.action === 'no_approver');
+        if (hadNoApprover) {
+          await repo.insertOfficeAction({
+            permitUuid,
+            submissionUuid: sub.dpsuuid,
+            vesselId,
+            action: 'started',
+            remarks: `Approval request started (${resolved.screenId})`,
+            actorName: 'Office',
+          });
+        }
+      }
+    }
+
+    // Point 12: Notify office approvers once when reactivation is first seen in the office
+    if (permit.reactivatedAt && !permitActions.some((a) => a.action === 'reactivation_notified')) {
+      const approverIds = new Set<string>();
+      let notifyRequuid = permit.dpuuid;
+      let notifySubjectRef = latestPermitSub?.dpsuuid ?? permit.dpuuid;
+
+      for (const s of permitSubs) {
+        const reqs = await approvalRequestsInScopes(allScopes, s.dpsuuid);
+        for (const r of reqs) {
+          if (s.dpsuuid === latestPermitSub?.dpsuuid) {
+            notifyRequuid = r.requuid;
+          }
+          for (const slot of r.slots) {
+            for (const uid of slot.resolvedApproverIds ?? []) {
+              if (uid) approverIds.add(uid);
+            }
+            if (slot.decidedBy) approverIds.add(slot.decidedBy);
+          }
+        }
+      }
+
+      const recipientIds = Array.from(approverIds);
+      if (recipientIds.length > 0) {
+        try {
+          const { notifyUsers } = await import('../../approvals/approvalNotifier');
+          const [vessel, comp] = await Promise.all([
+            repo.findVessel(vesselId),
+            permit.componentId ? repo.findComponentByUuid(permit.componentId) : Promise.resolve(undefined),
+          ]);
+          const vesselName = vessel?.name ?? vesselId;
+          const equipmentLabel = comp?.name ? `${comp.name} (${comp.componentCode})` : permit.componentId;
+          await notifyUsers(recipientIds, {
+            requuid: notifyRequuid,
+            scope: scopeFor('technical', DEACTIVATION_APPROVAL_SCREEN),
+            subjectRef: notifySubjectRef,
+            vesselId,
+            kind: 'approved',
+            title: `Equipment reactivated: ${permit.permitNo} — ${equipmentLabel} (${vesselName})`,
+            message: `Critical equipment deactivation permit ${permit.permitNo} on ${vesselName} (${equipmentLabel}) was reported reactivated at ${formatPermitUtcDate(permit.reactivatedAt)}.\n\nMaster: ${permit.reactivatedMasterName || '—'} · Chief Engineer: ${permit.reactivatedCeName || '—'}`,
+          });
+        } catch (err) {
+          console.error('[deactivation-permits] reactivation notification failed:', err);
+        }
+      }
+
+      await repo.insertOfficeAction({
+        permitUuid,
+        submissionUuid: null,
+        vesselId,
+        action: 'reactivation_notified',
+        remarks: `Office approvers notified of reactivation (${recipientIds.length} recipient${recipientIds.length === 1 ? '' : 's'})`,
+        actorName: 'Office',
+      });
     }
   }
 
@@ -524,8 +641,10 @@ export async function sweepDeactivationPermits(vesselId: string): Promise<number
     }
 
     if (!resolved.screenId || !resolved.hasApprovers) {
-      const lastAction = waiverActions[waiverActions.length - 1];
-      if (!lastAction || lastAction.action !== 'no_approver') {
+      const latestStatusAct = [...waiverActions]
+        .filter((a) => a.action === 'received' || a.action === 'no_approver' || a.action === 'started')
+        .pop();
+      if (!latestStatusAct || latestStatusAct.action !== 'no_approver') {
         await repo.insertOfficeAction({
           waiverUuid: waiver.dpwvuuid,
           vesselId,
@@ -546,7 +665,18 @@ export async function sweepDeactivationPermits(vesselId: string): Promise<number
       vesselId,
       waiver.requestedByUuid || 'system',
     );
-    if (requuid) started++;
+    if (requuid) {
+      started++;
+      if (waiverActions.some((a) => a.action === 'no_approver')) {
+        await repo.insertOfficeAction({
+          waiverUuid: waiver.dpwvuuid,
+          vesselId,
+          action: 'started',
+          remarks: `Approval request started (${resolved.screenId})`,
+          actorName: 'Office',
+        });
+      }
+    }
   }
 
   return started;

@@ -62,6 +62,7 @@ const alertTypeLabels: Record<string, string> = {
   survey_overdue: 'Survey Overdue',
   defect_overdue: 'Defect Overdue',
   defect_coc: 'COC / Class Defect',
+  deactivation_permit_overdue: 'Deactivation Permit Overdue',
   system_backup: 'System Backup'
 };
 
@@ -194,6 +195,7 @@ export default function AlertHistory() {
                   <SelectItem value="survey_overdue">Survey Overdue</SelectItem>
                   <SelectItem value="defect_overdue">Defect Overdue</SelectItem>
                   <SelectItem value="defect_coc">COC / Class Defect</SelectItem>
+                  <SelectItem value="deactivation_permit_overdue">Deactivation Permit Overdue</SelectItem>
                   <SelectItem value="system_backup">System Backup</SelectItem>
                 </SelectContent>
               </Select>

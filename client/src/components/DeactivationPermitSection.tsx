@@ -40,6 +40,20 @@ import {
 } from "@shared/deactivationPermit";
 import { DeactivationPermitLifecyclePanels, type ExtensionItem } from "./DeactivationPermitLifecyclePanels";
 
+interface PermitDetailItem {
+  permit: NonNullable<PermitContextResponse["permit"]> & {
+    isFinished?: boolean;
+    closedUnusedByName?: string | null;
+  };
+  linkedWorkOrders: PermitContextResponse["linkedWorkOrders"];
+  submissions: PermitContextResponse["submissions"];
+  officeActions: NonNullable<PermitContextResponse["officeActions"]>;
+  extensions: ExtensionItem[];
+  extensionDraftDocs: Array<{ id: string; fileName: string; fileSize: number }>;
+  pendingApproval: PermitContextResponse["pendingApproval"];
+  documents: PermitContextResponse["documents"];
+}
+
 interface PermitContextResponse {
   enabled: boolean;
   threshold: { enabled: boolean; hours: number | null };
@@ -53,6 +67,7 @@ interface PermitContextResponse {
   workOrderSubmitted: boolean;
   wasSentBack?: boolean;
   hasPriorReactivatedPermit?: boolean;
+  permits?: PermitDetailItem[];
   extensions?: ExtensionItem[];
   extensionDraftDocs?: Array<{ id: string; fileName: string; fileSize: number }>;
   vesselName: string;
@@ -203,6 +218,7 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
   const [showWaiverForm, setShowWaiverForm] = useState(false);
   const [waiverReason, setWaiverReason] = useState("");
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [linkTargetPermitUuid, setLinkTargetPermitUuid] = useState<string | null>(null);
   const [selectedLinkWoId, setSelectedLinkWoId] = useState("");
   const [viewingSubmission, setViewingSubmission] = useState<PermitContextResponse["submissions"][number] | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{
@@ -230,11 +246,12 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
     queryClient.invalidateQueries({ queryKey: ctxKey });
   };
 
+  const activeLinkPermitUuid = linkTargetPermitUuid ?? ctx?.permit?.dpuuid ?? null;
   const { data: linkableWos = [] } = useQuery<Array<{ wouuid: string; workOrderNo: string; jobTitle: string; component: string }>>({
-    queryKey: ["/technical/api/deactivation-permits/linkable", ctx?.permit?.dpuuid],
-    enabled: Boolean(linkDialogOpen && ctx?.permit?.dpuuid),
+    queryKey: ["/technical/api/deactivation-permits/linkable", activeLinkPermitUuid],
+    enabled: Boolean(linkDialogOpen && activeLinkPermitUuid),
     queryFn: async () => {
-      const res = await fetch(`/technical/api/deactivation-permits/${encodeURIComponent(ctx!.permit!.dpuuid)}/linkable-work-orders`);
+      const res = await fetch(`/technical/api/deactivation-permits/${encodeURIComponent(activeLinkPermitUuid!)}/linkable-work-orders`);
       if (!res.ok) return [];
       return res.json();
     },
@@ -371,7 +388,9 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
 
   const linkWoMutation = useMutation({
     mutationFn: async (targetWoId: string) => {
-      const res = await fetch(`/technical/api/deactivation-permits/${encodeURIComponent(ctx!.permit!.dpuuid)}/work-orders`, {
+      const targetPermitId = activeLinkPermitUuid;
+      if (!targetPermitId) throw new Error("No permit selected for linking.");
+      const res = await fetch(`/technical/api/deactivation-permits/${encodeURIComponent(targetPermitId)}/work-orders`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workOrderId: targetWoId }),
@@ -382,6 +401,7 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
     },
     onSuccess: () => {
       setLinkDialogOpen(false);
+      setLinkTargetPermitUuid(null);
       setSelectedLinkWoId("");
       invalidate();
     },
@@ -509,6 +529,13 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
 
   const permit = ctx.permit;
   const waiver = ctx.waiver;
+  const allPermits = ctx.permits ?? [];
+  const finishedPermits = allPermits.filter((item) => Boolean(item.permit.reactivatedAt || item.permit.closedUnusedAt));
+  const releasedByFinishedPermit = Boolean(
+    !permit &&
+      finishedPermits.some((item) => item.permit.statusCode === "reactivated") &&
+      ctx.permitGate?.allowed,
+  );
   const canEditPermit = Boolean(permit && (permit.canEditContents ?? permit.lastSubmissionNo === 0));
   const formReadOnly = !ctx.editableHere || !canEditPermit;
   const noApproverOnShore = !ctx.isShip && ctx.approverPreview && !ctx.approverPreview.hasApprovers;
@@ -546,12 +573,14 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
           <h2 className="text-lg font-semibold text-[#1e3a5f]">
             Part P - Critical Equipment Deactivation Permit
           </h2>
-          <p className="text-xs text-gray-500 mt-0.5">
-            {ctx.requirement === "required"
-              ? "Required for this critical equipment work order."
-              : ctx.requirement === "ask_crew"
-                ? "Answer the out-of-service question in Part A, or raise a permit directly."
-                : "Not required for this job based on current settings."}
+          <p className="text-xs text-gray-500 mt-0.5" data-testid="part-p-header-subtitle">
+            {releasedByFinishedPermit
+              ? "Permit completed"
+              : ctx.requirement === "required"
+                ? "Required for this critical equipment work order."
+                : ctx.requirement === "ask_crew"
+                  ? "Answer the out-of-service question in Part A, or raise a permit directly."
+                  : "Not required for this job based on current settings."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -618,6 +647,313 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
               <li key={i}>{w}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {/* Finished permits (oldest first, read-only cards with full P1–P8, versions, extensions, files, decisions, and linking after reactivation — Point 1) */}
+      {finishedPermits.length > 0 && (
+        <div className="space-y-4" data-testid="finished-permits-list">
+          {finishedPermits.map((fp) => {
+            const p = fp.permit;
+            const pSubs = fp.submissions.filter((s) => s.kind === "permit");
+            const pContents = (p.contents ?? {}) as PermitContents;
+            const checklist = Array.isArray(pContents.checklist) ? pContents.checklist : [];
+            const canLinkFromFinished = Boolean(
+              p.statusCode === "reactivated" && ctx.editableHere && ctx.isMaster,
+            );
+            return (
+              <div
+                key={p.dpuuid}
+                className="rounded-md border border-gray-200 bg-gray-50/50 p-4 space-y-4"
+                data-testid={`finished-permit-card-${p.permitNo}`}
+              >
+                {/* Finished permit header */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-mono font-semibold text-gray-800 bg-white border border-gray-200 px-2.5 py-1 rounded">
+                      {p.permitNo}
+                    </span>
+                    {p.lastSubmissionNo > 0 && (
+                      <span className="text-xs text-gray-600 bg-white border border-gray-200 px-2 py-0.5 rounded">
+                        Version {p.lastSubmissionNo}
+                      </span>
+                    )}
+                    <span
+                      className={`text-xs font-medium px-2.5 py-0.5 rounded border ${
+                        p.isClosed
+                          ? "bg-slate-100 text-slate-800 border-slate-300"
+                          : p.reactivatedAt
+                            ? "bg-green-50 text-green-800 border-green-200"
+                            : "bg-gray-100 text-gray-700 border-gray-300"
+                      }`}
+                      data-testid={`finished-permit-status-${p.permitNo}`}
+                    >
+                      {p.status}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-gray-500">Read-only record</span>
+                </div>
+
+                {/* P1. Header & Linked Work Orders */}
+                <div className="space-y-2 text-xs">
+                  <div className="font-semibold text-[#1e3a5f]">P1. Permit Details &amp; Linked Work Orders</div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2 bg-white border border-gray-200 rounded p-2.5">
+                    <div><span className="text-gray-500">Vessel:</span> <strong>{ctx.vesselName}</strong></div>
+                    <div><span className="text-gray-500">Equipment:</span> <strong>{ctx.equipment.componentName} ({ctx.equipment.componentCode})</strong></div>
+                    <div><span className="text-gray-500">Location:</span> <strong>{pContents.vesselLocation === "at_sea" ? "At Sea" : pContents.vesselLocation === "in_port" ? "In Port / Anchorage" : "—"}</strong>{pContents.place ? ` (${pContents.place})` : ""}</div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-gray-500">Linked Work Orders:</span>
+                      {fp.linkedWorkOrders.map((lw) => (
+                        <span
+                          key={lw.workOrderId}
+                          className="inline-flex items-center gap-1 bg-white border border-gray-200 rounded px-2 py-0.5 text-gray-700"
+                        >
+                          <Link2 className="h-3 w-3 text-blue-600" />
+                          <span>{lw.workOrderNo}</span>
+                          {lw.isOrigin && <span className="text-[10px] text-gray-400">(origin)</span>}
+                          {lw.linkStatus === "waiting" && (
+                            <span className="text-[10px] text-amber-700 font-medium">(waiting approval)</span>
+                          )}
+                          {lw.linkStatus === "refused" && (
+                            <span className="text-[10px] text-red-700 font-medium">(refused)</span>
+                          )}
+                          {lw.canDecideLink && lw.linkSubmissionUuid && (
+                            <span className="inline-flex items-center gap-1 ml-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-5 px-1.5 text-[10px] bg-[#22a06b] text-white"
+                                onClick={() =>
+                                  decideMutation.mutate({
+                                    kind: "submission",
+                                    id: lw.linkSubmissionUuid!,
+                                    decision: "approve",
+                                    remarks: "",
+                                  })
+                                }
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-5 px-1.5 text-[10px] text-red-700 border-red-200"
+                                onClick={() =>
+                                  decideMutation.mutate({
+                                    kind: "submission",
+                                    id: lw.linkSubmissionUuid!,
+                                    decision: "reject",
+                                    remarks: "Link request refused",
+                                  })
+                                }
+                              >
+                                Refuse
+                              </Button>
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                    {canLinkFromFinished && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => {
+                          setLinkTargetPermitUuid(p.dpuuid);
+                          setLinkDialogOpen(true);
+                        }}
+                        data-testid={`button-link-wo-finished-${p.permitNo}`}
+                      >
+                        <Link2 className="h-3 w-3 mr-1" />
+                        Link another Work Order
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* P2. Pre-commencement Checklist */}
+                {checklist.length > 0 && (
+                  <details className="text-xs bg-white border border-gray-200 rounded p-2.5">
+                    <summary className="font-semibold text-[#1e3a5f] cursor-pointer">
+                      P2. Pre-commencement Checklist ({checklist.length} items)
+                    </summary>
+                    <div className="mt-2 divide-y border-t pt-1">
+                      {checklist.map((c, idx) => (
+                        <div key={c.itemUuid} className="flex justify-between py-1">
+                          <span className="text-gray-700">{idx + 1}. {c.itemText}</span>
+                          <span className={`font-semibold uppercase ${c.answer === "no" ? "text-red-700" : "text-gray-700"}`}>
+                            {c.answer ?? "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+
+                {/* P3. Information for Office Approval */}
+                <div className="space-y-1.5 text-xs bg-white border border-gray-200 rounded p-2.5">
+                  <div className="font-semibold text-[#1e3a5f]">P3. Information for Office Approval</div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-gray-700">
+                    <div><span className="font-medium text-gray-500">Reason for shutdown:</span> {pContents.reasonForShutdown || "—"}</div>
+                    <div><span className="font-medium text-gray-500">Worst case scenario:</span> {pContents.worstCaseScenario || "—"}</div>
+                    <div><span className="font-medium text-gray-500">Alternative / backup:</span> {pContents.alternativeBackupEquipment || "—"}</div>
+                    <div><span className="font-medium text-gray-500">Recovery &amp; mitigation:</span> {pContents.recoveryAndMitigatingActions || "—"}</div>
+                    <div><span className="font-medium text-gray-500">Spares &amp; tools:</span> {pContents.requiredSparesAndToolsOnBoard || "—"}</div>
+                    <div><span className="font-medium text-gray-500">Operating / safety changes:</span> {[pContents.changeToOperatingProcedure, pContents.additionalSafetyProcedures].filter(Boolean).join(" · ") || "—"}</div>
+                  </div>
+                </div>
+
+                {/* P4. Window & Files */}
+                <div className="space-y-1.5 text-xs bg-white border border-gray-200 rounded p-2.5">
+                  <div className="font-semibold text-[#1e3a5f]">P4. Deactivation Window &amp; Documents</div>
+                  <div className="text-gray-700">
+                    Approved window (UTC): <strong>{formatPermitUtcDate(p.windowFrom)}</strong> →{" "}
+                    <strong>{formatPermitUtcDate(p.approvedEndTime || p.windowTo)}</strong>
+                  </div>
+                  {fp.documents.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {fp.documents.map((doc) => (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              id: doc.id,
+                              fileName: doc.fileName,
+                              fileType: doc.fileType || "application/pdf",
+                              fileSize: doc.fileSize,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-xs text-blue-700 bg-blue-50/50 border border-blue-200 rounded px-2 py-0.5 hover:bg-blue-50"
+                        >
+                          <FileText className="h-3 w-3" />
+                          <span>{doc.fileName}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* P5. Versions & Office Decisions */}
+                {pSubs.length > 0 && (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="font-semibold text-[#1e3a5f]">P5. Versions &amp; Office Decisions</div>
+                    <div className="border rounded overflow-hidden bg-white">
+                      <table className="w-full text-xs">
+                        <thead className="bg-gray-50 border-b text-gray-500">
+                          <tr>
+                            <th className="py-1.5 px-2.5 text-left">VERSION</th>
+                            <th className="py-1.5 px-2.5 text-left">SUBMITTED (UTC)</th>
+                            <th className="py-1.5 px-2.5 text-left">DECISION</th>
+                            <th className="py-1.5 px-2.5 text-left">REMARKS</th>
+                            <th className="py-1.5 px-2.5 text-right">SNAPSHOT</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {pSubs.map((s) => {
+                            const acts = fp.officeActions.filter((a) => a.submissionUuid === s.dpsuuid);
+                            const final =
+                              acts.find((a) => a.action === "cancelled") ??
+                              acts.find((a) => a.action === "approved" || a.action === "returned" || a.action === "withdrawn");
+                            return (
+                              <tr key={s.dpsuuid}>
+                                <td className="py-1.5 px-2.5 font-medium">v{s.submissionNo}</td>
+                                <td className="py-1.5 px-2.5">{formatPermitUtcDate(s.submittedAt)}</td>
+                                <td className="py-1.5 px-2.5 capitalize">{final ? final.action : "—"}</td>
+                                <td className="py-1.5 px-2.5 text-gray-600">
+                                  {final?.remarks ? `${final.remarks}${final.actorName ? ` (${final.actorName})` : ""}` : "—"}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewingSubmission(s)}
+                                    className="inline-flex items-center gap-1 text-blue-700 hover:underline"
+                                  >
+                                    <Eye className="h-3 w-3" />
+                                    View
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* P6, P7, P8 read-only summary */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                  <div className="bg-white border border-gray-200 rounded p-2.5">
+                    <div className="font-semibold text-[#1e3a5f] mb-1">P6. Equipment Shutdown</div>
+                    {p.shutdownAt ? (
+                      <div className="text-gray-700">
+                        Shut down at <strong>{formatPermitUtcDate(p.shutdownAt)}</strong> by{" "}
+                        <strong>{p.shutdownByName || "Crew"}</strong>
+                        {p.shutdownByPosition ? ` (${p.shutdownByPosition})` : ""}
+                      </div>
+                    ) : p.closedUnusedAt ? (
+                      <div className="text-gray-700">
+                        Closed as not used at <strong>{formatPermitUtcDate(p.closedUnusedAt)}</strong>
+                        {p.closedUnusedByName ? ` by ${p.closedUnusedByName}` : ""}
+                      </div>
+                    ) : (
+                      <div className="text-gray-500">Not recorded</div>
+                    )}
+                  </div>
+                  <div className="bg-white border border-gray-200 rounded p-2.5">
+                    <div className="font-semibold text-[#1e3a5f] mb-1">P8. Job Completion and Reactivation</div>
+                    {p.reactivatedAt ? (
+                      <div className="text-green-900">
+                        Reactivated at <strong>{formatPermitUtcDate(p.reactivatedAt)}</strong>
+                        <div className="text-gray-700 mt-0.5">
+                          Master: <strong>{p.reactivatedMasterName || "—"}</strong> · Chief Engineer:{" "}
+                          <strong>{p.reactivatedCeName || "—"}</strong>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-gray-500">Not applicable</div>
+                    )}
+                  </div>
+                </div>
+
+                {fp.extensions.length > 0 && (
+                  <div className="space-y-1.5 text-xs">
+                    <div className="font-semibold text-[#1e3a5f]">P7. Extensions</div>
+                    <div className="border rounded overflow-hidden bg-white">
+                      <table className="w-full text-xs">
+                        <thead className="bg-gray-50 border-b text-gray-500">
+                          <tr>
+                            <th className="py-1.5 px-2.5 text-left">#</th>
+                            <th className="py-1.5 px-2.5 text-left">NEW END (UTC)</th>
+                            <th className="py-1.5 px-2.5 text-left">REASON</th>
+                            <th className="py-1.5 px-2.5 text-left">STATUS</th>
+                            <th className="py-1.5 px-2.5 text-left">REMARKS</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {fp.extensions.map((ext) => (
+                            <tr key={ext.dpsuuid}>
+                              <td className="py-1.5 px-2.5 font-medium">{ext.extensionNo}</td>
+                              <td className="py-1.5 px-2.5">{formatPermitUtcDate(ext.newEndTime)}</td>
+                              <td className="py-1.5 px-2.5">{ext.reason}</td>
+                              <td className="py-1.5 px-2.5 capitalize">{ext.status}</td>
+                              <td className="py-1.5 px-2.5 text-gray-600">{ext.remarks || "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -781,6 +1117,25 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
                   Yes, raise a new permit
                 </Button>
               </div>
+            </div>
+          ) : releasedByFinishedPermit ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-green-200 bg-green-50/50 px-4 py-2.5" data-testid="permit-completed-summary">
+              <span className="text-xs font-medium text-green-900">
+                Permit completed — this work order is released for submission.
+              </span>
+              {ctx.editableHere && !ctx.workOrderSubmitted && !ctx.isInBatch && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs"
+                  onClick={() => raiseMutation.mutate()}
+                  disabled={raiseMutation.isPending}
+                  data-testid="button-raise-another-permit"
+                >
+                  Raise another permit
+                </Button>
+              )}
             </div>
           ) : ctx.requirement === "required" ? (
             <div className="rounded-md border border-amber-200 bg-amber-50/50 p-4 space-y-3">
@@ -1613,7 +1968,13 @@ export function DeactivationPermitSection({ workOrderId }: { workOrderId?: strin
       )}
 
       {/* Link another Work Order Dialog */}
-      <Dialog open={linkDialogOpen} onOpenChange={setLinkDialogOpen}>
+      <Dialog
+        open={linkDialogOpen}
+        onOpenChange={(open) => {
+          setLinkDialogOpen(open);
+          if (!open) setLinkTargetPermitUuid(null);
+        }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Link another Work Order</DialogTitle>

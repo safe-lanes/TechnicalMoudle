@@ -27,7 +27,7 @@ export interface EngineDeps {
 }
 
 /** Quorum size for an approval node ('all' = every slot, 'any' = 1, 'nOfM' = n). */
-function quorumNeeded(rule: { rule: string; n?: number } | undefined, slotCount: number): number {
+export function quorumNeeded(rule: { rule: string; n?: number } | undefined, slotCount: number): number {
   if (!rule || rule.rule === 'all') return slotCount;
   if (rule.rule === 'any') return 1;
   return rule.n as number;

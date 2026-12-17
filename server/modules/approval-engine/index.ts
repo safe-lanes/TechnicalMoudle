@@ -20,7 +20,7 @@ import { createEngineRouter, type RouterDeps } from './http/router';
 
 export * from './core/types';
 export { CardRegistry, CardRegistrationError } from './core/registry';
-export { ApprovalEngine, EngineError, stuckEmptySlot, stepApprovers } from './core/engine';
+export { ApprovalEngine, EngineError, quorumNeeded, stuckEmptySlot, stepApprovers } from './core/engine';
 export { validateWorkflowV1, WorkflowValidationError, MAX_APPROVAL_STEPS } from './core/validateWorkflow';
 export type { ApprovalRepository, TenantRepositoryProvider } from './core/repository';
 export { DrizzleApprovalRepository, DrizzlePoolProvider } from './db/drizzleRepository';
@@ -44,6 +44,7 @@ export function startEmbedded(app: Express, deps: StartEmbeddedDeps): ApprovalEn
     resolveTenantId: deps.resolveTenantId,
     resolveActor: deps.resolveActor,
     requireConfigWrite: deps.requireConfigWrite,
+    onWorkflowSaved: deps.onWorkflowSaved,
   }));
   return engine;
 }

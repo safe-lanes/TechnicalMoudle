@@ -21,6 +21,10 @@ vi.mock('../../form-library/services/workOrderFormService', () => ({
   // Migration 200: these work orders have no forms, so nothing is blocked.
   gateForWorkOrder: vi.fn(async () => ({ workAllowed: true, workLockReason: null, submitAllowed: true, submitBlockReasons: [], overrideWarnings: [] })),
 }));
+vi.mock('../../deactivation-permits/services/deactivationPermitService', () => ({
+  evaluateWorkOrderPermitGate: vi.fn(async () => ({ allowed: true, reason: null, code: 'OK' })),
+  assertWorkOrderPermitGate: vi.fn(async () => {}),
+}));
 vi.mock('../../form-library/services/workOrderFormApprovalService', () => ({ assertVesselApproverMayApprove: vi.fn(async () => {}) }));
 vi.mock('../../sync', () => ({ logFieldChanges: vi.fn(async () => {}) }));
 vi.mock('../../sync/syncRole', () => ({ isShipInstance: vi.fn(async () => true) }));
