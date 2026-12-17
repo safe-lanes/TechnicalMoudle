@@ -8628,7 +8628,7 @@ async function applySectionHAttachmentRows(pool4, rows, columns, expectedVessel)
       const parent2 = await conn.query(
         `SELECT e.ccruuid FROM component_class_regulatory e
         JOIN components c ON c.cuuid=e.component_id JOIN vessels v ON v.vuuid=c.vessel_id
-        WHERE e.ccruuid=$1 AND c.cuuid=$2 AND v.vuuid=$3 AND (e.vessel_code=v.code OR e.vessel_code=v.id)`,
+        WHERE e.ccruuid=$1 AND c.cuuid=$2 AND v.vuuid=$3 AND (e.vessel_code=v.code OR e.vessel_code=v.id OR e.vessel_code=v.vuuid)`,
         [row.class_regulatory_uuid, row.component_id, row.vessel_id]
       );
       if (!parent2.rows.length) throw new Error("Section H attachment parent/vessel dependency is missing or inconsistent.");
@@ -8721,7 +8721,7 @@ async function applyClassRegulatoryRows(pool4, rows, columns) {
       }
       const parents = await conn.query(
         `SELECT c.cuuid FROM components c JOIN vessels v ON v.vuuid = c.vessel_id
-         WHERE c.cuuid = $1 AND (v.code = $2 OR v.id = $2)`,
+         WHERE c.cuuid = $1 AND (v.code = $2 OR v.id = $2 OR v.vuuid = $2)`,
         [row.component_id, row.vessel_code]
       );
       if (!parents.rows.length) throw new Error("Section H component/vessel dependency is missing or inconsistent.");
@@ -13077,7 +13077,7 @@ async function sectionHTransferOwner(key, vesselId, size) {
     JOIN component_class_regulatory e ON e.ccruuid=a.class_regulatory_uuid
     JOIN components c ON c.cuuid=e.component_id JOIN vessels v ON v.vuuid=c.vessel_id
     WHERE a.file_key=$1 AND a.vessel_id=$2 AND a.component_id=c.cuuid AND a.vessel_id=v.vuuid
-      AND (e.vessel_code=v.code OR e.vessel_code=v.id)`, [key, vesselId]);
+      AND (e.vessel_code=v.code OR e.vessel_code=v.id OR e.vessel_code=v.vuuid)`, [key, vesselId]);
   const row = found.rows[0];
   if (!row || row.file_key !== sectionHFileKey(row.vessel_id, row.class_regulatory_uuid, row.ccrauuid, row.original_filename) || row.file_size <= 0 || row.file_size > SECTION_H_FILE_BYTES || size != null && row.file_size !== size)
     throw new Error("Section H file metadata is missing or inconsistent; deliver parent and metadata first.");
@@ -13112,6 +13112,27 @@ var init_sectionHAttachmentFiles = __esm({
     init_db();
     init_sectionHAttachments();
     init_sectionHAttachmentStorage();
+  }
+});
+
+// server/modules/sync/vesselScope.ts
+async function vesselCodeScopeValues(pool4, vesselId) {
+  const result = await pool4.query("SELECT vuuid, id, code FROM vessels WHERE vuuid = $1 LIMIT 1", [vesselId]);
+  const vessel = result.rows[0];
+  if (!vessel) throw new Error(`Vessel ${vesselId} was not found`);
+  return Array.from(new Set([vessel.vuuid, vessel.id, vessel.code].filter((v) => typeof v === "string" && v.length > 0)));
+}
+async function sectionHHasEntryWithoutUuid(pool4, vesselId) {
+  const found = await pool4.query(`SELECT 1 FROM component_class_regulatory e JOIN vessels v ON v.vuuid = $1
+    WHERE e.ccruuid IS NULL AND e.vessel_code IN (v.vuuid, v.id, v.code) LIMIT 1`, [vesselId]);
+  return found.rows.length > 0;
+}
+var SECTION_H_TABLE, SENT_VESSEL_CODE_TABLES;
+var init_vesselScope = __esm({
+  "server/modules/sync/vesselScope.ts"() {
+    "use strict";
+    SECTION_H_TABLE = "component_class_regulatory";
+    SENT_VESSEL_CODE_TABLES = /* @__PURE__ */ new Set([SECTION_H_TABLE]);
   }
 });
 
@@ -13195,6 +13216,7 @@ var init_fileSyncProcessor = __esm({
     init_sectionHAttachmentFiles();
     init_sectionHAttachmentStorage();
     init_sectionHAttachments();
+    init_vesselScope();
     CHUNK_SIZE_BYTES = 256 * 1024;
     MAX_FILE_RETRIES = 3;
     CHUNK_TIMEOUT_MS = parseInt(process.env.SYNC_FILE_CHUNK_TIMEOUT_MS || "", 10) || 3e4;
@@ -13557,8 +13579,13 @@ var init_fileSyncProcessor = __esm({
       async listPendingForPull(vesselId, maxBytes, capabilities) {
         const pending = await getPendingFiles(vesselId, "shore_to_ship", 50);
         const files = [];
+        let sectionHWaits = !capabilities?.includes("section_h_attachments_v1");
+        if (!sectionHWaits && pending.some((f) => f.tableName === SECTION_H_ATTACHMENT_TABLE)) {
+          const { getPool: getPool2 } = await Promise.resolve().then(() => (init_db(), db_exports));
+          sectionHWaits = await sectionHHasEntryWithoutUuid(await getPool2(), vesselId);
+        }
         for (const f of pending) {
-          if (f.tableName === SECTION_H_ATTACHMENT_TABLE && !capabilities?.includes("section_h_attachments_v1")) continue;
+          if (f.tableName === SECTION_H_ATTACHMENT_TABLE && sectionHWaits) continue;
           try {
             const local = f.tableName === SECTION_H_ATTACHMENT_TABLE ? await sectionHTransferPath(f.fileKey, f.vesselId, f.fileSizeBytes) : resolveLocalFilePath(f.fileKey, f.tableName);
             if (!local) {
@@ -13600,7 +13627,7 @@ var init_fileSyncProcessor = __esm({
           }
         }
         const remainingSmallCount = await getPendingFileCountBySize(vesselId, "shore_to_ship", maxBytes);
-        if (!capabilities?.includes("section_h_attachments_v1")) {
+        if (sectionHWaits) {
           const { getPool: getPool2 } = await Promise.resolve().then(() => (init_db(), db_exports));
           const held = await (await getPool2()).query(`SELECT count(*)::int AS n FROM sync_file_queue
         WHERE vessel_id=$1 AND direction='shore_to_ship' AND status IN ('pending','in_progress')
@@ -41691,21 +41718,6 @@ __export(service_exports2, {
   refreshRhEstimatesSafely: () => refreshRhEstimatesSafely,
   resolveConflictAction: () => resolveConflictAction
 });
-async function getVesselCodeForUuid(vesselId) {
-  if (vesselCodeCache.has(vesselId)) return vesselCodeCache.get(vesselId);
-  try {
-    const pool4 = await getPool();
-    const result = await pool4.query(
-      `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
-      [vesselId]
-    );
-    const code3 = result.rows[0]?.vessel_code || null;
-    vesselCodeCache.set(vesselId, code3);
-    return code3;
-  } catch {
-    return null;
-  }
-}
 async function initiateSyncSession(instanceId2, vesselId, lastCheckpoint) {
   await upsertInstanceMetadata({
     instanceId: instanceId2,
@@ -42406,9 +42418,8 @@ async function preparePullData(batchUuid, vesselId, shipInstanceId, lastCheckpoi
       { statusCode: 400 }
     );
   }
-  const vesselCode = await getVesselCodeForUuid(vesselId);
   const shoreInstanceId = process.env.SYNC_INSTANCE_ID || "UNKNOWN";
-  syncDiag(`PREPARE-PULL START: vessel=${vesselId}, vesselCode=${vesselCode}, checkpoint=${lastCheckpoint ? lastCheckpoint.toISOString() : "NONE"}, shoreInstanceId=${shoreInstanceId}`);
+  syncDiag(`PREPARE-PULL START: vessel=${vesselId}, checkpoint=${lastCheckpoint ? lastCheckpoint.toISOString() : "NONE"}, shoreInstanceId=${shoreInstanceId}`);
   if (shoreInstanceId === shipInstanceId) {
     syncDiag(`PREPARE-PULL CRITICAL WARNING: shore SYNC_INSTANCE_ID '${shoreInstanceId}' matches ship instanceId '${shipInstanceId}' \u2014 shore field logs will be SELF-EXCLUDED!`);
     console.error(`[Sync Pull] CRITICAL: SYNC_INSTANCE_ID='${shoreInstanceId}' matches ship '${shipInstanceId}'. Shore's field logs will NOT be sent to ship. Fix SYNC_INSTANCE_ID in shore's environment!`);
@@ -42420,14 +42431,21 @@ async function preparePullData(batchUuid, vesselId, shipInstanceId, lastCheckpoi
     delete oneWayGather.tableMax["component_class_regulatory_attachments"];
     syncDiag("Section H attachments held pending: vessel must support section_h_attachments_v1 and migration 190. Other entities continue.");
   }
-  if (!capabilities?.includes("component_class_regulatory_uuid_v1") && oneWayRows.some((batch2) => batch2.tableName === "component_class_regulatory" && batch2.rows.length > 0)) {
-    throw Object.assign(new Error("Section H synchronization is pending: upgrade, migrate and reconcile this vessel before retrying. No regulatory changes have been acknowledged."), { statusCode: 409 });
+  let sectionHHeld = oneWayGather.sectionHHeld;
+  if (!sectionHHeld && !capabilities?.includes(CLASS_REGULATORY_CAPABILITY) && oneWayRows.some((batch2) => batch2.tableName === SECTION_H_TABLE && batch2.rows.length > 0)) {
+    sectionHHeld = "this vessel must be upgraded first";
+  }
+  if (sectionHHeld) {
+    oneWayRows = oneWayRows.filter((batch2) => batch2.tableName !== SECTION_H_TABLE && batch2.tableName !== SECTION_H_ATTACHMENT_TABLE);
+    delete oneWayGather.tableMax[SECTION_H_TABLE];
+    delete oneWayGather.tableMax[SECTION_H_ATTACHMENT_TABLE];
+    syncDiag(`PREPARE-PULL SECTION H HELD: vessel=${vesselId} \u2014 ${sectionHHeld}. Positions not moved; other tables continue.`);
+    console.error(`[Sync Pull] Section H not sent to vessel ${vesselId}: ${sectionHHeld}. Other data continues.`);
   }
   const shoreFieldLogsRaw = await getFieldLogsSinceCheckpoint(
     vesselId,
     lastCheckpoint,
-    shipInstanceId,
-    vesselCode
+    shipInstanceId
   );
   const defectReady = authenticatedDefectPeer && (await (await Promise.resolve().then(() => (init_defectFileReadiness(), defectFileReadiness_exports))).defectReadiness(vesselId)).ready;
   const { filterDefectLogs: filterDefectLogs2 } = await Promise.resolve().then(() => (init_defectMetadataCompatibility(), defectMetadataCompatibility_exports));
@@ -42460,7 +42478,7 @@ async function preparePullData(batchUuid, vesselId, shipInstanceId, lastCheckpoi
     }
     syncDiag(`PREPARE-PULL FIELD LOG TABLES: ${JSON.stringify(tableBreakdown)}`);
   }
-  const shipFieldLogsRaw = await getUnsyncedFieldLogs(shipInstanceId, vesselId, vesselCode);
+  const shipFieldLogsRaw = await getUnsyncedFieldLogs(shipInstanceId, vesselId);
   const shipFieldLogs = shipFieldLogsRaw.map(normalizeFieldLog);
   const shipChangeMap = /* @__PURE__ */ new Map();
   for (const log2 of shipFieldLogs) {
@@ -42521,7 +42539,9 @@ async function preparePullData(batchUuid, vesselId, shipInstanceId, lastCheckpoi
   }
   await updateBatch(batchUuid, {
     recordsSent: nonConflictingLogs.length + oneWayRows.reduce((sum2, t) => sum2 + t.rows.length, 0),
-    conflictsFound: conflicts.length
+    conflictsFound: conflicts.length,
+    // Shown on this batch in the office Sync Dashboard.
+    ...sectionHHeld ? { errorMessage: `Section H not sent: ${sectionHHeld}` } : {}
   });
   const totalOneWayRows = oneWayRows.reduce((sum2, t) => sum2 + t.rows.length, 0);
   syncDiag(`PREPARE-PULL DONE: ${totalOneWayRows} one-way rows across ${oneWayRows.length} tables, ${nonConflictingLogs.length} field logs, ${conflicts.length} conflicts`);
@@ -42645,14 +42665,12 @@ async function completeSyncSession(batchUuid, vesselId, instanceId2, appliedRowU
   const now = /* @__PURE__ */ new Date();
   const startedAt = batch.startedAt instanceof Date ? batch.startedAt : new Date(batch.startedAt);
   const durationMs = now.getTime() - startedAt.getTime();
-  const vesselCode = await getVesselCodeForUuid(vesselId);
   syncDiag(`COMPLETE-SESSION: marking shore logs synced for vessel=${vesselId} checkpointBefore=${batch.checkpointBefore?.toISOString?.() || batch.checkpointBefore || "NONE"} excludeInstance=${instanceId2}`);
   const shoreLogsRaw = await getFieldLogsSinceCheckpoint(
     vesselId,
     batch.checkpointBefore,
-    instanceId2,
+    instanceId2
     // exclude ship's own
-    vesselCode
   );
   const shoreLogs = shoreLogsRaw.map(normalizeFieldLog);
   let logsToMark = shoreLogs;
@@ -42676,7 +42694,7 @@ async function completeSyncSession(batchUuid, vesselId, instanceId2, appliedRowU
       batchUuid
     );
   }
-  const shipLogsRaw = await getUnsyncedFieldLogs(instanceId2, vesselId, vesselCode);
+  const shipLogsRaw = await getUnsyncedFieldLogs(instanceId2, vesselId);
   const shipLogs = shipLogsRaw.map(normalizeFieldLog);
   syncDiag(`COMPLETE-SESSION: found ${shipLogs.length} ship logs to mark synced`);
   if (shipLogs.length > 0) {
@@ -42723,7 +42741,7 @@ async function completeSyncSession(batchUuid, vesselId, instanceId2, appliedRowU
     durationMs
   });
   console.log(`[Sync Complete] Batch ${batchUuid}: ${durationMs}ms, checkpoint ${oneWayHoldback ? "HELD at" : "advanced to"} ${effectiveCheckpoint ? effectiveCheckpoint.toISOString() : "NULL"}`);
-  const remainingPull = await getShorePullRemainingCount(vesselId, instanceId2, vesselCode);
+  const remainingPull = await getShorePullRemainingCount(vesselId, instanceId2);
   return {
     completed: true,
     // The EFFECTIVE checkpoint (held back on one-way failures) — the ship saves this
@@ -42789,7 +42807,7 @@ async function gatherOneWayShoreRows(vesselId, sinceCheckpoint, tableCheckpoints
   const results = [];
   const tableMax = {};
   const pool4 = await getPool();
-  const vesselCode = await getVesselCodeForUuid(vesselId);
+  let sectionHHeld = null;
   for (const config of oneWayTables) {
     try {
       let query;
@@ -42804,26 +42822,25 @@ async function gatherOneWayShoreRows(vesselId, sinceCheckpoint, tableCheckpoints
           query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" ORDER BY updated_at ASC LIMIT 5000`;
         }
       } else if (vesselCol) {
-        const scopeValue = vesselCol === "vessel_code" ? vesselCode : vesselId;
-        if (!scopeValue) {
-          console.warn(`[Sync Pull] Skipping ${config.tableName}: no ${vesselCol} value for vessel ${vesselId}`);
+        if (vesselCol === "vessel_code" && !SENT_VESSEL_CODE_TABLES.has(config.tableName)) {
           tableMax[config.tableName] = (/* @__PURE__ */ new Date()).toISOString();
           continue;
         }
+        const scopeValues = vesselCol === "vessel_code" ? await vesselCodeScopeValues(pool4, vesselId) : [vesselId];
         if (sinceForTable) {
-          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = $1 AND updated_at > $2 ORDER BY updated_at ASC LIMIT 5000`;
-          params.push(scopeValue, sinceForTable);
+          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = ANY($1) AND updated_at > $2 ORDER BY updated_at ASC LIMIT 5000`;
+          params.push(scopeValues, sinceForTable);
         } else {
-          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = $1 ORDER BY updated_at ASC LIMIT 5000`;
-          params.push(scopeValue);
+          query = `SELECT *, updated_at::text AS __wm FROM "${config.tableName}" WHERE "${vesselCol}" = ANY($1) ORDER BY updated_at ASC LIMIT 5000`;
+          params.push(scopeValues);
         }
       } else {
         tableMax[config.tableName] = (/* @__PURE__ */ new Date()).toISOString();
         continue;
       }
       const result = await pool4.query(query, params);
-      if (config.tableName === "component_class_regulatory" && result.rows.some((row) => !row.ccruuid)) {
-        throw new Error("Section H requires historical UUID reconciliation; no checkpoint has advanced.");
+      if (config.tableName === SECTION_H_TABLE && result.rows.some((row) => !row.ccruuid)) {
+        throw new Error("an entry has no UUID and must be reconciled in the office");
       }
       if (result.rows.length > 0) {
         const last = result.rows[result.rows.length - 1];
@@ -42834,11 +42851,14 @@ async function gatherOneWayShoreRows(vesselId, sinceCheckpoint, tableCheckpoints
         tableMax[config.tableName] = (/* @__PURE__ */ new Date()).toISOString();
       }
     } catch (err2) {
-      if (config.tableName === "component_class_regulatory") throw err2;
+      if (config.tableName === SECTION_H_TABLE) {
+        sectionHHeld = err2.message || "the entries could not be read";
+        continue;
+      }
       console.warn(`[Sync Pull] Skipping one-way table ${config.tableName}: ${err2.message}`);
     }
   }
-  return { batches: results, tableMax };
+  return { batches: results, tableMax, sectionHHeld };
 }
 function toSnakeCase4(str) {
   return str.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
@@ -42938,7 +42958,7 @@ async function getFleetSyncOverview() {
   `);
   return result.rows;
 }
-var vesselCodeCache, CAP_COMPONENT_DOCUMENTS_UUID;
+var CAP_COMPONENT_DOCUMENTS_UUID;
 var init_service2 = __esm({
   "server/modules/sync/service.ts"() {
     "use strict";
@@ -42951,9 +42971,11 @@ var init_service2 = __esm({
     init_alertsRepository();
     init_conflictReviewRepository();
     init_unknownColumnRetryPolicy();
+    init_classRegulatorySync();
+    init_sectionHAttachments();
+    init_vesselScope();
     init_completedWorkOrderDateSync();
     init_workOrderPartADates();
-    vesselCodeCache = /* @__PURE__ */ new Map();
     CAP_COMPONENT_DOCUMENTS_UUID = "component_documents_uuid";
   }
 });
@@ -43523,25 +43545,6 @@ var init_syncEngine = __esm({
         this.settingsLoaded = false;
       }
       // ═══════════════════════════════════════════════════════════════
-      // HELPER — Resolve vessel UUID → vessel_code (cached)
-      // ═══════════════════════════════════════════════════════════════
-      vesselCodeCache = /* @__PURE__ */ new Map();
-      async getVesselCode(vesselId) {
-        if (this.vesselCodeCache.has(vesselId)) return this.vesselCodeCache.get(vesselId);
-        try {
-          const pool4 = await getPool();
-          const result = await pool4.query(
-            `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
-            [vesselId]
-          );
-          const code3 = result.rows[0]?.vessel_code || null;
-          this.vesselCodeCache.set(vesselId, code3);
-          return code3;
-        } catch {
-          return null;
-        }
-      }
-      // ═══════════════════════════════════════════════════════════════
       // PUBLIC — Run a complete sync cycle
       // ═══════════════════════════════════════════════════════════════
       async runSync(vesselId) {
@@ -43703,8 +43706,7 @@ var init_syncEngine = __esm({
           let remainingPush = 0;
           if (isShip2) {
             try {
-              const vc = await this.getVesselCode(vesselId);
-              remainingPush = await getUnsyncedFieldLogCount(this.instanceId, vesselId, vc);
+              remainingPush = await getUnsyncedFieldLogCount(this.instanceId, vesselId);
             } catch (cntErr) {
               console.warn(`[SyncEngine] Could not count remaining push rows: ${cntErr.message}`);
             }
@@ -43895,9 +43897,8 @@ var init_syncEngine = __esm({
           }
         }
         const isShip2 = isShipInstanceId(this.instanceId);
-        const vesselCode = await this.getVesselCode(vesselId);
-        syncDiag(`PUSH START: gathering field logs for vessel=${vesselId}, vesselCode=${vesselCode}`);
-        let fieldLogs = isShip2 ? await getUnsyncedFieldLogs(this.instanceId, vesselId, vesselCode, this.pushBatchSize) : [];
+        syncDiag(`PUSH START: gathering field logs for vessel=${vesselId}`);
+        let fieldLogs = isShip2 ? await getUnsyncedFieldLogs(this.instanceId, vesselId, null, this.pushBatchSize) : [];
         if (!this.remoteSupportsSparePair && fieldLogs.some((log2) => log2.tableName === "spares" && ["spareCategory", "optimumQty", "spare_category", "optimum_qty"].includes(log2.fieldName))) {
           throw new Error("Spare classification sync is pending: upgrade and migrate shore before retrying. Local changes remain unsynced.");
         }
@@ -45404,22 +45405,7 @@ function classifyError(error) {
   }
   return "unknown_error";
 }
-async function getVesselCode(vesselId) {
-  if (vesselCodeCache2.has(vesselId)) return vesselCodeCache2.get(vesselId);
-  try {
-    const pool4 = await getPool();
-    const result = await pool4.query(
-      `SELECT vessel_code FROM vessels WHERE vuuid = $1 LIMIT 1`,
-      [vesselId]
-    );
-    const code3 = result.rows[0]?.vessel_code || null;
-    vesselCodeCache2.set(vesselId, code3);
-    return code3;
-  } catch {
-    return null;
-  }
-}
-var DEFAULT_INTERVAL_MINUTES, BOOT_DELAY_MS, DEFAULT_CATCH_UP_MAX_CYCLES, vesselCodeCache2, SyncAutoScheduler, syncAutoScheduler;
+var DEFAULT_INTERVAL_MINUTES, BOOT_DELAY_MS, DEFAULT_CATCH_UP_MAX_CYCLES, SyncAutoScheduler, syncAutoScheduler;
 var init_autoSyncScheduler = __esm({
   "server/modules/sync/autoSyncScheduler.ts"() {
     "use strict";
@@ -45431,7 +45417,6 @@ var init_autoSyncScheduler = __esm({
     DEFAULT_INTERVAL_MINUTES = 360;
     BOOT_DELAY_MS = 18e4;
     DEFAULT_CATCH_UP_MAX_CYCLES = 20;
-    vesselCodeCache2 = /* @__PURE__ */ new Map();
     SyncAutoScheduler = class {
       isRunning = false;
       intervalId = null;
@@ -45636,8 +45621,7 @@ var init_autoSyncScheduler = __esm({
             return;
           }
           if (maxCatchUpCycles <= 0) return;
-          const vesselCode = await getVesselCode(vesselId);
-          let remaining = await getDueFieldLogCount(instanceId2, vesselId, vesselCode) + await getShorePullRemainingCount(vesselId, instanceId2, vesselCode);
+          let remaining = await getDueFieldLogCount(instanceId2, vesselId) + await getShorePullRemainingCount(vesselId, instanceId2);
           while (remaining > 0 && cycleNumber < maxCatchUpCycles) {
             cycleNumber++;
             console.log(`[AutoSync] Catch-up cycle ${cycleNumber}/${maxCatchUpCycles} \u2014 ${remaining} unsynced records remain`);
@@ -45647,10 +45631,10 @@ var init_autoSyncScheduler = __esm({
               console.log(`[AutoSync] Catch-up cycle ${cycleNumber} failed \u2014 stopping catch-up`);
               break;
             }
-            remaining = await getDueFieldLogCount(instanceId2, vesselId, vesselCode) + await getShorePullRemainingCount(vesselId, instanceId2, vesselCode);
+            remaining = await getDueFieldLogCount(instanceId2, vesselId) + await getShorePullRemainingCount(vesselId, instanceId2);
           }
           if (cycleNumber > 0) {
-            const finalRemaining = await getUnsyncedFieldLogCount(instanceId2, vesselId, vesselCode) + await getShorePullRemainingCount(vesselId, instanceId2, vesselCode);
+            const finalRemaining = await getUnsyncedFieldLogCount(instanceId2, vesselId) + await getShorePullRemainingCount(vesselId, instanceId2);
             const heldBack = finalRemaining - remaining;
             console.log(
               `[AutoSync] Catch-up complete \u2014 ran ${cycleNumber} extra cycle(s), ${finalRemaining} records still unsynced` + (heldBack > 0 ? ` (${heldBack} waiting on retry backoff \u2014 not an error)` : "")
